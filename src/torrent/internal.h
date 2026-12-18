@@ -82,9 +82,9 @@ typedef struct {
 #define time_last (tr_session_current()->ctx_time_last)
 #define time_offset (tr_session_current()->ctx_time_offset)
 #define log_t0 (tr_session_current()->ctx_log_t0)
-#define dns_cache (*(dns_entry**)&tr_session_current()->ctx_dns_cache)
+#define dns_cache (*(dns_entry **)&tr_session_current()->ctx_dns_cache)
 #define dns_next (tr_session_current()->ctx_dns_next)
-#define cands (*(cand_t**)&tr_session_current()->ctx_cands)
+#define cands (*(cand_t **)&tr_session_current()->ctx_cands)
 #define ncands (tr_session_current()->ctx_ncands)
 #define src_count (tr_session_current()->ctx_src_count)
 #define need_peers (tr_session_current()->ctx_need_peers)
@@ -94,17 +94,17 @@ typedef struct {
 #define st_up (tr_session_current()->ctx_st_up)
 #define tracker_key (tr_session_current()->ctx_tracker_key)
 #define dht_status (tr_session_current()->ctx_dht_status)
-#define trk (*(tracker_t**)&tr_session_current()->ctx_trk)
+#define trk (*(tracker_t **)&tr_session_current()->ctx_trk)
 #define ntrk (tr_session_current()->ctx_ntrk)
-#define g_t (*(torrent_t**)&tr_session_current()->ctx_g_t)
+#define g_t (*(torrent_t **)&tr_session_current()->ctx_g_t)
 #define rids (tr_session_current()->ctx_rids)
-#define conns (*(conn_t**)&tr_session_current()->ctx_conns)
+#define conns (*(conn_t **)&tr_session_current()->ctx_conns)
 #define conn_cap (tr_session_current()->ctx_conn_cap)
-#define act (*(active_t**)&tr_session_current()->ctx_act)
+#define act (*(active_t **)&tr_session_current()->ctx_act)
 #define nact (tr_session_current()->ctx_nact)
 #define act_cap (tr_session_current()->ctx_act_cap)
-#define act_flag (*(uint8_t**)&tr_session_current()->ctx_act_flag)
-#define avail (*(uint16_t**)&tr_session_current()->ctx_avail)
+#define act_flag (*(uint8_t **)&tr_session_current()->ctx_act_flag)
+#define avail (*(uint16_t **)&tr_session_current()->ctx_avail)
 #define g_nhave (tr_session_current()->ctx_g_nhave)
 #define g_maxmsg (tr_session_current()->ctx_g_maxmsg)
 #define g_have_bytes (tr_session_current()->ctx_g_have_bytes)
@@ -120,7 +120,7 @@ typedef struct {
 
 #define BLOCK 16384
 #define PIPE 8
-#define MAX_META (8u*1024*1024)
+#define MAX_META (8u * 1024 * 1024)
 
 #ifdef PORTAL_HOST
 #define LOG_HINT ""
@@ -129,80 +129,146 @@ typedef struct {
 #endif
 
 #define EFMT "%s (errno %d)"
-#define EARG(e) tr_ename(e),(e)
+#define EARG(e) tr_ename(e), (e)
 
 typedef struct B {
-    char t;                    // i, s, l, d
+    char t; // i, s, l, d
     long long i;
-    const uint8_t *s; size_t n;
-    struct B **v; size_t cnt;  // list items / dict key,value pairs
-    const uint8_t *st, *en;    // raw span
+    const uint8_t *s;
+    size_t n;
+    struct B **v;
+    size_t cnt;             // list items / dict key,value pairs
+    const uint8_t *st, *en; // raw span
 } B;
 
-typedef struct{char host[128];uint32_t ip;int ok;int64_t until;} dns_entry;
+typedef struct {
+    char host[128];
+    uint32_t ip;
+    int ok;
+    int64_t until;
+} dns_entry;
 
-typedef struct { char path[1024]; uint64_t len, off; int fd, dirty; } tfile_t;
+typedef struct {
+    char path[1024];
+    uint64_t len, off;
+    int fd, dirty;
+} tfile_t;
 typedef struct resume_state resume_state;
 typedef struct {
     uint8_t ihash[20];
     char name[256];
-    uint64_t total; uint32_t plen, npieces;
+    uint64_t total;
+    uint32_t plen, npieces;
     const uint8_t *hashes;
-    tfile_t *files; size_t nfiles;
-    uint8_t *have; uint32_t nhave;
-    char **trackers; size_t ntrackers;
+    tfile_t *files;
+    size_t nfiles;
+    uint8_t *have;
+    uint32_t nhave;
+    char **trackers;
+    size_t ntrackers;
     B *root;
     resume_state *resume;
 } torrent_t;
 
-typedef struct { uint32_t ip; uint16_t port; } peer_t;
+typedef struct {
+    uint32_t ip;
+    uint16_t port;
+} peer_t;
 
-static inline uint32_t be32(const uint8_t *p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }
-static inline void put32(uint8_t *p, uint32_t v) { p[0] = v >> 24; p[1] = v >> 16; p[2] = v >> 8; p[3] = v; }
+static inline uint32_t be32(const uint8_t *p) {
+    return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
+}
+static inline void put32(uint8_t *p, uint32_t v) {
+    p[0] = v >> 24;
+    p[1] = v >> 16;
+    p[2] = v >> 8;
+    p[3] = v;
+}
 
 #define MAX_CAND 2000
 #define STARVED_REANNOUNCE_S 45
 #define MIN_USEFUL_PEERS 5
 #define MIN_ELIGIBLE_PEERS 10
-enum{SRC_TRACKER=0,SRC_DHT=1,SRC_PEX=2,SRC_CACHE=3,SRC_COUNT=4};
-enum{C_IDLE=0,C_ACTIVE=1,C_BANNED=2};
-typedef struct{uint32_t ip,seen;uint16_t port;uint8_t src,state,fails,hashfail,worked;int64_t retry_at;} cand_t;
+enum { SRC_TRACKER = 0, SRC_DHT = 1, SRC_PEX = 2, SRC_CACHE = 3, SRC_COUNT = 4 };
+enum { C_IDLE = 0, C_ACTIVE = 1, C_BANNED = 2 };
+typedef struct {
+    uint32_t ip, seen;
+    uint16_t port;
+    uint8_t src, state, fails, hashfail, worked;
+    int64_t retry_at;
+} cand_t;
 
-typedef struct{
-    const char*url;char host[64];int udp,started,fails,interval,min_interval,seeders,leechers;
-    int64_t next,last_try,last_success,cid_time;unsigned last_peers,total_peers;uint8_t cid[8];char trackerid[200];char status[112];
+typedef struct {
+    const char *url;
+    char host[64];
+    int udp, started, fails, interval, min_interval, seeders, leechers;
+    int64_t next, last_try, last_success, cid_time;
+    unsigned last_peers, total_peers;
+    uint8_t cid[8];
+    char trackerid[200];
+    char status[112];
 } tracker_t;
 
-static inline int bit(const uint8_t *bf, uint32_t i) { return bf[i >> 3] & (0x80 >> (i & 7)); }
+static inline int bit(const uint8_t *bf, uint32_t i) {
+    return bf[i >> 3] & (0x80 >> (i & 7));
+}
 #define MAX_CONN 60
 #define MAX_HALF 24
 #define MAX_REQ 128
 #define MAX_UPQ 32
-enum{PS_FREE=0,PS_CONNECTING,PS_HANDSHAKE,PS_ACTIVE};
-enum{K_FAIL=0,K_IDLE,K_CHOKED,K_BAN,K_QUIT};
+enum { PS_FREE = 0, PS_CONNECTING, PS_HANDSHAKE, PS_ACTIVE };
+enum { K_FAIL = 0, K_IDLE, K_CHOKED, K_BAN, K_QUIT };
 /* A connect() running on a worker thread; shared by net.c and the peer table. */
 typedef struct {
     pthread_mutex_t lock;
-    int fd,owner,done,cancelled,error;
-    uint32_t ip;uint16_t port;
+    int fd, owner, done, cancelled, error;
+    uint32_t ip;
+    uint16_t port;
     int64_t elapsed;
 } connect_job;
-typedef struct{uint32_t piece,off,len;int64_t sent;} preq_t;
-typedef struct{
-    int fd,state,incoming,cand,ext,ut_pex,reqq,snubbed,dead,kind;char why[96];
-    connect_job*connector;
-    uint32_t ip;uint16_t port;char addr[24];uint8_t pid[20];
-    uint8_t*rbuf;size_t rlen,rcap;uint8_t*wbuf;size_t wlen,wcap;
-    uint8_t*bf;uint32_t wanted,npeer;
-    int peer_choking,am_interested,peer_interested,am_choking,optimistic,request_window;
-    int64_t t_open,last_recv,last_send,since_choked,last_interest,last_block,pick_retry;
-    uint64_t got,sent,rate_mark;double rate;
-    preq_t rq[MAX_REQ];int nrq;preq_t up[MAX_UPQ];int nup;
+typedef struct {
+    uint32_t piece, off, len;
+    int64_t sent;
+} preq_t;
+typedef struct {
+    int fd, state, incoming, cand, ext, ut_pex, reqq, snubbed, dead, kind;
+    char why[96];
+    connect_job *connector;
+    uint32_t ip;
+    uint16_t port;
+    char addr[24];
+    uint8_t pid[20];
+    uint8_t *rbuf;
+    size_t rlen, rcap;
+    uint8_t *wbuf;
+    size_t wlen, wcap;
+    uint8_t *bf;
+    uint32_t wanted, npeer;
+    int peer_choking, am_interested, peer_interested, am_choking, optimistic, request_window;
+    int64_t t_open, last_recv, last_send, since_choked, last_interest, last_block, pick_retry;
+    uint64_t got, sent, rate_mark;
+    double rate;
+    preq_t rq[MAX_REQ];
+    int nrq;
+    preq_t up[MAX_UPQ];
+    int nup;
 } conn_t;
-typedef struct{uint32_t idx,len,nblocks,ngot;uint8_t*buf,*got,*rq,*saved;int*from;} active_t;
-#define PLOG(...) do{if(peer_log_budget>0){peer_log_budget--;LOG(__VA_ARGS__);}}while(0)
+typedef struct {
+    uint32_t idx, len, nblocks, ngot;
+    uint8_t *buf, *got, *rq, *saved;
+    int *from;
+} active_t;
+#define PLOG(...)                                                                                                      \
+    do {                                                                                                               \
+        if (peer_log_budget > 0) {                                                                                     \
+            peer_log_budget--;                                                                                         \
+            LOG(__VA_ARGS__);                                                                                          \
+        }                                                                                                              \
+    } while (0)
 
-static inline uint32_t blen(const active_t*p,uint32_t b){return b+1==p->nblocks?p->len-b*BLOCK:BLOCK;}
+static inline uint32_t blen(const active_t *p, uint32_t b) {
+    return b + 1 == p->nblocks ? p->len - b * BLOCK : BLOCK;
+}
 
 /* Resume indexes are hints, never proof of a verified piece. All saved complete
    pieces are SHA-1 checked on reopen; partial blocks have their own checksums and
@@ -211,7 +277,10 @@ static inline uint32_t blen(const active_t*p,uint32_t b){return b+1==p->nblocks?
 #define RESUME_BLOCKS 4096u
 #define RESUME_PEERS 128u
 #define RESUME_HEADER 72u
-typedef struct { uint32_t piece, block; uint8_t hash[20]; } resume_block;
+typedef struct {
+    uint32_t piece, block;
+    uint8_t hash[20];
+} resume_block;
 typedef struct {
     uint32_t ip, seen, retry;
     uint16_t port;
@@ -235,80 +304,81 @@ unsigned tr_session_next_id(void);
 void tr_log(const char *fmt, ...);
 int tr_act_find(uint32_t idx);
 void tr_act_free(int a);
-int tr_act_new(torrent_t*t,uint32_t idx);
+int tr_act_new(torrent_t *t, uint32_t idx);
 unsigned tr_active_peers(void);
-int tr_add_candidate(uint32_t ip,uint16_t port,int src);
-unsigned tr_add_compact(const uint8_t*s,size_t n,int src);
-void tr_addr_str(char out[24],uint32_t ip_be,uint16_t port);
+int tr_add_candidate(uint32_t ip, uint16_t port, int src);
+unsigned tr_add_compact(const uint8_t *s, size_t n, int src);
+void tr_addr_str(char out[24], uint32_t ip_be, uint16_t port);
 void tr_bfree(B *b);
 B *tr_bget(B *d, const char *key);
 B *tr_bparse(const uint8_t **p, const uint8_t *end, int depth);
-int tr_checkpoint_restore(torrent_t*t);
-int tr_checkpoint_save(torrent_t*t,int force);
-int tr_ci_eq(const char*a,const char*b,size_t n);
-int tr_component(char *out,size_t cap,B *b);
-void tr_conn_close(torrent_t*t,conn_t*c,int64_t now);
-void tr_conn_connect_finish(conn_t*c,int64_t now);
-void tr_conn_flush(conn_t*c,int64_t now);
-void tr_conn_init(conn_t*c,int fd,uint32_t ip,uint16_t port,int cand,int state,int64_t now);
-void tr_conn_kill(conn_t*c,int kind,const char*fmt,...);
-void tr_conn_read(torrent_t*t,conn_t*c,int64_t now);
+int tr_checkpoint_restore(torrent_t *t);
+int tr_checkpoint_save(torrent_t *t, int force);
+int tr_ci_eq(const char *a, const char *b, size_t n);
+int tr_component(char *out, size_t cap, B *b);
+void tr_conn_close(torrent_t *t, conn_t *c, int64_t now);
+void tr_conn_connect_finish(conn_t *c, int64_t now);
+void tr_conn_flush(conn_t *c, int64_t now);
+void tr_conn_init(conn_t *c, int fd, uint32_t ip, uint16_t port, int cand, int state, int64_t now);
+void tr_conn_kill(conn_t *c, int kind, const char *fmt, ...);
+void tr_conn_read(torrent_t *t, conn_t *c, int64_t now);
 int tr_conn_slot(void);
-int tr_conn_start(int ci,int64_t now);
+int tr_conn_start(int ci, int64_t now);
 int64_t tr_connect_clock(void);
-void tr_connect_job_cancel(connect_job*j);
-connect_job*tr_connect_job_start(int fd,uint32_t ip,uint16_t port);
-int tr_connect_job_take(connect_job*j,int*fd,int*error,int64_t*elapsed);
+void tr_connect_job_cancel(connect_job *j);
+connect_job *tr_connect_job_start(int fd, uint32_t ip, uint16_t port);
+int tr_connect_job_take(connect_job *j, int *fd, int *error, int64_t *elapsed);
 uint32_t tr_count_have(torrent_t *t);
-void*tr_dht_thread(void*arg);
+void *tr_dht_thread(void *arg);
 const char *tr_ename(int e);
 void tr_fail(const char *s);
-void tr_fill_requests(torrent_t*t,conn_t*c,int64_t now);
-void tr_free_torrent(torrent_t*t);
-uint64_t tr_have_bytes(torrent_t*t);
-int tr_http_raw(const char*url,int rid,uint8_t**body,size_t*blen,char*why,size_t whycap,int depth);
+void tr_fill_requests(torrent_t *t, conn_t *c, int64_t now);
+void tr_free_torrent(torrent_t *t);
+uint64_t tr_have_bytes(torrent_t *t);
+int tr_http_raw(const char *url, int rid, uint8_t **body, size_t *blen, char *why, size_t whycap, int depth);
 void tr_init_locks(void);
 int tr_init_socket_transport(void);
-int tr_io_range(torrent_t*t,uint64_t off,uint8_t*buf,size_t n,int wr);
-int tr_load_torrent(torrent_t*t,const uint8_t*data,size_t len);
+int tr_io_range(torrent_t *t, uint64_t off, uint8_t *buf, size_t n, int wr);
+int tr_load_torrent(torrent_t *t, const uint8_t *data, size_t len);
 void tr_log_close(void);
 int tr_mkpath(const char *path);
-void tr_msg(conn_t*c,uint8_t id,const void*payload,uint32_t n);
-void tr_msg3(conn_t*c,uint8_t id,int cnt,uint32_t a,uint32_t b,uint32_t d);
-int tr_nb_accept(int fd,struct sockaddr*address,socklen_t*length);
-int tr_nb_socket(int domain,int type);
+void tr_msg(conn_t *c, uint8_t id, const void *payload, uint32_t n);
+void tr_msg3(conn_t *c, uint8_t id, int cnt, uint32_t a, uint32_t b, uint32_t d);
+int tr_nb_accept(int fd, struct sockaddr *address, socklen_t *length);
+int tr_nb_socket(int domain, int type);
 void tr_no_sigpipe(int fd);
-void tr_note_connect_error(conn_t*c,int e);
+void tr_note_connect_error(conn_t *c, int e);
 int64_t tr_now_ms(void);
-void tr_piece_done(torrent_t*t,int a,int64_t now);
+void tr_piece_done(torrent_t *t, int a, int64_t now);
 uint32_t tr_piece_len(torrent_t *t, uint32_t i);
 int tr_quitting(void);
-int tr_recheck(torrent_t*t);
-void tr_report(torrent_t*t,const char*phase,unsigned peers);
-void tr_report_now(const char*phase,unsigned peers);
-void tr_req_drop(conn_t*c,int i,int cancel);
-int tr_resolve(const char*host,uint32_t*ip,int rid);
-void tr_resume_free(resume_state*r);
-void tr_resume_init(torrent_t*t,const char*metainfo);
-int tr_resume_publish(torrent_t*t,const resume_block*blocks,uint32_t nb,const resume_peer*peers,uint32_t np);
-void tr_send_handshake(conn_t*c);
-int tr_send_wait(int fd,const void*b,size_t n,int timeout_ms);
-void tr_session_bind(torrent_session*s);
-torrent_session*tr_session_current(void);
+int tr_recheck(torrent_t *t);
+void tr_report(torrent_t *t, const char *phase, unsigned peers);
+void tr_report_now(const char *phase, unsigned peers);
+void tr_req_drop(conn_t *c, int i, int cancel);
+int tr_resolve(const char *host, uint32_t *ip, int rid);
+void tr_resume_free(resume_state *r);
+void tr_resume_init(torrent_t *t, const char *metainfo);
+int tr_resume_publish(torrent_t *t, const resume_block *blocks, uint32_t nb, const resume_peer *peers, uint32_t np);
+void tr_send_handshake(conn_t *c);
+int tr_send_wait(int fd, const void *b, size_t n, int timeout_ms);
+void tr_session_bind(torrent_session *s);
+torrent_session *tr_session_current(void);
 unsigned tr_session_random(void);
-int tr_setup_trackers(torrent_t*t,int priv);
+int tr_setup_trackers(torrent_t *t, int priv);
 void tr_sha1(const uint8_t *d, size_t l, uint8_t out[20]);
 void tr_sleep_ms(int ms);
-ssize_t tr_sock_send(int fd,const void*b,size_t n);
-int tr_split_url(const char*url,const char*scheme,char*host,size_t hcap,uint16_t*port,uint16_t defport,const char**path);
+ssize_t tr_sock_send(int fd, const void *b, size_t n);
+int tr_split_url(const char *url, const char *scheme, char *host, size_t hcap, uint16_t *port, uint16_t defport,
+                 const char **path);
 int tr_stopped(void);
-int tr_swarm(torrent_t*t);
-int tr_tcp_open(uint32_t ip,uint16_t port,int timeout_ms,int*err);
-void*tr_tracker_http_thread(void*a);
-void tr_tracker_summary(char*out,size_t cap);
-void*tr_tracker_udp_thread(void*a);
-int tr_valid_peer(uint32_t ip,uint16_t port);
-int tr_wait_fd(int fd,short events,int timeout_ms);
-void tr_wq(conn_t*c,const void*d,size_t n);
+int tr_swarm(torrent_t *t);
+int tr_tcp_open(uint32_t ip, uint16_t port, int timeout_ms, int *err);
+void *tr_tracker_http_thread(void *a);
+void tr_tracker_summary(char *out, size_t cap);
+void *tr_tracker_udp_thread(void *a);
+int tr_valid_peer(uint32_t ip, uint16_t port);
+int tr_wait_fd(int fd, short events, int timeout_ms);
+void tr_wq(conn_t *c, const void *d, size_t n);
 
 #endif

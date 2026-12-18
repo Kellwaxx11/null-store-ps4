@@ -1,58 +1,227 @@
 // Piece and block selection.
 #include "internal.h"
 
-int tr_act_find(uint32_t idx){if(!act_flag[idx])return -1;for(int a=0;a<nact;a++)if(act[a].idx==idx)return a;return -1;}
-
-void tr_req_drop(conn_t*c,int i,int cancel){
-    preq_t r=c->rq[i];int a=tr_act_find(r.piece);if(a>=0){uint32_t b=r.off/BLOCK;if(b<act[a].nblocks&&act[a].rq[b])act[a].rq[b]--;}
-    if(cancel)tr_msg3(c,8,3,r.piece,r.off,r.len);c->rq[i]=c->rq[--c->nrq];
+int tr_act_find(uint32_t idx) {
+    if (!act_flag[idx])
+        return -1;
+    for (int a = 0; a < nact; a++)
+        if (act[a].idx == idx)
+            return a;
+    return -1;
 }
-int tr_act_new(torrent_t*t,uint32_t idx){
-    if(nact>=act_cap)return -1;active_t*p=&act[nact];memset(p,0,sizeof *p);p->idx=idx;p->len=tr_piece_len(t,idx);p->nblocks=(p->len+BLOCK-1)/BLOCK;
-    p->buf=malloc(p->len);p->got=calloc(p->nblocks,1);p->rq=calloc(p->nblocks,1);p->saved=calloc(p->nblocks,1);p->from=malloc(p->nblocks*sizeof(int));
-    if(!p->buf||!p->got||!p->rq||!p->saved||!p->from){free(p->buf);free(p->got);free(p->rq);free(p->saved);free(p->from);LOG("Out of memory for piece buffer (%u bytes)",p->len);return -1;}
-    for(uint32_t b=0;b<p->nblocks;b++)p->from[b]=-1;act_flag[idx]=1;return nact++;
-}
-void tr_act_free(int a){active_t*p=&act[a];act_flag[p->idx]=0;free(p->buf);free(p->got);free(p->rq);free(p->saved);free(p->from);memmove(&act[a],&act[a+1],(size_t)(nact-a-1)*sizeof *act);nact--;}
 
-static int conn_has_req(conn_t*c,uint32_t idx,uint32_t off){for(int i=0;i<c->nrq;i++)if(c->rq[i].piece==idx&&c->rq[i].off==off)return 1;return 0;}
-static int pick(torrent_t*t,conn_t*c,uint32_t*idx,uint32_t*off,uint32_t*len){
-    for(int a=0;a<nact;a++){active_t*p=&act[a];if(!bit(c->bf,p->idx))continue;
-        for(uint32_t b=0;b<p->nblocks;b++)if(!p->got[b]&&!p->rq[b]){*idx=p->idx;*off=b*BLOCK;*len=blen(p,b);p->rq[b]++;return 1;}}
-    if(nact<act_cap){int64_t best=-1;
-        for(uint32_t i=0;i<t->npieces;i++)if(!t->have[i]&&!act_flag[i]&&bit(c->bf,i)&&(best<0||avail[i]<avail[best]))best=i;
-        if(best>=0){int a=tr_act_new(t,(uint32_t)best);if(a>=0){active_t*p=&act[a];*idx=p->idx;*off=0;*len=blen(p,0);p->rq[0]++;return 1;}}}
-    if((uint32_t)nact==t->npieces-g_nhave)
-        for(int a=0;a<nact;a++){active_t*p=&act[a];if(!bit(c->bf,p->idx))continue;
-            for(uint32_t b=0;b<p->nblocks;b++)if(!p->got[b]&&p->rq[b]<3&&!conn_has_req(c,p->idx,b*BLOCK)){*idx=p->idx;*off=b*BLOCK;*len=blen(p,b);p->rq[b]++;return 1;}}
+void tr_req_drop(conn_t *c, int i, int cancel) {
+    preq_t r = c->rq[i];
+    int a = tr_act_find(r.piece);
+    if (a >= 0) {
+        uint32_t b = r.off / BLOCK;
+        if (b < act[a].nblocks && act[a].rq[b])
+            act[a].rq[b]--;
+    }
+    if (cancel)
+        tr_msg3(c, 8, 3, r.piece, r.off, r.len);
+    c->rq[i] = c->rq[--c->nrq];
+}
+int tr_act_new(torrent_t *t, uint32_t idx) {
+    if (nact >= act_cap)
+        return -1;
+    active_t *p = &act[nact];
+    memset(p, 0, sizeof *p);
+    p->idx = idx;
+    p->len = tr_piece_len(t, idx);
+    p->nblocks = (p->len + BLOCK - 1) / BLOCK;
+    p->buf = malloc(p->len);
+    p->got = calloc(p->nblocks, 1);
+    p->rq = calloc(p->nblocks, 1);
+    p->saved = calloc(p->nblocks, 1);
+    p->from = malloc(p->nblocks * sizeof(int));
+    if (!p->buf || !p->got || !p->rq || !p->saved || !p->from) {
+        free(p->buf);
+        free(p->got);
+        free(p->rq);
+        free(p->saved);
+        free(p->from);
+        LOG("Out of memory for piece buffer (%u bytes)", p->len);
+        return -1;
+    }
+    for (uint32_t b = 0; b < p->nblocks; b++)
+        p->from[b] = -1;
+    act_flag[idx] = 1;
+    return nact++;
+}
+void tr_act_free(int a) {
+    active_t *p = &act[a];
+    act_flag[p->idx] = 0;
+    free(p->buf);
+    free(p->got);
+    free(p->rq);
+    free(p->saved);
+    free(p->from);
+    memmove(&act[a], &act[a + 1], (size_t)(nact - a - 1) * sizeof *act);
+    nact--;
+}
+
+static int conn_has_req(conn_t *c, uint32_t idx, uint32_t off) {
+    for (int i = 0; i < c->nrq; i++)
+        if (c->rq[i].piece == idx && c->rq[i].off == off)
+            return 1;
     return 0;
 }
-void tr_fill_requests(torrent_t*t,conn_t*c,int64_t now){
-    if(c->dead||c->state!=PS_ACTIVE||c->peer_choking||!c->am_interested||now<c->pick_retry)return;
-    int target=16+(int)(c->rate*1.5/BLOCK);if(target>MAX_REQ)target=MAX_REQ;if(target>c->reqq)target=c->reqq;if(c->snubbed)target=1;
-    if(!c->request_window)PLOG("Peer %s: request window %d blocks (%d KB), remote limit %d",c->addr,target,target*BLOCK/1024,c->reqq);c->request_window=target;
-    while(c->nrq<target&&!c->dead){uint32_t i,o,l;if(!pick(t,c,&i,&o,&l)){c->pick_retry=now+1000;break;}
-        preq_t*r=&c->rq[c->nrq++];r->piece=i;r->off=o;r->len=l;r->sent=now;tr_msg3(c,6,3,i,o,l);}
+static int pick(torrent_t *t, conn_t *c, uint32_t *idx, uint32_t *off, uint32_t *len) {
+    for (int a = 0; a < nact; a++) {
+        active_t *p = &act[a];
+        if (!bit(c->bf, p->idx))
+            continue;
+        for (uint32_t b = 0; b < p->nblocks; b++)
+            if (!p->got[b] && !p->rq[b]) {
+                *idx = p->idx;
+                *off = b * BLOCK;
+                *len = blen(p, b);
+                p->rq[b]++;
+                return 1;
+            }
+    }
+    if (nact < act_cap) {
+        int64_t best = -1;
+        for (uint32_t i = 0; i < t->npieces; i++)
+            if (!t->have[i] && !act_flag[i] && bit(c->bf, i) && (best < 0 || avail[i] < avail[best]))
+                best = i;
+        if (best >= 0) {
+            int a = tr_act_new(t, (uint32_t)best);
+            if (a >= 0) {
+                active_t *p = &act[a];
+                *idx = p->idx;
+                *off = 0;
+                *len = blen(p, 0);
+                p->rq[0]++;
+                return 1;
+            }
+        }
+    }
+    if ((uint32_t)nact == t->npieces - g_nhave)
+        for (int a = 0; a < nact; a++) {
+            active_t *p = &act[a];
+            if (!bit(c->bf, p->idx))
+                continue;
+            for (uint32_t b = 0; b < p->nblocks; b++)
+                if (!p->got[b] && p->rq[b] < 3 && !conn_has_req(c, p->idx, b * BLOCK)) {
+                    *idx = p->idx;
+                    *off = b * BLOCK;
+                    *len = blen(p, b);
+                    p->rq[b]++;
+                    return 1;
+                }
+        }
+    return 0;
+}
+void tr_fill_requests(torrent_t *t, conn_t *c, int64_t now) {
+    if (c->dead || c->state != PS_ACTIVE || c->peer_choking || !c->am_interested || now < c->pick_retry)
+        return;
+    int target = 16 + (int)(c->rate * 1.5 / BLOCK);
+    if (target > MAX_REQ)
+        target = MAX_REQ;
+    if (target > c->reqq)
+        target = c->reqq;
+    if (c->snubbed)
+        target = 1;
+    if (!c->request_window)
+        PLOG("Peer %s: request window %d blocks (%d KB), remote limit %d", c->addr, target, target * BLOCK / 1024,
+             c->reqq);
+    c->request_window = target;
+    while (c->nrq < target && !c->dead) {
+        uint32_t i, o, l;
+        if (!pick(t, c, &i, &o, &l)) {
+            c->pick_retry = now + 1000;
+            break;
+        }
+        preq_t *r = &c->rq[c->nrq++];
+        r->piece = i;
+        r->off = o;
+        r->len = l;
+        r->sent = now;
+        tr_msg3(c, 6, 3, i, o, l);
+    }
 }
 
-void tr_piece_done(torrent_t*t,int a,int64_t now){
-    active_t*p=&act[a];uint8_t h[20];tr_sha1(p->buf,p->len,h);uint32_t idx=p->idx;
-    if(memcmp(h,t->hashes+(size_t)idx*20,20)){
-        stats.hashfail++;LOG("Piece %u failed hash check; downloading it again",idx);
-        for(uint32_t b=0;b<p->nblocks;b++){int ci=p->from[b];if(ci<0)continue;int dup=0;for(uint32_t k=0;k<b&&!dup;k++)dup=p->from[k]==ci;if(dup)continue;
-            int ban=0;pthread_mutex_lock(&st_lock);if((size_t)ci<ncands){cands[ci].hashfail++;ban=cands[ci].hashfail>=6;}pthread_mutex_unlock(&st_lock);
-            if(ban)for(int k=0;k<MAX_CONN;k++)if(conns[k].state&&conns[k].cand==ci)tr_conn_kill(&conns[k],K_BAN,"sent corrupt data repeatedly");}
-        memset(p->got,0,p->nblocks);memset(p->saved,0,p->nblocks);memset(p->rq,0,p->nblocks);for(uint32_t b=0;b<p->nblocks;b++)p->from[b]=-1;p->ngot=0;
-        for(int k=0;k<MAX_CONN;k++){conn_t*c=&conns[k];for(int i=c->nrq-1;i>=0;i--)if(c->rq[i].piece==idx)c->rq[i]=c->rq[--c->nrq];c->pick_retry=0;}
+void tr_piece_done(torrent_t *t, int a, int64_t now) {
+    active_t *p = &act[a];
+    uint8_t h[20];
+    tr_sha1(p->buf, p->len, h);
+    uint32_t idx = p->idx;
+    if (memcmp(h, t->hashes + (size_t)idx * 20, 20)) {
+        stats.hashfail++;
+        LOG("Piece %u failed hash check; downloading it again", idx);
+        for (uint32_t b = 0; b < p->nblocks; b++) {
+            int ci = p->from[b];
+            if (ci < 0)
+                continue;
+            int dup = 0;
+            for (uint32_t k = 0; k < b && !dup; k++)
+                dup = p->from[k] == ci;
+            if (dup)
+                continue;
+            int ban = 0;
+            pthread_mutex_lock(&st_lock);
+            if ((size_t)ci < ncands) {
+                cands[ci].hashfail++;
+                ban = cands[ci].hashfail >= 6;
+            }
+            pthread_mutex_unlock(&st_lock);
+            if (ban)
+                for (int k = 0; k < MAX_CONN; k++)
+                    if (conns[k].state && conns[k].cand == ci)
+                        tr_conn_kill(&conns[k], K_BAN, "sent corrupt data repeatedly");
+        }
+        memset(p->got, 0, p->nblocks);
+        memset(p->saved, 0, p->nblocks);
+        memset(p->rq, 0, p->nblocks);
+        for (uint32_t b = 0; b < p->nblocks; b++)
+            p->from[b] = -1;
+        p->ngot = 0;
+        for (int k = 0; k < MAX_CONN; k++) {
+            conn_t *c = &conns[k];
+            for (int i = c->nrq - 1; i >= 0; i--)
+                if (c->rq[i].piece == idx)
+                    c->rq[i] = c->rq[--c->nrq];
+            c->pick_retry = 0;
+        }
         return;
     }
-    if(tr_io_range(t,(uint64_t)idx*t->plen,p->buf,p->len,1)){LOG("Disk write failed for piece %u: " EFMT,idx,EARG(errno));g_halt=1;return;}
-    uint32_t plen=p->len;tr_act_free(a);t->have[idx]=1;g_nhave++;g_have_bytes+=plen;
-    for(int k=0;k<MAX_CONN;k++){conn_t*c=&conns[k];c->pick_retry=0;if(c->state!=PS_ACTIVE||c->dead)continue;tr_msg3(c,4,1,idx,0,0);
-        if(bit(c->bf,idx)&&c->wanted){c->wanted--;if(!c->wanted&&c->am_interested){c->am_interested=0;tr_msg(c,3,NULL,0);}}}
-    if(g_nhave==1||t->npieces<=100||g_nhave%(t->npieces/100)==0||g_nhave==t->npieces)LOG("Piece %u ok (%u/%u pieces, %llu/%llu bytes)",idx,g_nhave,t->npieces,(unsigned long long)g_have_bytes,(unsigned long long)t->total);
-    if(t->resume&&(!t->resume->first_piece_saved||now>=t->resume->save_at)){tr_checkpoint_save(t,1);t->resume->first_piece_saved=1;}
-    tr_report_now("Downloading",tr_active_peers());
-    if(tr_stopped()){g_stopped=1;g_halt=1;}
+    if (tr_io_range(t, (uint64_t)idx * t->plen, p->buf, p->len, 1)) {
+        LOG("Disk write failed for piece %u: " EFMT, idx, EARG(errno));
+        g_halt = 1;
+        return;
+    }
+    uint32_t plen = p->len;
+    tr_act_free(a);
+    t->have[idx] = 1;
+    g_nhave++;
+    g_have_bytes += plen;
+    for (int k = 0; k < MAX_CONN; k++) {
+        conn_t *c = &conns[k];
+        c->pick_retry = 0;
+        if (c->state != PS_ACTIVE || c->dead)
+            continue;
+        tr_msg3(c, 4, 1, idx, 0, 0);
+        if (bit(c->bf, idx) && c->wanted) {
+            c->wanted--;
+            if (!c->wanted && c->am_interested) {
+                c->am_interested = 0;
+                tr_msg(c, 3, NULL, 0);
+            }
+        }
+    }
+    if (g_nhave == 1 || t->npieces <= 100 || g_nhave % (t->npieces / 100) == 0 || g_nhave == t->npieces)
+        LOG("Piece %u ok (%u/%u pieces, %llu/%llu bytes)", idx, g_nhave, t->npieces, (unsigned long long)g_have_bytes,
+            (unsigned long long)t->total);
+    if (t->resume && (!t->resume->first_piece_saved || now >= t->resume->save_at)) {
+        tr_checkpoint_save(t, 1);
+        t->resume->first_piece_saved = 1;
+    }
+    tr_report_now("Downloading", tr_active_peers());
+    if (tr_stopped()) {
+        g_stopped = 1;
+        g_halt = 1;
+    }
     (void)now;
 }

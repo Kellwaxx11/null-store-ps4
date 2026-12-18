@@ -1,150 +1,589 @@
 // Swarm event loop.
 #include "internal.h"
 
-void tr_report_now(const char*phase,unsigned peers){if(callbacks&&callbacks->progress)callbacks->progress(callbacks->user,phase,g_have_bytes,g_t->total,peers);if(callbacks&&callbacks->traffic)callbacks->traffic(callbacks->user,stats.payload_bytes);}
-unsigned tr_active_peers(void){unsigned n=0;for(int k=0;k<MAX_CONN;k++)if(conns[k].state==PS_ACTIVE&&!conns[k].dead)n++;return n;}
+void tr_report_now(const char *phase, unsigned peers) {
+    if (callbacks && callbacks->progress)
+        callbacks->progress(callbacks->user, phase, g_have_bytes, g_t->total, peers);
+    if (callbacks && callbacks->traffic)
+        callbacks->traffic(callbacks->user, stats.payload_bytes);
+}
+unsigned tr_active_peers(void) {
+    unsigned n = 0;
+    for (int k = 0; k < MAX_CONN; k++)
+        if (conns[k].state == PS_ACTIVE && !conns[k].dead)
+            n++;
+    return n;
+}
 
-static void make_listener(int*lfd){
-    if(socket_compat){*lfd=-1;LOG("Incoming listener disabled in compatibility mode; outgoing peer connections remain enabled");return;}
-    *lfd=-1;for(int p=6881;p<=6890;p++){
-        int fd=tr_nb_socket(AF_INET,SOCK_STREAM);if(fd<0){int e=errno;LOG("Listener socket failed: " EFMT,EARG(e));return;}
-        tr_no_sigpipe(fd);int yes=1;setsockopt(fd,SOL_SOCKET,SO_REUSEADDR,&yes,sizeof yes);struct sockaddr_in sa;memset(&sa,0,sizeof sa);
+static void make_listener(int *lfd) {
+    if (socket_compat) {
+        *lfd = -1;
+        LOG("Incoming listener disabled in compatibility mode; outgoing peer connections remain enabled");
+        return;
+    }
+    *lfd = -1;
+    for (int p = 6881; p <= 6890; p++) {
+        int fd = tr_nb_socket(AF_INET, SOCK_STREAM);
+        if (fd < 0) {
+            int e = errno;
+            LOG("Listener socket failed: " EFMT, EARG(e));
+            return;
+        }
+        tr_no_sigpipe(fd);
+        int yes = 1;
+        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof yes);
+        struct sockaddr_in sa;
+        memset(&sa, 0, sizeof sa);
 #ifdef PORTAL_HOST
-        struct in_addr lo;inet_pton(AF_INET,"127.0.0.1",&lo);portalAddress4(&sa,lo.s_addr,p==6890?0:p);
+        struct in_addr lo;
+        inet_pton(AF_INET, "127.0.0.1", &lo);
+        portalAddress4(&sa, lo.s_addr, p == 6890 ? 0 : p);
 #else
-        portalAddress4(&sa,htonl(INADDR_ANY),p==6890?0:p);
+        portalAddress4(&sa, htonl(INADDR_ANY), p == 6890 ? 0 : p);
 #endif
-        if(bind(fd,(struct sockaddr*)&sa,sizeof sa)==0&&listen(fd,16)==0){socklen_t sl=sizeof sa;getsockname(fd,(struct sockaddr*)&sa,&sl);
-            pthread_mutex_lock(&st_lock);listen_port=ntohs(sa.sin_port);pthread_mutex_unlock(&st_lock);*lfd=fd;LOG("Listening for incoming peers on TCP port %u",ntohs(sa.sin_port));return;}
+        if (bind(fd, (struct sockaddr *)&sa, sizeof sa) == 0 && listen(fd, 16) == 0) {
+            socklen_t sl = sizeof sa;
+            getsockname(fd, (struct sockaddr *)&sa, &sl);
+            pthread_mutex_lock(&st_lock);
+            listen_port = ntohs(sa.sin_port);
+            pthread_mutex_unlock(&st_lock);
+            *lfd = fd;
+            LOG("Listening for incoming peers on TCP port %u", ntohs(sa.sin_port));
+            return;
+        }
         close(fd);
     }
     LOG("Cannot listen for incoming peers; continuing with outgoing connections only");
 }
 
-int tr_swarm(torrent_t*t){
-    B*pf=tr_bget(tr_bget(t->root,"info"),"private");int priv=pf&&pf->t=='i'&&pf->i==1;
-    g_t=t;__atomic_store_n(&g_quit,0,__ATOMIC_RELEASE);g_halt=g_stopped=0;g_private=priv;g_last_block=0;g_up_bytes=0;memset(&stats,0,sizeof stats);
-    conns=calloc(MAX_CONN,sizeof *conns);if(!conns){tr_fail("Out of memory allocating peer slots");return -1;}
-    memset(conns,0,MAX_CONN*sizeof *conns);
-    for(int k=0;k<MAX_CONN;k++)conns[k].fd=-1;conn_cap=MAX_CONN;peer_log_budget=60;
-    size_t bl=(t->npieces+7)/8;g_maxmsg=(uint32_t)((1+bl>9+131072?1+bl:9+131072)+16);
-    act_cap=(int)(16u*1024*1024/t->plen);if(act_cap<1)act_cap=1;if(act_cap>64)act_cap=64;
-    pthread_mutex_lock(&st_lock);cands=calloc(MAX_CAND,sizeof *cands);ncands=0;memset(src_count,0,sizeof src_count);need_peers=1;listen_port=0;
-    st_left=t->total-g_have_bytes;st_down=0;st_up=0;tracker_key=(tr_session_random()<<16)^tr_session_random();snprintf(dht_status,sizeof dht_status,priv?"DHT off (private torrent)":"DHT starting");pthread_mutex_unlock(&st_lock);
-    act=calloc((size_t)act_cap,sizeof *act);act_flag=calloc(t->npieces,1);avail=calloc(t->npieces,sizeof *avail);nact=0;
-    int rc=-1,lfd=-1,resume_ready=0;int64_t shutdown_start=0;pthread_t th[3];int th_ok[3]={0,0,0};
-    if(!cands||!act||!act_flag||!avail||tr_setup_trackers(t,priv)){tr_fail("Out of memory starting torrent");goto cleanup;}
-    if(tr_checkpoint_restore(t)){if(tr_stopped())g_stopped=1;goto cleanup;}resume_ready=1;tr_checkpoint_save(t,1);
-    if(tr_init_socket_transport()){tr_fail("Socket transport probe failed; see torrent.log");goto cleanup;}
+int tr_swarm(torrent_t *t) {
+    B *pf = tr_bget(tr_bget(t->root, "info"), "private");
+    int priv = pf && pf->t == 'i' && pf->i == 1;
+    g_t = t;
+    __atomic_store_n(&g_quit, 0, __ATOMIC_RELEASE);
+    g_halt = g_stopped = 0;
+    g_private = priv;
+    g_last_block = 0;
+    g_up_bytes = 0;
+    memset(&stats, 0, sizeof stats);
+    conns = calloc(MAX_CONN, sizeof *conns);
+    if (!conns) {
+        tr_fail("Out of memory allocating peer slots");
+        return -1;
+    }
+    memset(conns, 0, MAX_CONN * sizeof *conns);
+    for (int k = 0; k < MAX_CONN; k++)
+        conns[k].fd = -1;
+    conn_cap = MAX_CONN;
+    peer_log_budget = 60;
+    size_t bl = (t->npieces + 7) / 8;
+    g_maxmsg = (uint32_t)((1 + bl > 9 + 131072 ? 1 + bl : 9 + 131072) + 16);
+    act_cap = (int)(16u * 1024 * 1024 / t->plen);
+    if (act_cap < 1)
+        act_cap = 1;
+    if (act_cap > 64)
+        act_cap = 64;
+    pthread_mutex_lock(&st_lock);
+    cands = calloc(MAX_CAND, sizeof *cands);
+    ncands = 0;
+    memset(src_count, 0, sizeof src_count);
+    need_peers = 1;
+    listen_port = 0;
+    st_left = t->total - g_have_bytes;
+    st_down = 0;
+    st_up = 0;
+    tracker_key = (tr_session_random() << 16) ^ tr_session_random();
+    snprintf(dht_status, sizeof dht_status, priv ? "DHT off (private torrent)" : "DHT starting");
+    pthread_mutex_unlock(&st_lock);
+    act = calloc((size_t)act_cap, sizeof *act);
+    act_flag = calloc(t->npieces, 1);
+    avail = calloc(t->npieces, sizeof *avail);
+    nact = 0;
+    int rc = -1, lfd = -1, resume_ready = 0;
+    int64_t shutdown_start = 0;
+    pthread_t th[3];
+    int th_ok[3] = {0, 0, 0};
+    if (!cands || !act || !act_flag || !avail || tr_setup_trackers(t, priv)) {
+        tr_fail("Out of memory starting torrent");
+        goto cleanup;
+    }
+    if (tr_checkpoint_restore(t)) {
+        if (tr_stopped())
+            g_stopped = 1;
+        goto cleanup;
+    }
+    resume_ready = 1;
+    tr_checkpoint_save(t, 1);
+    if (tr_init_socket_transport()) {
+        tr_fail("Socket transport probe failed; see torrent.log");
+        goto cleanup;
+    }
     make_listener(&lfd);
-    LOG("Swarm start: %u trackers (%s), DHT %s, max %d connections, %d active pieces",(unsigned)ntrk,priv?"private":"public",priv?"off":"on",MAX_CONN,act_cap);
-    for(size_t i=0;i<ntrk;i++)LOG("  tracker %u: %s",(unsigned)i+1,trk[i].url);
-    {pthread_attr_t attr;pthread_attr_init(&attr);pthread_attr_setstacksize(&attr,256*1024);
-     int hh=0,hu=0;for(size_t i=0;i<ntrk;i++){if(trk[i].udp)hu=1;else hh=1;}
-     void*(*fn[3])(void*)={tr_tracker_http_thread,tr_tracker_udp_thread,tr_dht_thread};int want[3]={hh,hu,!priv};const char*nm[3]={"HTTP tracker","UDP tracker","DHT"};
-     for(int i=0;i<3;i++)if(want[i]){int e=pthread_create(&th[i],&attr,fn[i],tr_session_current());if(e)LOG("Cannot start %s thread: " EFMT,nm[i],EARG(e));else th_ok[i]=1;}
-     pthread_attr_destroy(&attr);}
-    int64_t start=tr_now_ms(),last_stop=0,last_report=0,last_status=start,last_choke=0,last_opt=0,last_rate=start,last_eval=0,last_budget=start;
-    unsigned eligible=0;size_t known=0;uint64_t rate_mark=0;double g_rate=0;int cursor=0;
-    struct pollfd pfd[MAX_CONN+1];int pmap[MAX_CONN+1];
-    while(!g_halt&&!io_failed){
-        int64_t now=tr_now_ms();
-        if(now-last_stop>=50){last_stop=now;if(tr_stopped()){g_stopped=1;LOG("Stop request observed; closing active peer and tracker workers");break;}}
-        tr_checkpoint_save(t,0);
-        if(now-last_budget>=60000){last_budget=now;peer_log_budget+=20;if(peer_log_budget>60)peer_log_budget=60;}
-        if(now-last_eval>=1000){last_eval=now;unsigned useful=0;for(int k=0;k<MAX_CONN;k++)if(conns[k].state==PS_ACTIVE&&conns[k].wanted)useful++;
-            pthread_mutex_lock(&st_lock);eligible=0;known=ncands;for(size_t i=0;i<ncands;i++)if(cands[i].state==C_IDLE&&cands[i].retry_at<=now)eligible++;
-            need_peers=useful<MIN_USEFUL_PEERS&&eligible<MIN_ELIGIBLE_PEERS;st_left=t->total-g_have_bytes;st_up=g_up_bytes;pthread_mutex_unlock(&st_lock);}
+    LOG("Swarm start: %u trackers (%s), DHT %s, max %d connections, %d active pieces", (unsigned)ntrk,
+        priv ? "private" : "public", priv ? "off" : "on", MAX_CONN, act_cap);
+    for (size_t i = 0; i < ntrk; i++)
+        LOG("  tracker %u: %s", (unsigned)i + 1, trk[i].url);
+    {
+        pthread_attr_t attr;
+        pthread_attr_init(&attr);
+        pthread_attr_setstacksize(&attr, 256 * 1024);
+        int hh = 0, hu = 0;
+        for (size_t i = 0; i < ntrk; i++) {
+            if (trk[i].udp)
+                hu = 1;
+            else
+                hh = 1;
+        }
+        void *(*fn[3])(void *) = {tr_tracker_http_thread, tr_tracker_udp_thread, tr_dht_thread};
+        int want[3] = {hh, hu, !priv};
+        const char *nm[3] = {"HTTP tracker", "UDP tracker", "DHT"};
+        for (int i = 0; i < 3; i++)
+            if (want[i]) {
+                int e = pthread_create(&th[i], &attr, fn[i], tr_session_current());
+                if (e)
+                    LOG("Cannot start %s thread: " EFMT, nm[i], EARG(e));
+                else
+                    th_ok[i] = 1;
+            }
+        pthread_attr_destroy(&attr);
+    }
+    int64_t start = tr_now_ms(), last_stop = 0, last_report = 0, last_status = start, last_choke = 0, last_opt = 0,
+            last_rate = start, last_eval = 0, last_budget = start;
+    unsigned eligible = 0;
+    size_t known = 0;
+    uint64_t rate_mark = 0;
+    double g_rate = 0;
+    int cursor = 0;
+    struct pollfd pfd[MAX_CONN + 1];
+    int pmap[MAX_CONN + 1];
+    while (!g_halt && !io_failed) {
+        int64_t now = tr_now_ms();
+        if (now - last_stop >= 50) {
+            last_stop = now;
+            if (tr_stopped()) {
+                g_stopped = 1;
+                LOG("Stop request observed; closing active peer and tracker workers");
+                break;
+            }
+        }
+        tr_checkpoint_save(t, 0);
+        if (now - last_budget >= 60000) {
+            last_budget = now;
+            peer_log_budget += 20;
+            if (peer_log_budget > 60)
+                peer_log_budget = 60;
+        }
+        if (now - last_eval >= 1000) {
+            last_eval = now;
+            unsigned useful = 0;
+            for (int k = 0; k < MAX_CONN; k++)
+                if (conns[k].state == PS_ACTIVE && conns[k].wanted)
+                    useful++;
+            pthread_mutex_lock(&st_lock);
+            eligible = 0;
+            known = ncands;
+            for (size_t i = 0; i < ncands; i++)
+                if (cands[i].state == C_IDLE && cands[i].retry_at <= now)
+                    eligible++;
+            need_peers = useful < MIN_USEFUL_PEERS && eligible < MIN_ELIGIBLE_PEERS;
+            st_left = t->total - g_have_bytes;
+            st_up = g_up_bytes;
+            pthread_mutex_unlock(&st_lock);
+        }
         /* timeouts */
-        for(int k=0;k<MAX_CONN;k++){conn_t*c=&conns[k];if(!c->state||c->dead)continue;
-            tr_conn_connect_finish(c,now);if(c->dead)continue;
-            if(c->state==PS_CONNECTING&&now-c->t_open>10000){stats.timeout++;tr_conn_kill(c,K_FAIL,"connect timed out after 10s");continue;}
-            if(c->state==PS_HANDSHAKE&&now-c->last_recv>10000){stats.hs_fail++;tr_conn_kill(c,K_FAIL,"handshake timed out after 10s without data");continue;}
-            if(c->state!=PS_ACTIVE)continue;
-            if(now-c->last_recv>180000){tr_conn_kill(c,K_FAIL,"peer silent for 180s");continue;}
-            if(c->am_interested||c->peer_interested)c->last_interest=now;
-            if(c->peer_choking&&c->am_interested&&now-c->since_choked>150000&&eligible){stats.choked_out++;tr_conn_kill(c,K_CHOKED,"kept us choked for 150s");continue;}
-            if(!c->am_interested&&!c->peer_interested&&now-c->last_interest>120000&&eligible){stats.idle_out++;tr_conn_kill(c,K_IDLE,"has no pieces we need");continue;}
-            for(int i=c->nrq-1;i>=0;i--)if(now-c->rq[i].sent>60000){if(!c->snubbed)PLOG("Peer %s: request timed out after 60s; reducing its queue",c->addr);c->snubbed=1;tr_req_drop(c,i,1);}
-            if(now-c->last_send>90000){uint8_t z[4]={0,0,0,0};tr_wq(c,z,4);}
+        for (int k = 0; k < MAX_CONN; k++) {
+            conn_t *c = &conns[k];
+            if (!c->state || c->dead)
+                continue;
+            tr_conn_connect_finish(c, now);
+            if (c->dead)
+                continue;
+            if (c->state == PS_CONNECTING && now - c->t_open > 10000) {
+                stats.timeout++;
+                tr_conn_kill(c, K_FAIL, "connect timed out after 10s");
+                continue;
+            }
+            if (c->state == PS_HANDSHAKE && now - c->last_recv > 10000) {
+                stats.hs_fail++;
+                tr_conn_kill(c, K_FAIL, "handshake timed out after 10s without data");
+                continue;
+            }
+            if (c->state != PS_ACTIVE)
+                continue;
+            if (now - c->last_recv > 180000) {
+                tr_conn_kill(c, K_FAIL, "peer silent for 180s");
+                continue;
+            }
+            if (c->am_interested || c->peer_interested)
+                c->last_interest = now;
+            if (c->peer_choking && c->am_interested && now - c->since_choked > 150000 && eligible) {
+                stats.choked_out++;
+                tr_conn_kill(c, K_CHOKED, "kept us choked for 150s");
+                continue;
+            }
+            if (!c->am_interested && !c->peer_interested && now - c->last_interest > 120000 && eligible) {
+                stats.idle_out++;
+                tr_conn_kill(c, K_IDLE, "has no pieces we need");
+                continue;
+            }
+            for (int i = c->nrq - 1; i >= 0; i--)
+                if (now - c->rq[i].sent > 60000) {
+                    if (!c->snubbed)
+                        PLOG("Peer %s: request timed out after 60s; reducing its queue", c->addr);
+                    c->snubbed = 1;
+                    tr_req_drop(c, i, 1);
+                }
+            if (now - c->last_send > 90000) {
+                uint8_t z[4] = {0, 0, 0, 0};
+                tr_wq(c, z, 4);
+            }
         }
         /* new outgoing connections */
-        {int open=0,half=0;for(int k=0;k<MAX_CONN;k++)if(conns[k].state){open++;if(conns[k].state!=PS_ACTIVE&&!conns[k].incoming)half++;}
-         int max_half=socket_compat?12:MAX_HALF;
-         for(int attempted=0;now>=tr_session_current()->ctx_connect_retry_at&&open<conn_cap&&half<max_half&&attempted<8;attempted++){
-            int ci=-1;pthread_mutex_lock(&st_lock);
-            for(int pass=0;pass<3&&ci<0;pass++)for(size_t s=0;s<ncands;s++){size_t i=(cursor+s)%ncands;cand_t*cd=&cands[i];if(cd->state!=C_IDLE||cd->retry_at>now)continue;if(pass==0&&!cd->worked)continue;if(pass==1&&cd->fails)continue;ci=(int)i;cursor=(int)((i+1)%ncands);break;}
-            pthread_mutex_unlock(&st_lock);
-            if(ci<0)break;int began=tr_conn_start(ci,now);if(!began)break;if(began>0){open++;half++;}}}
-        /* choking: reciprocate with the 4 best peers plus one optimistic slot */
-        if(now-last_choke>=10000){last_choke=now;int order[MAX_CONN],n=0;
-            for(int k=0;k<MAX_CONN;k++)if(conns[k].state==PS_ACTIVE&&!conns[k].dead&&conns[k].peer_interested)order[n++]=k;
-            for(int i=0;i<n;i++)for(int j=i+1;j<n;j++)if(conns[order[j]].rate>conns[order[i]].rate){int x=order[i];order[i]=order[j];order[j]=x;}
-            if(now-last_opt>=30000&&n>4){last_opt=now;for(int k=0;k<MAX_CONN;k++)conns[k].optimistic=0;conns[order[4+tr_session_random()%(n-4)]].optimistic=1;}
-            for(int i=0;i<n;i++){conn_t*c=&conns[order[i]];int want=i<4||c->optimistic;if(want&&c->am_choking){c->am_choking=0;tr_msg(c,1,NULL,0);}else if(!want&&!c->am_choking){c->am_choking=1;c->nup=0;tr_msg(c,0,NULL,0);}}
-            for(int k=0;k<MAX_CONN;k++){conn_t*c=&conns[k];if(c->state==PS_ACTIVE&&!c->peer_interested&&!c->am_choking){c->am_choking=1;c->nup=0;tr_msg(c,0,NULL,0);}}}
-        if(now-last_rate>=2000){double dt=(double)(now-last_rate);last_rate=now;for(int k=0;k<MAX_CONN;k++){conn_t*c=&conns[k];if(!c->state)continue;double inst=(double)(c->got-c->rate_mark)*1000.0/dt;c->rate=c->rate*0.6+inst*0.4;c->rate_mark=c->got;}
-            double inst=(double)(stats.payload_bytes-rate_mark)*1000.0/dt;g_rate=g_rate*0.6+inst*0.4;rate_mark=stats.payload_bytes;}
-        for(int k=0;k<MAX_CONN;k++){conn_t*c=&conns[k];if(c->state&&!c->dead){tr_fill_requests(t,c,now);if(c->state!=PS_CONNECTING)tr_conn_flush(c,now);}}
-        /* poll */
-        int np=0;if(lfd>=0){pfd[np].fd=lfd;pfd[np].events=POLLIN;pfd[np].revents=0;pmap[np++]=-1;}
-        for(int k=0;k<MAX_CONN;k++){conn_t*c=&conns[k];if(!c->state||c->dead||c->connector)continue;pfd[np].fd=c->fd;pfd[np].events=c->state==PS_CONNECTING?POLLOUT:(short)(POLLIN|(c->wlen?POLLOUT:0));pfd[np].revents=0;pmap[np++]=k;}
-        int pr=poll(pfd,(nfds_t)np,100);
-        if(pr<0&&errno!=EINTR){int e=errno;LOG("poll failed: " EFMT,EARG(e));tr_sleep_ms(100);}
-        now=tr_now_ms();
-        for(int i=0;pr>0&&i<np&&!g_halt;i++){if(!pfd[i].revents)continue;
-            if(pmap[i]<0){for(int a=0;a<16;a++){struct sockaddr_in from;socklen_t fl=sizeof from;int fd=tr_nb_accept(lfd,(struct sockaddr*)&from,&fl);if(fd<0){if(errno!=EAGAIN&&errno!=EWOULDBLOCK&&errno!=EINTR){int e=errno;LOG("Peer accept failed: " EFMT,EARG(e));}break;}
-                    int k=tr_conn_slot();if(k<0){close(fd);continue;}tr_no_sigpipe(fd);stats.incoming++;tr_conn_init(&conns[k],fd,from.sin_addr.s_addr,ntohs(from.sin_port),-1,PS_HANDSHAKE,now);conns[k].incoming=1;}
-                continue;}
-            conn_t*c=&conns[pmap[i]];if(!c->state||c->dead)continue;
-            if(c->state==PS_CONNECTING){int e=0;socklen_t el=sizeof e;if(getsockopt(c->fd,SOL_SOCKET,SO_ERROR,&e,&el)<0)e=errno;
-                if(e){tr_note_connect_error(c,e);continue;}if(!(pfd[i].revents&POLLOUT))continue;stats.ok++;c->state=PS_HANDSHAKE;c->last_recv=now;tr_send_handshake(c);tr_conn_flush(c,now);continue;}
-            if(pfd[i].revents&(POLLIN|POLLHUP|POLLERR))tr_conn_read(t,c,now);
-            if(g_halt)break;
-            if(!c->dead){tr_fill_requests(t,c,now);
-                while(c->nup&&c->wlen<128*1024&&!c->dead&&!c->am_choking){preq_t r=c->up[0];memmove(c->up,c->up+1,(size_t)(--c->nup)*sizeof r);uint8_t*blk=malloc(13+r.len);if(!blk)break;
-                    put32(blk,9+r.len);blk[4]=7;put32(blk+5,r.piece);put32(blk+9,r.off);if(tr_io_range(t,(uint64_t)r.piece*t->plen+r.off,blk+13,r.len,0)){free(blk);break;}tr_wq(c,blk,13+r.len);free(blk);c->sent+=r.len;g_up_bytes+=r.len;}
-                tr_conn_flush(c,now);}
+        {
+            int open = 0, half = 0;
+            for (int k = 0; k < MAX_CONN; k++)
+                if (conns[k].state) {
+                    open++;
+                    if (conns[k].state != PS_ACTIVE && !conns[k].incoming)
+                        half++;
+                }
+            int max_half = socket_compat ? 12 : MAX_HALF;
+            for (int attempted = 0; now >= tr_session_current()->ctx_connect_retry_at && open < conn_cap &&
+                                    half < max_half && attempted < 8;
+                 attempted++) {
+                int ci = -1;
+                pthread_mutex_lock(&st_lock);
+                for (int pass = 0; pass < 3 && ci < 0; pass++)
+                    for (size_t s = 0; s < ncands; s++) {
+                        size_t i = (cursor + s) % ncands;
+                        cand_t *cd = &cands[i];
+                        if (cd->state != C_IDLE || cd->retry_at > now)
+                            continue;
+                        if (pass == 0 && !cd->worked)
+                            continue;
+                        if (pass == 1 && cd->fails)
+                            continue;
+                        ci = (int)i;
+                        cursor = (int)((i + 1) % ncands);
+                        break;
+                    }
+                pthread_mutex_unlock(&st_lock);
+                if (ci < 0)
+                    break;
+                int began = tr_conn_start(ci, now);
+                if (!began)
+                    break;
+                if (began > 0) {
+                    open++;
+                    half++;
+                }
+            }
         }
-        if(g_halt)break;
-        for(int k=0;k<MAX_CONN;k++)if(conns[k].state&&conns[k].dead)tr_conn_close(t,&conns[k],now);
-        if(g_nhave==t->npieces)break;
+        /* choking: reciprocate with the 4 best peers plus one optimistic slot */
+        if (now - last_choke >= 10000) {
+            last_choke = now;
+            int order[MAX_CONN], n = 0;
+            for (int k = 0; k < MAX_CONN; k++)
+                if (conns[k].state == PS_ACTIVE && !conns[k].dead && conns[k].peer_interested)
+                    order[n++] = k;
+            for (int i = 0; i < n; i++)
+                for (int j = i + 1; j < n; j++)
+                    if (conns[order[j]].rate > conns[order[i]].rate) {
+                        int x = order[i];
+                        order[i] = order[j];
+                        order[j] = x;
+                    }
+            if (now - last_opt >= 30000 && n > 4) {
+                last_opt = now;
+                for (int k = 0; k < MAX_CONN; k++)
+                    conns[k].optimistic = 0;
+                conns[order[4 + tr_session_random() % (n - 4)]].optimistic = 1;
+            }
+            for (int i = 0; i < n; i++) {
+                conn_t *c = &conns[order[i]];
+                int want = i < 4 || c->optimistic;
+                if (want && c->am_choking) {
+                    c->am_choking = 0;
+                    tr_msg(c, 1, NULL, 0);
+                } else if (!want && !c->am_choking) {
+                    c->am_choking = 1;
+                    c->nup = 0;
+                    tr_msg(c, 0, NULL, 0);
+                }
+            }
+            for (int k = 0; k < MAX_CONN; k++) {
+                conn_t *c = &conns[k];
+                if (c->state == PS_ACTIVE && !c->peer_interested && !c->am_choking) {
+                    c->am_choking = 1;
+                    c->nup = 0;
+                    tr_msg(c, 0, NULL, 0);
+                }
+            }
+        }
+        if (now - last_rate >= 2000) {
+            double dt = (double)(now - last_rate);
+            last_rate = now;
+            for (int k = 0; k < MAX_CONN; k++) {
+                conn_t *c = &conns[k];
+                if (!c->state)
+                    continue;
+                double inst = (double)(c->got - c->rate_mark) * 1000.0 / dt;
+                c->rate = c->rate * 0.6 + inst * 0.4;
+                c->rate_mark = c->got;
+            }
+            double inst = (double)(stats.payload_bytes - rate_mark) * 1000.0 / dt;
+            g_rate = g_rate * 0.6 + inst * 0.4;
+            rate_mark = stats.payload_bytes;
+        }
+        for (int k = 0; k < MAX_CONN; k++) {
+            conn_t *c = &conns[k];
+            if (c->state && !c->dead) {
+                tr_fill_requests(t, c, now);
+                if (c->state != PS_CONNECTING)
+                    tr_conn_flush(c, now);
+            }
+        }
+        /* poll */
+        int np = 0;
+        if (lfd >= 0) {
+            pfd[np].fd = lfd;
+            pfd[np].events = POLLIN;
+            pfd[np].revents = 0;
+            pmap[np++] = -1;
+        }
+        for (int k = 0; k < MAX_CONN; k++) {
+            conn_t *c = &conns[k];
+            if (!c->state || c->dead || c->connector)
+                continue;
+            pfd[np].fd = c->fd;
+            pfd[np].events = c->state == PS_CONNECTING ? POLLOUT : (short)(POLLIN | (c->wlen ? POLLOUT : 0));
+            pfd[np].revents = 0;
+            pmap[np++] = k;
+        }
+        int pr = poll(pfd, (nfds_t)np, 100);
+        if (pr < 0 && errno != EINTR) {
+            int e = errno;
+            LOG("poll failed: " EFMT, EARG(e));
+            tr_sleep_ms(100);
+        }
+        now = tr_now_ms();
+        for (int i = 0; pr > 0 && i < np && !g_halt; i++) {
+            if (!pfd[i].revents)
+                continue;
+            if (pmap[i] < 0) {
+                for (int a = 0; a < 16; a++) {
+                    struct sockaddr_in from;
+                    socklen_t fl = sizeof from;
+                    int fd = tr_nb_accept(lfd, (struct sockaddr *)&from, &fl);
+                    if (fd < 0) {
+                        if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
+                            int e = errno;
+                            LOG("Peer accept failed: " EFMT, EARG(e));
+                        }
+                        break;
+                    }
+                    int k = tr_conn_slot();
+                    if (k < 0) {
+                        close(fd);
+                        continue;
+                    }
+                    tr_no_sigpipe(fd);
+                    stats.incoming++;
+                    tr_conn_init(&conns[k], fd, from.sin_addr.s_addr, ntohs(from.sin_port), -1, PS_HANDSHAKE, now);
+                    conns[k].incoming = 1;
+                }
+                continue;
+            }
+            conn_t *c = &conns[pmap[i]];
+            if (!c->state || c->dead)
+                continue;
+            if (c->state == PS_CONNECTING) {
+                int e = 0;
+                socklen_t el = sizeof e;
+                if (getsockopt(c->fd, SOL_SOCKET, SO_ERROR, &e, &el) < 0)
+                    e = errno;
+                if (e) {
+                    tr_note_connect_error(c, e);
+                    continue;
+                }
+                if (!(pfd[i].revents & POLLOUT))
+                    continue;
+                stats.ok++;
+                c->state = PS_HANDSHAKE;
+                c->last_recv = now;
+                tr_send_handshake(c);
+                tr_conn_flush(c, now);
+                continue;
+            }
+            if (pfd[i].revents & (POLLIN | POLLHUP | POLLERR))
+                tr_conn_read(t, c, now);
+            if (g_halt)
+                break;
+            if (!c->dead) {
+                tr_fill_requests(t, c, now);
+                while (c->nup && c->wlen < 128 * 1024 && !c->dead && !c->am_choking) {
+                    preq_t r = c->up[0];
+                    memmove(c->up, c->up + 1, (size_t)(--c->nup) * sizeof r);
+                    uint8_t *blk = malloc(13 + r.len);
+                    if (!blk)
+                        break;
+                    put32(blk, 9 + r.len);
+                    blk[4] = 7;
+                    put32(blk + 5, r.piece);
+                    put32(blk + 9, r.off);
+                    if (tr_io_range(t, (uint64_t)r.piece * t->plen + r.off, blk + 13, r.len, 0)) {
+                        free(blk);
+                        break;
+                    }
+                    tr_wq(c, blk, 13 + r.len);
+                    free(blk);
+                    c->sent += r.len;
+                    g_up_bytes += r.len;
+                }
+                tr_conn_flush(c, now);
+            }
+        }
+        if (g_halt)
+            break;
+        for (int k = 0; k < MAX_CONN; k++)
+            if (conns[k].state && conns[k].dead)
+                tr_conn_close(t, &conns[k], now);
+        if (g_nhave == t->npieces)
+            break;
         /* progress */
-        if(now-last_report>=500){last_report=now;unsigned peers=0,choking=0;for(int k=0;k<MAX_CONN;k++)if(conns[k].state==PS_ACTIVE){peers++;if(conns[k].peer_choking)choking++;}
+        if (now - last_report >= 500) {
+            last_report = now;
+            unsigned peers = 0, choking = 0;
+            for (int k = 0; k < MAX_CONN; k++)
+                if (conns[k].state == PS_ACTIVE) {
+                    peers++;
+                    if (conns[k].peer_choking)
+                        choking++;
+                }
             char ph[200];
-            if(g_last_block&&now-g_last_block<10000)snprintf(ph,sizeof ph,"Downloading");
-            else if(!known){unsigned ok=0,bad=0;char ds[120];pthread_mutex_lock(&st_lock);for(size_t i=0;i<ntrk;i++){if(trk[i].last_success)ok++;else if(trk[i].fails)bad++;}snprintf(ds,sizeof ds,"%s",dht_status);pthread_mutex_unlock(&st_lock);
-                snprintf(ph,sizeof ph,"Finding peers (trackers: %u ok, %u failing; %s)",ok,bad,ds);}
-            else if(!peers)snprintf(ph,sizeof ph,"Connecting to peers: 0 connected, %u known",(unsigned)known);
-            else snprintf(ph,sizeof ph,"Waiting for peers to send data: %u connected, %u choking us",peers,choking);
-            tr_report_now(ph,peers);}
-        if(now-last_status>=(now-start<60000?5000:30000)){last_status=now;unsigned peers=0,half=0,unchoked=0;for(int k=0;k<MAX_CONN;k++){if(conns[k].state==PS_ACTIVE){peers++;if(!conns[k].peer_choking)unchoked++;}else if(conns[k].state)half++;}
-            char ts[400],ds[120];tr_tracker_summary(ts,sizeof ts);pthread_mutex_lock(&st_lock);snprintf(ds,sizeof ds,"%s",dht_status);unsigned s0=src_count[0],s1=src_count[1],s2=src_count[2],s3=src_count[3];pthread_mutex_unlock(&st_lock);
-            LOG("Status: %u/%u pieces, %.1f KB/s, %u peers (%u unchoked us, %u connecting), %u known (tracker %u, DHT %u, PEX %u, saved %u), %u eligible; connects %u ok/%u tried (refused %u, timeout %u, unreachable %u, other %u); handshake fails %u, choked-out %u, incoming %u, hash fails %u",
-                g_nhave,t->npieces,g_rate/1024,peers,unchoked,half,(unsigned)known,s0,s1,s2,s3,eligible,stats.ok,stats.attempts,stats.refused,stats.timeout,stats.unreach,stats.other,stats.hs_fail,stats.choked_out,stats.incoming,stats.hashfail);
-            LOG("Transport: %s; %u completed handshakes, %llu payload blocks / %llu bytes, %d connector workers (process total)",socket_compat?"compatibility":"descriptor nonblocking",stats.handshakes,(unsigned long long)stats.blocks,(unsigned long long)stats.payload_bytes,__atomic_load_n(&tr_connect_workers,__ATOMIC_ACQUIRE));
-            LOG("Trackers: %s | %s",ts,ds);}
-        int64_t quiet=now-(g_last_block>start?g_last_block:start);
-        if(!known&&now-start>600000){char ts[200],ds[120];tr_tracker_summary(ts,sizeof ts);pthread_mutex_lock(&st_lock);snprintf(ds,sizeof ds,"%s",dht_status);pthread_mutex_unlock(&st_lock);
-            snprintf(last_error,sizeof last_error,"No peers found after 10 min. Trackers: %s. %s.%s",ts,ds,LOG_HINT);LOG("FAILED: %s",last_error);break;}
-        if(known&&quiet>1800000){snprintf(last_error,sizeof last_error,"Found %u peers but none sent data for 30 min (%u refused, %u timed out, %u handshake failed, %u kept us choked).%s",(unsigned)known,stats.refused,stats.timeout,stats.hs_fail,stats.choked_out,LOG_HINT);LOG("FAILED: %s",last_error);break;}
+            if (g_last_block && now - g_last_block < 10000)
+                snprintf(ph, sizeof ph, "Downloading");
+            else if (!known) {
+                unsigned ok = 0, bad = 0;
+                char ds[120];
+                pthread_mutex_lock(&st_lock);
+                for (size_t i = 0; i < ntrk; i++) {
+                    if (trk[i].last_success)
+                        ok++;
+                    else if (trk[i].fails)
+                        bad++;
+                }
+                snprintf(ds, sizeof ds, "%s", dht_status);
+                pthread_mutex_unlock(&st_lock);
+                snprintf(ph, sizeof ph, "Finding peers (trackers: %u ok, %u failing; %s)", ok, bad, ds);
+            } else if (!peers)
+                snprintf(ph, sizeof ph, "Connecting to peers: 0 connected, %u known", (unsigned)known);
+            else
+                snprintf(ph, sizeof ph, "Waiting for peers to send data: %u connected, %u choking us", peers, choking);
+            tr_report_now(ph, peers);
+        }
+        if (now - last_status >= (now - start < 60000 ? 5000 : 30000)) {
+            last_status = now;
+            unsigned peers = 0, half = 0, unchoked = 0;
+            for (int k = 0; k < MAX_CONN; k++) {
+                if (conns[k].state == PS_ACTIVE) {
+                    peers++;
+                    if (!conns[k].peer_choking)
+                        unchoked++;
+                } else if (conns[k].state)
+                    half++;
+            }
+            char ts[400], ds[120];
+            tr_tracker_summary(ts, sizeof ts);
+            pthread_mutex_lock(&st_lock);
+            snprintf(ds, sizeof ds, "%s", dht_status);
+            unsigned s0 = src_count[0], s1 = src_count[1], s2 = src_count[2], s3 = src_count[3];
+            pthread_mutex_unlock(&st_lock);
+            LOG("Status: %u/%u pieces, %.1f KB/s, %u peers (%u unchoked us, %u connecting), %u known (tracker %u, DHT "
+                "%u, PEX %u, saved %u), %u eligible; connects %u ok/%u tried (refused %u, timeout %u, unreachable %u, "
+                "other %u); handshake fails %u, choked-out %u, incoming %u, hash fails %u",
+                g_nhave, t->npieces, g_rate / 1024, peers, unchoked, half, (unsigned)known, s0, s1, s2, s3, eligible,
+                stats.ok, stats.attempts, stats.refused, stats.timeout, stats.unreach, stats.other, stats.hs_fail,
+                stats.choked_out, stats.incoming, stats.hashfail);
+            LOG("Transport: %s; %u completed handshakes, %llu payload blocks / %llu bytes, %d connector workers "
+                "(process total)",
+                socket_compat ? "compatibility" : "descriptor nonblocking", stats.handshakes,
+                (unsigned long long)stats.blocks, (unsigned long long)stats.payload_bytes,
+                __atomic_load_n(&tr_connect_workers, __ATOMIC_ACQUIRE));
+            LOG("Trackers: %s | %s", ts, ds);
+        }
+        int64_t quiet = now - (g_last_block > start ? g_last_block : start);
+        if (!known && now - start > 600000) {
+            char ts[200], ds[120];
+            tr_tracker_summary(ts, sizeof ts);
+            pthread_mutex_lock(&st_lock);
+            snprintf(ds, sizeof ds, "%s", dht_status);
+            pthread_mutex_unlock(&st_lock);
+            snprintf(last_error, sizeof last_error, "No peers found after 10 min. Trackers: %s. %s.%s", ts, ds,
+                     LOG_HINT);
+            LOG("FAILED: %s", last_error);
+            break;
+        }
+        if (known && quiet > 1800000) {
+            snprintf(last_error, sizeof last_error,
+                     "Found %u peers but none sent data for 30 min (%u refused, %u timed out, %u handshake failed, %u "
+                     "kept us choked).%s",
+                     (unsigned)known, stats.refused, stats.timeout, stats.hs_fail, stats.choked_out, LOG_HINT);
+            LOG("FAILED: %s", last_error);
+            break;
+        }
     }
-    rc=g_nhave==t->npieces?0:-1;
+    rc = g_nhave == t->npieces ? 0 : -1;
 cleanup:
-    shutdown_start=tr_now_ms();
-    __atomic_store_n(&g_quit,1,__ATOMIC_RELEASE);
+    shutdown_start = tr_now_ms();
+    __atomic_store_n(&g_quit, 1, __ATOMIC_RELEASE);
 #ifndef PORTAL_HOST
-    for(int i=0;i<3;i++)if(rids[i]>=0)sceNetResolverAbort(rids[i],0);
+    for (int i = 0; i < 3; i++)
+        if (rids[i] >= 0)
+            sceNetResolverAbort(rids[i], 0);
 #endif
-    {int64_t now=tr_now_ms();for(int k=0;k<MAX_CONN;k++)if(conns[k].state){tr_conn_kill(&conns[k],K_QUIT,"shutdown");tr_conn_close(t,&conns[k],now);}}
-    if(lfd>=0)close(lfd);
-    for(int i=0;i<3;i++)if(th_ok[i])pthread_join(th[i],NULL);
-    if(resume_ready)tr_checkpoint_save(t,1);
-    if(socket_compat)LOG("Compatibility shutdown: %d connector workers still completing kernel calls (no torrent state retained)",__atomic_load_n(&tr_connect_workers,__ATOMIC_ACQUIRE));
-    if(g_stopped)LOG("Swarm stop completed after %lld ms",(long long)(tr_now_ms()-shutdown_start));
-    LOG("Swarm end: %u/%u pieces, %llu blocks received, %llu bytes uploaded, %u peers known, %u handshakes, %u hash fails%s",g_nhave,t->npieces,(unsigned long long)stats.blocks,(unsigned long long)g_up_bytes,(unsigned)ncands,stats.handshakes,stats.hashfail,g_stopped?" (stopped)":"");
-    if(act)for(int a=nact-1;a>=0;a--)tr_act_free(a);
-    free(act);act=NULL;free(act_flag);act_flag=NULL;free(avail);avail=NULL;free(conns);conns=NULL;
-    pthread_mutex_lock(&st_lock);free(cands);cands=NULL;ncands=0;free(trk);trk=NULL;ntrk=0;pthread_mutex_unlock(&st_lock);
+    {
+        int64_t now = tr_now_ms();
+        for (int k = 0; k < MAX_CONN; k++)
+            if (conns[k].state) {
+                tr_conn_kill(&conns[k], K_QUIT, "shutdown");
+                tr_conn_close(t, &conns[k], now);
+            }
+    }
+    if (lfd >= 0)
+        close(lfd);
+    for (int i = 0; i < 3; i++)
+        if (th_ok[i])
+            pthread_join(th[i], NULL);
+    if (resume_ready)
+        tr_checkpoint_save(t, 1);
+    if (socket_compat)
+        LOG("Compatibility shutdown: %d connector workers still completing kernel calls (no torrent state retained)",
+            __atomic_load_n(&tr_connect_workers, __ATOMIC_ACQUIRE));
+    if (g_stopped)
+        LOG("Swarm stop completed after %lld ms", (long long)(tr_now_ms() - shutdown_start));
+    LOG("Swarm end: %u/%u pieces, %llu blocks received, %llu bytes uploaded, %u peers known, %u handshakes, %u hash "
+        "fails%s",
+        g_nhave, t->npieces, (unsigned long long)stats.blocks, (unsigned long long)g_up_bytes, (unsigned)ncands,
+        stats.handshakes, stats.hashfail, g_stopped ? " (stopped)" : "");
+    if (act)
+        for (int a = nact - 1; a >= 0; a--)
+            tr_act_free(a);
+    free(act);
+    act = NULL;
+    free(act_flag);
+    act_flag = NULL;
+    free(avail);
+    avail = NULL;
+    free(conns);
+    conns = NULL;
+    pthread_mutex_lock(&st_lock);
+    free(cands);
+    cands = NULL;
+    ncands = 0;
+    free(trk);
+    trk = NULL;
+    ntrk = 0;
+    pthread_mutex_unlock(&st_lock);
     return rc;
 }
