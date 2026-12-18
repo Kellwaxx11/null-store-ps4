@@ -49,6 +49,7 @@ PS4_CC ?= $(LLVM_DIR)clang
 PS4_LD ?= $(LLVM_DIR)ld.lld
 HOST_CXX ?= clang++
 HOST_CC ?= clang
+HOST_AR ?= ar
 PKGTOOL := $(TOOLCHAIN)/bin/$(HOST_OS)/PkgTool.Core$(EXE)
 
 # --- Package metadata -----------------------------------------------------------
@@ -93,6 +94,8 @@ STORE_SRC := src/sources_server.cpp src/qrcodegen.c src/main.cpp $(wildcard src/
              src/installer_ps4.cpp
 # Shared with the service daemon and the setup application.
 ENGINE_SRC := src/download_manager.cpp src/debrid.cpp src/service_protocol.cpp
+# The BitTorrent engine: one module per file, shared private header src/torrent/internal.h.
+TORRENT_SRC := $(sort $(wildcard src/torrent/*.c))
 SETUP_SRC := src/service_installer.cpp src/installer.cpp src/installer_ps4.cpp src/packaged_worker_launch.cpp src/service_protocol.cpp src/network_ps4.cpp
 DAEMON_SRC := src/worker_entry.cpp src/service_main.cpp src/service_server.cpp src/network_ps4.cpp src/service_log.cpp
 # The PlayStation Store DNS-bypass client (src/network_bypass.cpp) and its
@@ -103,10 +106,10 @@ BYPASS_NET_SRC := third_party/net/Socket.cpp third_party/net/Url.cpp third_party
 BYPASS_SRC := src/network_bypass.cpp
 
 objs = $(patsubst %,$(OBJ)/%.o,$(1))
-STORE_OBJS := $(call objs,$(STORE_SRC) $(GFX_SRC) $(GFX_C) $(ENGINE_SRC) src/network_ps4.cpp src/torrent.c \
+STORE_OBJS := $(call objs,$(STORE_SRC) $(GFX_SRC) $(GFX_C) $(ENGINE_SRC) src/network_ps4.cpp $(TORRENT_SRC) \
               $(BYPASS_SRC) $(BYPASS_NET_SRC) $(BEARSSL_C))
 SETUP_OBJS := $(call objs,$(SETUP_SRC) $(GFX_SRC) $(GFX_C) $(BYPASS_SRC) $(BYPASS_NET_SRC) $(BEARSSL_C))
-DAEMON_OBJS := $(patsubst %,build/daemon/%.o,$(DAEMON_SRC)) $(call objs,$(ENGINE_SRC) src/torrent.c \
+DAEMON_OBJS := $(patsubst %,build/daemon/%.o,$(DAEMON_SRC)) $(call objs,$(ENGINE_SRC) $(TORRENT_SRC) \
                $(BYPASS_SRC) $(BYPASS_NET_SRC) $(BEARSSL_C))
 
 ICONS := assets/brand/store-icon.png assets/brand/service-icon.png sce_sys/icon0.png

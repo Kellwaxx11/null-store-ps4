@@ -6,7 +6,7 @@
 // slow servers - GameTorrent answers after 8 to 12 s - or hosts a network
 // blocks make those timeouts routine. Here a timeout only closes a socket.
 //
-// DNS follows src/torrent.c: the system resolver first, then plain UDP
+// DNS follows src/torrent/dns.c: the system resolver first, then plain UDP
 // queries to public servers, rejecting the addresses a blocking resolver
 // hands back. TLS is BearSSL 1.2 with the embedded Mozilla roots; the host
 // name is kept for SNI, the certificate check and the Host header.
@@ -106,7 +106,7 @@ bool publicIpv4Text(const char* text, uint32_t* out)
         (*out = address.s_addr, true);
 }
 
-// One plain UDP A query (torrent.c dns_raw). Returns the first public answer.
+// One plain UDP A query (torrent/dns.c dns_raw). Returns the first public answer.
 bool dnsRaw(uint32_t server, const char* host, uint32_t* ip)
 {
     uint8_t query[300];
