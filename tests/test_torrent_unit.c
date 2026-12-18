@@ -43,6 +43,18 @@ int main(int argc,char**argv){
         uint8_t*million=malloc(1000000);assert(million);memset(million,'a',1000000);uint8_t d[20];char hex[41];tr_sha1(million,1000000,d);free(million);
         for(int k=0;k<20;k++)sprintf(hex+2*k,"%02x",d[k]);assert(!strcmp(hex,"34aa973cd4c4daa4f61eeb2bdbad27316534016f"));
     }
+    {   /* MSE primitives: the RC4 reference vector and 768-bit Diffie-Hellman values computed with big integers. */
+        uint8_t text[9]="Plaintext";rc4_t rc;tr_rc4_init(&rc,(const uint8_t*)"Key",3);tr_rc4_crypt(&rc,text,9);
+        static const uint8_t rc4_expected[9]={0xBB,0xF3,0x16,0xE8,0xD9,0x40,0xAF,0x0A,0xD3};assert(!memcmp(text,rc4_expected,9));
+        uint8_t a[20],b[20],pub_a[96],pub_b[96],s1[96],s2[96];for(int i=0;i<20;i++){a[i]=(uint8_t)(i+1);b[i]=(uint8_t)(i+21);}
+        tr_dh_public(a,pub_a);tr_dh_public(b,pub_b);tr_dh_secret(a,pub_b,s1);tr_dh_secret(b,pub_a,s2);
+        char hex[193];
+        #define CHECK_HEX(buf,want) do{for(int k=0;k<96;k++)sprintf(hex+2*k,"%02x",(buf)[k]);assert(!strcmp(hex,want));}while(0)
+        CHECK_HEX(pub_a,"96e112dab29e8c5272accb9b17b26887ce54a144a4e3b697c7d159b7a817e556b0918db2b4c658e02a87f7e5fb14b18a553e084cbf3dad2d30f16596ccb982d406258c61b30c5c1dae2ddc60bdbd48d79896312aad63238c39e1a633821eb693");
+        CHECK_HEX(pub_b,"a3e981e821087e74b889c5bfc373ec5be9ed09c85282b9cdb6b07dbaabe0ee5138a91e6245657219d1019ce47ed3613f037c6932a69069a3928b146b354e79cbfeaad601d12598943c43b5b5529915b2c604e43fd6f9ced4efbe68f9edfaeee7");
+        CHECK_HEX(s1,"994aac6c359990cf4f678a1742b587eb1a5248ec7fcc0d0bcfcb12d2461bc1fe25417b70869697d9ca884832f1c5f2a2fd3318c22a5a6ba170d36aac91405457c1e8137b1534a776865ed353f12422ff6afc58435f8bd443f61dd051a37bcdeb");
+        CHECK_HEX(s2,"994aac6c359990cf4f678a1742b587eb1a5248ec7fcc0d0bcfcb12d2461bc1fe25417b70869697d9ca884832f1c5f2a2fd3318c22a5a6ba170d36aac91405457c1e8137b1534a776865ed353f12422ff6afc58435f8bd443f61dd051a37bcdeb");
+    }
     uint8_t h[20];tr_sha1((const uint8_t*)"abc",3,h);const uint8_t expected[]={0xa9,0x99,0x3e,0x36,0x47,0x06,0x81,0x6a,0xba,0x3e,0x25,0x71,0x78,0x50,0xc2,0x6c,0x9c,0xd0,0xd8,0x9d};assert(!memcmp(h,expected,20));
     uint8_t bytes[256];srand(27);for(int i=0;i<20000;i++){size_t n=rand()%sizeof bytes;for(size_t j=0;j<n;j++)bytes[j]=rand()%256;const uint8_t*p=bytes;B*b=tr_bparse(&p,bytes+n,0);tr_bfree(b);}
     B name={0};name.t='s';name.s=(const uint8_t*)"..";name.n=2;char out[256];assert(tr_component(out,sizeof out,&name)<0);name.s=(const uint8_t*)"valid.pkg";name.n=9;assert(tr_component(out,sizeof out,&name)==0);

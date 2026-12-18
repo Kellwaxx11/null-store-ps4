@@ -197,6 +197,7 @@ typedef struct {
     uint32_t ip, seen;
     uint16_t port;
     uint8_t src, state, fails, hashfail, worked;
+    uint8_t mse; // 0 untried, 1 try encryption next, 2 encryption failed, 3 encryption works
     int64_t retry_at;
 } cand_t;
 
@@ -229,6 +230,11 @@ typedef struct {
     int64_t elapsed;
 } connect_job;
 typedef struct {
+    uint8_t s[256];
+    uint8_t i, j;
+} rc4_t;
+
+typedef struct {
     uint32_t piece, off, len;
     int64_t sent;
 } preq_t;
@@ -236,6 +242,11 @@ typedef struct {
     int fd, state, incoming, cand, ext, ut_pex, reqq, snubbed, dead, kind;
     char why[96];
     connect_job *connector;
+    // Message stream encryption: negotiation state, and the ciphers once RC4 was chosen.
+    struct mse *mse;
+    int use_mse, encrypted_session, mse_hint, rx_on, tx_on;
+    int64_t rx_left; // bytes still to decrypt when only the initial payload is encrypted; -1 means all
+    rc4_t rx, tx;
     uint32_t ip;
     uint16_t port;
     char addr[24];
@@ -400,5 +411,21 @@ void tr_hasher_stop(torrent_t *t, int64_t now);
 int tr_portmap_enabled(void);
 void *tr_portmap_thread(void *arg);
 void tr_portmap_request_stop(void);
+
+// mse.c: message stream encryption.
+void tr_rc4_init(rc4_t *r, const uint8_t *key, size_t n);
+void tr_rc4_crypt(rc4_t *r, uint8_t *buf, size_t n);
+void tr_dh_public(const uint8_t priv[20], uint8_t pub[96]);
+void tr_dh_secret(const uint8_t priv[20], const uint8_t peer[96], uint8_t secret[96]);
+int tr_mse_begin(conn_t *c);
+int tr_mse_accept(conn_t *c);
+int tr_mse_step(conn_t *c);
+void tr_mse_free(conn_t *c);
+void tr_mse_decrypt(conn_t *c, uint8_t *buf, size_t n);
+
+// peer.c additions used by mse.c and swarm.c
+void tr_wq_raw(conn_t *c, const void *d, size_t n);
+void tr_build_handshake(uint8_t hs[68]);
+void tr_conn_begin_handshake(conn_t *c);
 
 #endif

@@ -430,7 +430,7 @@ int tr_swarm(torrent_t *t) {
                 stats.ok++;
                 c->state = PS_HANDSHAKE;
                 c->last_recv = now;
-                tr_send_handshake(c);
+                tr_conn_begin_handshake(c);
                 tr_conn_flush(c, now);
                 continue;
             }

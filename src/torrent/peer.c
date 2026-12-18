@@ -13,7 +13,7 @@ void tr_conn_kill(conn_t *c, int kind, const char *fmt, ...) {
     vsnprintf(c->why, sizeof c->why, fmt, ap);
     va_end(ap);
 }
-void tr_wq(conn_t *c, const void *d, size_t n) {
+void tr_wq_raw(conn_t *c, const void *d, size_t n) {
     if (c->dead)
         return;
     if (c->wlen + n > c->wcap) {
@@ -34,6 +34,17 @@ void tr_wq(conn_t *c, const void *d, size_t n) {
     }
     memcpy(c->wbuf + c->wlen, d, n);
     c->wlen += n;
+}
+// Queues bytes for sending, encrypting them in order once the connection negotiated RC4.
+void tr_wq(conn_t *c, const void *d, size_t n) {
+    if (!c->tx_on) {
+        tr_wq_raw(c, d, n);
+        return;
+    }
+    size_t before = c->wlen;
+    tr_wq_raw(c, d, n);
+    if (!c->dead && c->wlen == before + n)
+        tr_rc4_crypt(&c->tx, c->wbuf + before, n);
 }
 void tr_msg(conn_t *c, uint8_t id, const void *payload, uint32_t n) {
     uint8_t h[5];
@@ -265,13 +276,26 @@ static void handle_msg(torrent_t *t, conn_t *c, const uint8_t *m, uint32_t n, in
             c->since_choked = now;
     }
 }
-void tr_send_handshake(conn_t *c) {
-    uint8_t hs[68] = {19};
+void tr_build_handshake(uint8_t hs[68]) {
+    memset(hs, 0, 68);
+    hs[0] = 19;
     memcpy(hs + 1, "BitTorrent protocol", 19);
     hs[25] = 0x10;
     memcpy(hs + 28, g_t->ihash, 20);
     memcpy(hs + 48, peer_id, 20);
+}
+void tr_send_handshake(conn_t *c) {
+    uint8_t hs[68];
+    tr_build_handshake(hs);
     tr_wq(c, hs, 68);
+}
+// Opens an outgoing conversation: plaintext, or message stream encryption for peers that need it.
+void tr_conn_begin_handshake(conn_t *c) {
+    if (c->use_mse && !tr_mse_begin(c)) {
+        c->encrypted_session = 1;
+        return;
+    }
+    tr_send_handshake(c);
 }
 static void conn_handshake(torrent_t *t, conn_t *c, int64_t now) {
     const uint8_t *h = c->rbuf;
@@ -298,6 +322,12 @@ static void conn_handshake(torrent_t *t, conn_t *c, int64_t now) {
         }
     }
     memcpy(c->pid, h + 48, 20);
+    if (c->use_mse && c->cand >= 0) {
+        pthread_mutex_lock(&st_lock);
+        if ((size_t)c->cand < ncands)
+            cands[c->cand].mse = 3; // this peer works with encryption; keep using it
+        pthread_mutex_unlock(&st_lock);
+    }
     c->ext = (h[25] & 0x10) != 0;
     c->bf = calloc((t->npieces + 7) / 8, 1);
     if (!c->bf) {
@@ -350,9 +380,23 @@ static void conn_handshake(torrent_t *t, conn_t *c, int64_t now) {
 static void conn_process(torrent_t *t, conn_t *c, int64_t now) {
     size_t o = 0;
     if (c->state == PS_HANDSHAKE) {
+        if (!c->mse && !c->encrypted_session && c->incoming && c->rlen && c->rbuf[0] != 19) {
+            c->encrypted_session = 1; // an incoming peer that opens with a key exchange instead of the plain handshake
+            if (tr_mse_accept(c)) {
+                tr_conn_kill(c, K_FAIL, "out of memory");
+                return;
+            }
+        }
+        if (c->mse) {
+            int r = tr_mse_step(c);
+            if (c->dead || r <= 0)
+                return;
+        }
         if (c->rlen < 68) {
             if (c->rlen && c->rbuf[0] != 19) {
                 stats.hs_fail++;
+                if (!c->incoming && !c->use_mse)
+                    c->mse_hint = 1;
                 tr_conn_kill(c, K_FAIL, "not a plain BitTorrent handshake (encrypted peer?)");
             }
             return;
@@ -402,8 +446,11 @@ void tr_conn_read(torrent_t *t, conn_t *c, int64_t now) {
             conn_process(t, c, now);
             if (c->dead || g_halt)
                 break;
-            if (c->state == PS_HANDSHAKE)
+            if (c->state == PS_HANDSHAKE) {
                 stats.hs_fail++;
+                if (!c->incoming && !c->use_mse)
+                    c->mse_hint = 1; // peers that require encryption just hang up on a plain handshake
+            }
             tr_conn_kill(c, K_FAIL, c->state == PS_HANDSHAKE ? "closed by peer during handshake" : "closed by peer");
             break;
         }
@@ -419,6 +466,8 @@ void tr_conn_read(torrent_t *t, conn_t *c, int64_t now) {
             tr_conn_kill(c, K_FAIL, "recv: " EFMT, EARG(e));
             break;
         }
+        if (c->rx_on)
+            tr_mse_decrypt(c, c->rbuf + c->rlen, (size_t)k);
         c->rlen += (size_t)k;
         c->last_recv = now;
     }
@@ -441,6 +490,7 @@ void tr_conn_close(torrent_t *t, conn_t *c, int64_t now) {
                 avail[i]--;
         free(c->bf);
     }
+    tr_mse_free(c);
     free(c->rbuf);
     free(c->wbuf);
     if (c->fd >= 0)
@@ -469,6 +519,16 @@ void tr_conn_close(torrent_t *t, conn_t *c, int64_t now) {
                 if (shift > 3)
                     shift = 3;
                 cd->retry_at = now + (15000LL << shift);
+            }
+            if (!c->incoming && c->state == PS_HANDSHAKE && !c->got) {
+                if (c->use_mse && cd->mse != 3)
+                    cd->mse = 2; // encrypted attempt failed too; stop trying
+                else if (!c->use_mse && c->mse_hint && cd->mse == 0) {
+                    cd->mse = 1; // retry at once, this time with message stream encryption
+                    if (cd->fails)
+                        cd->fails--;
+                    cd->retry_at = now + 500;
+                }
             }
         }
     }
@@ -518,6 +578,7 @@ int tr_conn_start(int ci, int64_t now) {
     pthread_mutex_lock(&st_lock);
     uint32_t ip = cands[ci].ip;
     uint16_t port = cands[ci].port;
+    int want_mse = cands[ci].mse == 1 || cands[ci].mse == 3;
     cands[ci].state = C_ACTIVE;
     pthread_mutex_unlock(&st_lock);
     int fd = tr_nb_socket(AF_INET, SOCK_STREAM);
@@ -563,6 +624,7 @@ int tr_conn_start(int ci, int64_t now) {
     conn_t *c = &conns[k];
     tr_conn_init(c, j ? -1 : fd, ip, port, ci, PS_CONNECTING, now);
     c->connector = j;
+    c->use_mse = want_mse;
     if (j) {
         PLOG("Peer %s: compatibility connect worker started", c->addr);
         return 1;
@@ -574,7 +636,7 @@ int tr_conn_start(int ci, int64_t now) {
     if (connect(fd, (struct sockaddr *)&sa, sizeof sa) == 0) {
         stats.ok++;
         c->state = PS_HANDSHAKE;
-        tr_send_handshake(c);
+        tr_conn_begin_handshake(c);
     } else if (errno != EINPROGRESS && errno != EINTR && errno != EALREADY && errno != EWOULDBLOCK && errno != EAGAIN)
         tr_note_connect_error(c, errno);
     return 1;
@@ -596,6 +658,6 @@ void tr_conn_connect_finish(conn_t *c, int64_t now) {
     stats.ok++;
     c->state = PS_HANDSHAKE;
     c->last_recv = now;
-    tr_send_handshake(c);
+    tr_conn_begin_handshake(c);
     tr_conn_flush(c, now);
 }
