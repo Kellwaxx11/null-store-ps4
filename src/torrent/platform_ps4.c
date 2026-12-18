@@ -78,3 +78,19 @@ int tr_platform_dns_servers(uint32_t *out, int cap) {
     }
     return n;
 }
+
+int tr_platform_gateway(uint32_t *ip) {
+    OrbisNetCtlInfo info;
+    memset(&info, 0, sizeof info);
+    sceNetCtlInit();
+    if (sceNetCtlGetInfo(ORBIS_NET_CTL_INFO_DEFAULT_ROUTE, &info) < 0)
+        return -1;
+    char s[17];
+    memcpy(s, info.default_route, 16);
+    s[16] = 0;
+    struct in_addr ia;
+    if (inet_pton(AF_INET, s, &ia) != 1 || !ia.s_addr)
+        return -1;
+    *ip = ia.s_addr;
+    return 0;
+}

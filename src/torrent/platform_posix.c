@@ -37,3 +37,9 @@ int tr_platform_dns_servers(uint32_t *out, int cap) {
     (void)cap;
     return 0;
 }
+
+// Host builds only map ports when a test supplies a fake router (see portmap.c), so there is no gateway to find.
+int tr_platform_gateway(uint32_t *ip) {
+    (void)ip;
+    return -1;
+}

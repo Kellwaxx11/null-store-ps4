@@ -20,4 +20,6 @@ void tr_platform_abort(const int ids[3]);
 int tr_platform_resolve(int rid, const char *host, uint32_t *ip);
 // Writes up to cap network-order DNS server addresses and returns how many.
 int tr_platform_dns_servers(uint32_t *out, int cap);
+// Writes the network-order address of the default gateway. Returns 0 on success.
+int tr_platform_gateway(uint32_t *ip);
 #endif

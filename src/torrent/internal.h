@@ -3,6 +3,7 @@
 /* Private interface shared by the modules of the BitTorrent engine. Applications use torrent.h. */
 #if defined(PORTAL_HOST) && defined(__APPLE__)
 #define _DARWIN_C_SOURCE
+
 #endif
 // BitTorrent transfer engine.
 #include <stdio.h>
@@ -61,6 +62,7 @@ typedef struct {
     unsigned ctx_random_state;
     int ctx_net_pool;
     void *ctx_piece_hasher;
+    int ctx_portmap_stop;
     struct {
         unsigned attempts, ok, refused, timeout, unreach, other, hs_fail;
         unsigned handshakes, choked_out, idle_out, incoming, hashfail, self, banned;
@@ -114,6 +116,7 @@ typedef struct {
 #define peer_log_budget (tr_session_current()->ctx_peer_log_budget)
 #define net_pool (tr_session_current()->ctx_net_pool)
 #define piece_hasher (tr_session_current()->ctx_piece_hasher)
+#define portmap_stop (tr_session_current()->ctx_portmap_stop)
 #define socket_compat (tr_session_current()->ctx_socket_compat)
 
 #define BLOCK 16384
@@ -124,6 +127,7 @@ typedef struct {
 #define LOG_HINT ""
 #else
 #define LOG_HINT " See torrent.log."
+
 #endif
 
 #define EFMT "%s (errno %d)"
@@ -391,5 +395,10 @@ int tr_hasher_submit(torrent_t *t, int a);
 int tr_hasher_pending(void);
 void tr_hasher_collect(torrent_t *t, int64_t now);
 void tr_hasher_stop(torrent_t *t, int64_t now);
+
+// portmap.c: NAT-PMP / UPnP port forwarding for the listening socket.
+int tr_portmap_enabled(void);
+void *tr_portmap_thread(void *arg);
+void tr_portmap_request_stop(void);
 
 #endif

@@ -116,8 +116,8 @@ int tr_swarm(torrent_t *t) {
     nact = 0;
     int rc = -1, lfd = -1, resume_ready = 0;
     int64_t shutdown_start = 0;
-    pthread_t th[3];
-    int th_ok[3] = {0, 0, 0};
+    pthread_t th[4];
+    int th_ok[4] = {0, 0, 0, 0};
     if (!cands || !act || !act_flag || !avail || tr_setup_trackers(t, priv)) {
         tr_fail("Out of memory starting torrent");
         goto cleanup;
@@ -150,10 +150,10 @@ int tr_swarm(torrent_t *t) {
             else
                 hh = 1;
         }
-        void *(*fn[3])(void *) = {tr_tracker_http_thread, tr_tracker_udp_thread, tr_dht_thread};
-        int want[3] = {hh, hu, !priv};
-        const char *nm[3] = {"HTTP tracker", "UDP tracker", "DHT"};
-        for (int i = 0; i < 3; i++)
+        void *(*fn[4])(void *) = {tr_tracker_http_thread, tr_tracker_udp_thread, tr_dht_thread, tr_portmap_thread};
+        int want[4] = {hh, hu, !priv, lfd >= 0 && tr_portmap_enabled()};
+        const char *nm[4] = {"HTTP tracker", "UDP tracker", "DHT", "port mapping"};
+        for (int i = 0; i < 4; i++)
             if (want[i]) {
                 int e = pthread_create(&th[i], &attr, fn[i], tr_session_current());
                 if (e)
@@ -555,6 +555,11 @@ int tr_swarm(torrent_t *t) {
     rc = g_nhave == t->npieces ? 0 : -1;
 cleanup:
     shutdown_start = tr_now_ms();
+    if (th_ok[3]) { // release the router mapping while the network helpers still work
+        tr_portmap_request_stop();
+        pthread_join(th[3], NULL);
+        th_ok[3] = 0;
+    }
     __atomic_store_n(&g_quit, 1, __ATOMIC_RELEASE);
     tr_platform_abort(rids);
     {
@@ -567,7 +572,7 @@ cleanup:
     }
     if (lfd >= 0)
         close(lfd);
-    for (int i = 0; i < 3; i++)
+    for (int i = 0; i < 4; i++)
         if (th_ok[i])
             pthread_join(th[i], NULL);
     tr_hasher_stop(t, tr_now_ms());
