@@ -3,7 +3,7 @@
 
 /* ---------------- DNS ---------------- */
 
-#ifndef PORTAL_HOST
+#if TR_PLATFORM_DIRECT_DNS
 static size_t dns_skip(const uint8_t *r, size_t n, size_t o) {
     while (o < n) {
         uint8_t l = r[o];
@@ -93,41 +93,10 @@ out:
     close(fd);
     return rc;
 }
-static int system_resolve(int rid, const char *host, uint32_t *ip) {
-    OrbisNetInAddr a;
-    int r = sceNetResolverStartNtoa(rid, host, &a, 0, 0, 0);
-    if (r >= 0) {
-        *ip = a.s_addr;
-        return 0;
-    }
-    LOG("DNS %s: system resolver error 0x%08x; retrying", host, (unsigned)r);
-    if (tr_quitting())
-        return -1;
-    r = sceNetResolverStartNtoa(rid, host, &a, 5, 2, 0);
-    if (r >= 0) {
-        *ip = a.s_addr;
-        return 0;
-    }
-    LOG("DNS %s: system resolver retry error 0x%08x; trying direct DNS", host, (unsigned)r);
-    uint32_t servers[4];
-    int ns = 0;
-    OrbisNetCtlInfo info;
-    sceNetCtlInit();
-    for (int code = 17; code <= 18; code++) {
-        memset(&info, 0, sizeof info);
-        if (sceNetCtlGetInfo(code, &info) >= 0) {
-            char s[17];
-            memcpy(s, info.primary_dns, 16);
-            s[16] = 0;
-            if (code == 18) {
-                memcpy(s, info.secondary_dns, 16);
-                s[16] = 0;
-            }
-            struct in_addr ia;
-            if (inet_pton(AF_INET, s, &ia) == 1 && ia.s_addr)
-                servers[ns++] = ia.s_addr;
-        }
-    }
+// Asks the configured DNS servers, then two public ones, over plain UDP.
+static int dns_direct(const char *host, uint32_t *ip) {
+    uint32_t servers[8];
+    int ns = tr_platform_dns_servers(servers, 4);
     struct in_addr ia;
     if (inet_pton(AF_INET, "1.1.1.1", &ia) == 1)
         servers[ns++] = ia.s_addr;
@@ -163,22 +132,10 @@ int tr_resolve(const char *host, uint32_t *ip, int rid) {
             return ok ? 0 : -1;
         }
     pthread_mutex_unlock(&st_lock);
-    int rc;
-#ifdef PORTAL_HOST
-    (void)rid;
-    struct addrinfo hints, *ai = NULL;
-    memset(&hints, 0, sizeof hints);
-    hints.ai_family = AF_INET;
-    hints.ai_socktype = SOCK_STREAM;
-    rc = getaddrinfo(host, NULL, &hints, &ai) ? -1 : 0;
-    if (!rc) {
-        *ip = ((struct sockaddr_in *)ai->ai_addr)->sin_addr.s_addr;
-        freeaddrinfo(ai);
-    }
-    if (rc)
-        LOG("DNS %s: lookup failed", host);
-#else
-    rc = system_resolve(rid, host, ip);
+    int rc = tr_platform_resolve(rid, host, ip);
+#if TR_PLATFORM_DIRECT_DNS
+    if (rc && !tr_quitting())
+        rc = dns_direct(host, ip);
 #endif
     if (tr_quitting())
         return -1;

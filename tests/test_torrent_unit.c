@@ -13,8 +13,23 @@ static unsigned char* sample_swarm(void* payload,const char* url,size_t* size){
     memcpy(out+32,fields,strlen(fields));
     return out;
 }
+static char captured[256];
+static void capture_log(void*user,const char*line){(void)user;snprintf(captured,sizeof captured,"%s",line);}
 int main(int argc,char**argv){
     torrent_session session={0};tr_session_bind(&session);
+    {   /* Log lines reach the callback and a rotating file only when the caller asks for them. */
+        char logdir[]="/tmp/nullstore-log-XXXXXX";assert(mkdtemp(logdir));
+        torrent_callbacks logging={0};logging.log=capture_log;logging.data_dir=logdir;session.ctx_callbacks=&logging;
+        LOG("engine says %d",7);
+        assert(strstr(captured,"engine says 7")&&strstr(captured,"[job "));
+        tr_log_close();
+        char path[300];snprintf(path,sizeof path,"%s/torrent.log",logdir);
+        FILE*lf=fopen(path,"r");assert(lf);char line[300]={0};assert(fgets(line,sizeof line,lf));fclose(lf);
+        assert(strstr(line,"engine says 7"));
+        torrent_callbacks quiet={0};session.ctx_callbacks=&quiet;captured[0]=0;LOG("not delivered");assert(!captured[0]);
+        session.ctx_callbacks=NULL;
+        unlink(path);rmdir(logdir);
+    }
     if(argc>1){FILE*f=fopen(argv[1],"rb");assert(f);fseek(f,0,SEEK_END);long n=ftell(f);rewind(f);uint8_t*data=malloc(n);assert(fread(data,1,n,f)==(size_t)n);fclose(f);const uint8_t*p=data;B*root=tr_bparse(&p,data+n,0);assert(root&&p==data+n);B*info=tr_bget(root,"info"),*files=tr_bget(info,"files"),*pieces=tr_bget(info,"pieces"),*pl=tr_bget(info,"piece length");assert(info&&pieces&&pieces->t=='s'&&pieces->n%20==0&&pl&&pl->i>0&&pl->i<=32*1024*1024);uint64_t size=0;if(files){assert(files->t=='l');for(size_t i=0;i<files->cnt;i++){B*len=tr_bget(files->v[i],"length");assert(len&&len->t=='i'&&len->i>=0);size+=len->i;}}else{B*len=tr_bget(info,"length");assert(len);size=len->i;}assert((size+pl->i-1)/pl->i==pieces->n/20);printf("Live portal metadata parsed: %llu bytes, %zu hashes; no payload transfer.\n",(unsigned long long)size,pieces->n/20);tr_bfree(root);free(data);}
     const char*bad[]={"i","i12","i-0e","i01e","i9223372036854775808e","i--1e","i1xe","9:abc","999999999999999999999999999999999:ab","d1:ai1e","d1:ai1e1:ai2ee","di1ei2ee","l","01:a","d1:bi1e1:ai2ee"};
     for(size_t i=0;i<sizeof bad/sizeof *bad;i++){const uint8_t*p=(const uint8_t*)bad[i];B*b=tr_bparse(&p,p+strlen(bad[i]),0);assert(!b);}

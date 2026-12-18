@@ -14,6 +14,10 @@ typedef struct {
     void (*error)(void *, const char *);
     /* Optional cumulative payload bytes for live throughput before piece verification. */
     void (*traffic)(void *, uint64_t);
+    /* Optional: receives every log line, already timestamped. */
+    void (*log)(void *, const char *);
+    /* Optional: directory for a rotating torrent.log (created if missing). NULL keeps the log off disk. */
+    const char *data_dir;
 } torrent_callbacks;
 /* 0 completed, 1 stopped with files retained, -1 failed. Rechecks existing pieces. */
 /* Query a public HTTP tracker without announcing or joining the swarm. */

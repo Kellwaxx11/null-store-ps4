@@ -203,6 +203,9 @@ void DownloadManager::loop(WorkerContext*worker){for(;;){pthread_mutex_lock(&mut
         }
     }
     if(!meta.empty()&&!stopped(worker)){torrent_callbacks cb={worker,http,stopped,progress,error,traffic};
+#ifndef PORTAL_HOST
+        cb.data_dir=nullStoreDataRoot();  // the engine keeps torrent.log in the store's data folder
+#endif
         // With a Debrid service chosen in Settings the service fetches the torrent and the files come from it.
         DebridConfig debrid=isDiagnosticTorrent(job.url)?DebridConfig():debridConfig(root);const DebridNet*net=debridNetwork();
         if(debrid.enabled()&&net){

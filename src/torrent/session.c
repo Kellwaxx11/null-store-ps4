@@ -1,8 +1,5 @@
 // Per-session state, clock, logging and small helpers.
 #include "internal.h"
-#ifndef PORTAL_HOST
-#include "../data_root.h"
-#endif
 
 static pthread_key_t session_key;
 static pthread_once_t session_key_once = PTHREAD_ONCE_INIT;
@@ -65,60 +62,72 @@ void tr_sleep_ms(int ms) {
     struct timespec d = {ms / 1000, (long)(ms % 1000) * 1000000L};
     nanosleep(&d, NULL);
 }
-#ifndef PORTAL_HOST
+// The log file is shared by all sessions of the process; it follows the directory the last session asked for.
 static FILE *log_file;
 static long log_size;
-#endif
+static char log_dir[256];
+
+static void log_file_open(const char *dir) {
+    char path[300], previous[300];
+    snprintf(path, sizeof path, "%s/torrent.log", dir);
+    snprintf(previous, sizeof previous, "%s/torrent.log.previous", dir);
+    if (log_file && strcmp(dir, log_dir)) {
+        fclose(log_file);
+        log_file = NULL;
+    }
+    if (!log_file) {
+        mkdir(dir, 0777);
+        snprintf(log_dir, sizeof log_dir, "%s", dir);
+        log_file = fopen(path, "a");
+        log_size = 0;
+        if (log_file && fseek(log_file, 0, SEEK_END) == 0)
+            log_size = ftell(log_file);
+    }
+    if (log_file && log_size > 1024 * 1024) {
+        fclose(log_file);
+        rename(path, previous);
+        log_file = fopen(path, "w");
+        log_size = 0;
+    }
+}
+
 void tr_log(const char *fmt, ...) {
-    char line[600];
+    char body[600], line[700];
     va_list ap;
     va_start(ap, fmt);
-    vsnprintf(line, sizeof line, fmt, ap);
+    vsnprintf(body, sizeof body, fmt, ap);
     va_end(ap);
     int64_t t = tr_now_ms() - log_t0;
     if (t < 0)
         t = 0;
+    snprintf(line, sizeof line, "[%5lld.%03lld][job %u] %s", (long long)(t / 1000), (long long)(t % 1000),
+             tr_session_current()->ctx_log_id, body);
+    const torrent_callbacks *cb = callbacks;
     pthread_mutex_lock(&log_lock);
+    if (cb && cb->log)
+        cb->log(cb->user, line);
+    if (cb && cb->data_dir && cb->data_dir[0] && strlen(cb->data_dir) < sizeof log_dir) {
+        log_file_open(cb->data_dir);
+        if (log_file) {
+            int k = fprintf(log_file, "%s\n", line);
+            if (k > 0)
+                log_size += k;
+            fflush(log_file);
+        }
+    }
 #ifdef PORTAL_HOST
     if (getenv("PORTAL_TORRENT_LOG"))
         fprintf(stderr, "[torrent %5lld.%03lld][job %u] %s\n", (long long)(t / 1000), (long long)(t % 1000),
-                tr_session_current()->ctx_log_id, line);
-#else
-    if (!log_file || log_size > 1024 * 1024) {
-        const char *root = nullStoreDataRoot();
-        char path[128], previous[128];
-        snprintf(path, sizeof path, "%s/torrent.log", root);
-        snprintf(previous, sizeof previous, "%s/torrent.log.previous", root);
-        if (!log_file) {
-            mkdir(root, 0777);
-            log_file = fopen(path, "a");
-            if (log_file && fseek(log_file, 0, SEEK_END) == 0)
-                log_size = ftell(log_file);
-        }
-        if (log_file && log_size > 1024 * 1024) {
-            fclose(log_file);
-            rename(path, previous);
-            log_file = fopen(path, "w");
-            log_size = 0;
-        }
-    }
-    if (log_file) {
-        int k = fprintf(log_file, "[%5lld.%03lld][job %u] %s\n", (long long)(t / 1000), (long long)(t % 1000),
-                        tr_session_current()->ctx_log_id, line);
-        if (k > 0)
-            log_size += k;
-        fflush(log_file);
-    }
+                tr_session_current()->ctx_log_id, body);
 #endif
     pthread_mutex_unlock(&log_lock);
 }
+
 void tr_log_close(void) {
-#ifndef PORTAL_HOST
     pthread_mutex_lock(&log_lock);
     if (log_file)
         fflush(log_file);
     pthread_mutex_unlock(&log_lock);
-#endif
 }
 
 const char *tr_ename(int e) {

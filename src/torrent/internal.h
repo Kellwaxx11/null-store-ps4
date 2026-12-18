@@ -30,13 +30,7 @@
 #include "../net_compat.h"
 #include <pthread.h>
 #include <poll.h>
-#ifdef PORTAL_HOST
-#include <netdb.h>
-#else
-#include <orbis/libkernel.h>
-#include <orbis/Net.h>
-#include <orbis/NetCtl.h>
-#endif
+#include "platform.h"
 
 typedef struct {
     const char *ctx_output_dir;
@@ -65,6 +59,7 @@ typedef struct {
     uint8_t ctx_peer_id[20];
     int ctx_peer_log_budget;
     unsigned ctx_random_state;
+    int ctx_net_pool;
     struct {
         unsigned attempts, ok, refused, timeout, unreach, other, hs_fail;
         unsigned handshakes, choked_out, idle_out, incoming, hashfail, self, banned;
@@ -116,6 +111,7 @@ typedef struct {
 #define stats (tr_session_current()->stats)
 #define peer_id (tr_session_current()->ctx_peer_id)
 #define peer_log_budget (tr_session_current()->ctx_peer_log_budget)
+#define net_pool (tr_session_current()->ctx_net_pool)
 #define socket_compat (tr_session_current()->ctx_socket_compat)
 
 #define BLOCK 16384

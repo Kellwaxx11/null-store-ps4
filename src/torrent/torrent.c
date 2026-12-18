@@ -109,28 +109,10 @@ int torrent_run(const char *metainfo, const char *destination, const torrent_cal
         free(d);
         goto early;
     }
-#ifndef PORTAL_HOST
-    int pool = sceNetPoolCreate("NULL_store Torrent", 256 * 1024, 0);
-    if (pool < 0) {
+    if (tr_platform_open(rids)) {
         free(d);
-        tr_fail("Cannot allocate torrent network pool");
         goto early;
     }
-    for (int i = 0; i < 3; i++) {
-        rids[i] = sceNetResolverCreate("NULL_store Torrent", pool, 0);
-        if (rids[i] < 0) {
-            LOG("sceNetResolverCreate failed: 0x%08x", (unsigned)rids[i]);
-            for (int j = 0; j < i; j++)
-                sceNetResolverDestroy(rids[j]);
-            for (int j = 0; j < 3; j++)
-                rids[j] = -1;
-            sceNetPoolDestroy(pool);
-            free(d);
-            tr_fail("Cannot start torrent DNS resolver");
-            goto early;
-        }
-    }
-#endif
     memcpy(peer_id, "-PT0101-", 8);
     for (int i = 8; i < 20; i++)
         peer_id[i] = 'a' + tr_session_random() % 26;
@@ -144,14 +126,7 @@ int torrent_run(const char *metainfo, const char *destination, const torrent_cal
     }
     tr_free_torrent(&t);
     free(d);
-#ifndef PORTAL_HOST
-    for (int i = 0; i < 3; i++) {
-        if (rids[i] >= 0)
-            sceNetResolverDestroy(rids[i]);
-        rids[i] = -1;
-    }
-    sceNetPoolDestroy(pool);
-#endif
+    tr_platform_close(rids);
     if (tr_stopped() || r == 1) {
         LOG("Torrent stopped by request");
         tr_log_close();

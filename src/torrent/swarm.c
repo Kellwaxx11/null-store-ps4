@@ -537,11 +537,7 @@ int tr_swarm(torrent_t *t) {
 cleanup:
     shutdown_start = tr_now_ms();
     __atomic_store_n(&g_quit, 1, __ATOMIC_RELEASE);
-#ifndef PORTAL_HOST
-    for (int i = 0; i < 3; i++)
-        if (rids[i] >= 0)
-            sceNetResolverAbort(rids[i], 0);
-#endif
+    tr_platform_abort(rids);
     {
         int64_t now = tr_now_ms();
         for (int k = 0; k < MAX_CONN; k++)

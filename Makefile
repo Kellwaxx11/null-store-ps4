@@ -96,6 +96,9 @@ STORE_SRC := src/sources_server.cpp src/qrcodegen.c src/main.cpp $(wildcard src/
 ENGINE_SRC := src/download_manager.cpp src/debrid.cpp src/service_protocol.cpp
 # The BitTorrent engine: one module per file, shared private header src/torrent/internal.h.
 TORRENT_SRC := $(sort $(wildcard src/torrent/*.c))
+# Each build links one platform layer (src/torrent/platform.h).
+TORRENT_SRC_PS4 := $(filter-out src/torrent/platform_posix.c,$(TORRENT_SRC))
+TORRENT_SRC_HOST := $(filter-out src/torrent/platform_ps4.c,$(TORRENT_SRC))
 SETUP_SRC := src/service_installer.cpp src/installer.cpp src/installer_ps4.cpp src/packaged_worker_launch.cpp src/service_protocol.cpp src/network_ps4.cpp
 DAEMON_SRC := src/worker_entry.cpp src/service_main.cpp src/service_server.cpp src/network_ps4.cpp src/service_log.cpp
 # The PlayStation Store DNS-bypass client (src/network_bypass.cpp) and its
@@ -106,10 +109,10 @@ BYPASS_NET_SRC := third_party/net/Socket.cpp third_party/net/Url.cpp third_party
 BYPASS_SRC := src/network_bypass.cpp
 
 objs = $(patsubst %,$(OBJ)/%.o,$(1))
-STORE_OBJS := $(call objs,$(STORE_SRC) $(GFX_SRC) $(GFX_C) $(ENGINE_SRC) src/network_ps4.cpp $(TORRENT_SRC) \
+STORE_OBJS := $(call objs,$(STORE_SRC) $(GFX_SRC) $(GFX_C) $(ENGINE_SRC) src/network_ps4.cpp $(TORRENT_SRC_PS4) \
               $(BYPASS_SRC) $(BYPASS_NET_SRC) $(BEARSSL_C))
 SETUP_OBJS := $(call objs,$(SETUP_SRC) $(GFX_SRC) $(GFX_C) $(BYPASS_SRC) $(BYPASS_NET_SRC) $(BEARSSL_C))
-DAEMON_OBJS := $(patsubst %,build/daemon/%.o,$(DAEMON_SRC)) $(call objs,$(ENGINE_SRC) $(TORRENT_SRC) \
+DAEMON_OBJS := $(patsubst %,build/daemon/%.o,$(DAEMON_SRC)) $(call objs,$(ENGINE_SRC) $(TORRENT_SRC_PS4) \
                $(BYPASS_SRC) $(BYPASS_NET_SRC) $(BEARSSL_C))
 
 ICONS := assets/brand/store-icon.png assets/brand/service-icon.png sce_sys/icon0.png
