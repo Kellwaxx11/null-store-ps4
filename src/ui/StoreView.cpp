@@ -912,7 +912,7 @@ void StoreView::drawSettings(const StoreState& s)
         settingRow(box(x, frame.y + 120.0f + static_cast<float>(i) * 74.0f, width, 62.0f), rows[i][0], rows[i][1],
                    i == s.settingsSelected);
     }
-    r_.textRight("NULL_store v01.01", frame.right() - 56.0f, ui::baseline(r_, frame.bottom() - 59.0f, kFontSmall),
+    r_.textRight("NULL_store v" NS_VERSION, frame.right() - 56.0f, ui::baseline(r_, frame.bottom() - 59.0f, kFontSmall),
                  kFontSmall, kDim);
     dialogHints(frame, { { { Key::Cross }, s.settingsSelected == SETTING_ARTWORK      ? tr("Turn on / off")
                                            : s.settingsSelected == SETTING_REFRESH    ? tr("Refresh now")
