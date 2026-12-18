@@ -1,53 +1,57 @@
 // SHA-1.
 #include "internal.h"
 
-/* ---------------- SHA1 ---------------- */
 typedef struct {
     uint32_t h[5];
     uint64_t len;
     uint8_t buf[64];
     size_t n;
 } sha1_t;
+
 #define ROL(x, n) (((x) << (n)) | ((x) >> (32 - (n))))
-static void sha1_block(sha1_t *c, const uint8_t *p) {
-    uint32_t w[80], a, b, cc, d, e, t;
-    for (int i = 0; i < 16; i++)
-        w[i] = (uint32_t)p[i * 4] << 24 | (uint32_t)p[i * 4 + 1] << 16 | (uint32_t)p[i * 4 + 2] << 8 | p[i * 4 + 3];
-    for (int i = 16; i < 80; i++)
-        w[i] = ROL(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1);
-    a = c->h[0];
-    b = c->h[1];
-    cc = c->h[2];
-    d = c->h[3];
-    e = c->h[4];
-    for (int i = 0; i < 80; i++) {
-        uint32_t f, k;
-        if (i < 20) {
-            f = (b & cc) | (~b & d);
-            k = 0x5A827999;
-        } else if (i < 40) {
-            f = b ^ cc ^ d;
-            k = 0x6ED9EBA1;
-        } else if (i < 60) {
-            f = (b & cc) | (b & d) | (cc & d);
-            k = 0x8F1BBCDC;
-        } else {
-            f = b ^ cc ^ d;
-            k = 0xCA62C1D6;
-        }
-        t = ROL(a, 5) + f + e + k + w[i];
-        e = d;
-        d = cc;
-        cc = ROL(b, 30);
-        b = a;
-        a = t;
+#define LOAD_BE32(p) ((uint32_t)(p)[0] << 24 | (uint32_t)(p)[1] << 16 | (uint32_t)(p)[2] << 8 | (uint32_t)(p)[3])
+
+// The four round functions of FIPS 180-4.
+#define F_CH(b, c, d) ((d) ^ ((b) & ((c) ^ (d))))
+#define F_PARITY(b, c, d) ((b) ^ (c) ^ (d))
+#define F_MAJ(b, c, d) (((b) & (c)) | ((d) & ((b) | (c))))
+
+// The message schedule is kept as a sliding window of 16 words instead of an 80-word array.
+#define SCHEDULE(i) (w[(i) & 15] = ROL(w[((i) + 13) & 15] ^ w[((i) + 8) & 15] ^ w[((i) + 2) & 15] ^ w[(i) & 15], 1))
+
+#define ROUND(f, k, x)                                                                                                 \
+    do {                                                                                                               \
+        uint32_t t = ROL(a, 5) + f(b, c, d) + e + (k) + (x);                                                           \
+        e = d;                                                                                                         \
+        d = c;                                                                                                         \
+        c = ROL(b, 30);                                                                                                \
+        b = a;                                                                                                         \
+        a = t;                                                                                                         \
+    } while (0)
+
+static void sha1_block(sha1_t *ctx, const uint8_t *p) {
+    uint32_t w[16];
+    uint32_t a = ctx->h[0], b = ctx->h[1], c = ctx->h[2], d = ctx->h[3], e = ctx->h[4];
+    int i = 0;
+    for (; i < 16; i++) {
+        w[i] = LOAD_BE32(p + 4 * i);
+        ROUND(F_CH, 0x5A827999u, w[i]);
     }
-    c->h[0] += a;
-    c->h[1] += b;
-    c->h[2] += cc;
-    c->h[3] += d;
-    c->h[4] += e;
+    for (; i < 20; i++)
+        ROUND(F_CH, 0x5A827999u, SCHEDULE(i));
+    for (; i < 40; i++)
+        ROUND(F_PARITY, 0x6ED9EBA1u, SCHEDULE(i));
+    for (; i < 60; i++)
+        ROUND(F_MAJ, 0x8F1BBCDCu, SCHEDULE(i));
+    for (; i < 80; i++)
+        ROUND(F_PARITY, 0xCA62C1D6u, SCHEDULE(i));
+    ctx->h[0] += a;
+    ctx->h[1] += b;
+    ctx->h[2] += c;
+    ctx->h[3] += d;
+    ctx->h[4] += e;
 }
+
 static void sha1_init(sha1_t *c) {
     c->h[0] = 0x67452301;
     c->h[1] = 0xEFCDAB89;
@@ -57,9 +61,10 @@ static void sha1_init(sha1_t *c) {
     c->len = 0;
     c->n = 0;
 }
+
 static void sha1_update(sha1_t *c, const uint8_t *d, size_t l) {
     c->len += l;
-    while (l) {
+    if (c->n) {
         size_t k = 64 - c->n;
         if (k > l)
             k = l;
@@ -67,12 +72,20 @@ static void sha1_update(sha1_t *c, const uint8_t *d, size_t l) {
         c->n += k;
         d += k;
         l -= k;
-        if (c->n == 64) {
-            sha1_block(c, c->buf);
-            c->n = 0;
-        }
+        if (c->n < 64)
+            return;
+        sha1_block(c, c->buf);
+        c->n = 0;
+    }
+    // Whole blocks are hashed straight from the caller's buffer.
+    for (; l >= 64; d += 64, l -= 64)
+        sha1_block(c, d);
+    if (l) {
+        memcpy(c->buf, d, l);
+        c->n = l;
     }
 }
+
 static void sha1_final(sha1_t *c, uint8_t out[20]) {
     uint64_t bits = c->len * 8;
     uint8_t pad = 0x80;
@@ -91,6 +104,7 @@ static void sha1_final(sha1_t *c, uint8_t out[20]) {
         out[i * 4 + 3] = c->h[i];
     }
 }
+
 void tr_sha1(const uint8_t *d, size_t l, uint8_t out[20]) {
     sha1_t c;
     sha1_init(&c);

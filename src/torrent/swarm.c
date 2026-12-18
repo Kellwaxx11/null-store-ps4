@@ -56,6 +56,21 @@ static void make_listener(int *lfd) {
     LOG("Cannot listen for incoming peers; continuing with outgoing connections only");
 }
 
+// A request is only lost once the peer has had time to send everything queued ahead of it: at least
+// REQUEST_TIMEOUT_MIN_MS, longer for a slow peer with a deep queue, and the old 60 seconds while its speed is unknown.
+#define REQUEST_TIMEOUT_MIN_MS 20000
+#define REQUEST_TIMEOUT_MAX_MS 60000
+static int64_t request_timeout_ms(const conn_t *c) {
+    int64_t timeout = REQUEST_TIMEOUT_MAX_MS;
+    if (c->rate > 1024)
+        timeout = (int64_t)((double)c->nrq * BLOCK * 2000.0 / c->rate);
+    if (timeout < REQUEST_TIMEOUT_MIN_MS)
+        timeout = REQUEST_TIMEOUT_MIN_MS;
+    if (timeout > REQUEST_TIMEOUT_MAX_MS)
+        timeout = REQUEST_TIMEOUT_MAX_MS;
+    return timeout;
+}
+
 int tr_swarm(torrent_t *t) {
     B *pf = tr_bget(tr_bget(t->root, "info"), "private");
     int priv = pf && pf->t == 'i' && pf->i == 1;
@@ -226,10 +241,12 @@ int tr_swarm(torrent_t *t) {
                 tr_conn_kill(c, K_IDLE, "has no pieces we need");
                 continue;
             }
+            int64_t timeout = request_timeout_ms(c);
             for (int i = c->nrq - 1; i >= 0; i--)
-                if (now - c->rq[i].sent > 60000) {
+                if (now - c->rq[i].sent > timeout) {
                     if (!c->snubbed)
-                        PLOG("Peer %s: request timed out after 60s; reducing its queue", c->addr);
+                        PLOG("Peer %s: request timed out after %ds; reducing its queue", c->addr,
+                             (int)(timeout / 1000));
                     c->snubbed = 1;
                     tr_req_drop(c, i, 1);
                 }

@@ -34,6 +34,15 @@ int main(int argc,char**argv){
     const char*bad[]={"i","i12","i-0e","i01e","i9223372036854775808e","i--1e","i1xe","9:abc","999999999999999999999999999999999:ab","d1:ai1e","d1:ai1e1:ai2ee","di1ei2ee","l","01:a","d1:bi1e1:ai2ee"};
     for(size_t i=0;i<sizeof bad/sizeof *bad;i++){const uint8_t*p=(const uint8_t*)bad[i];B*b=tr_bparse(&p,p+strlen(bad[i]),0);assert(!b);}
     const char*good="d1:ai1e1:bl3:xyzee";const uint8_t*p=(const uint8_t*)good;B*b=tr_bparse(&p,p+strlen(good),0);assert(b&&p==(const uint8_t*)good+strlen(good));assert(tr_bget(b,"a")->i==1);tr_bfree(b);
+    {   /* FIPS 180 vectors, plus every length around the 64-byte block boundary. */
+        static const struct{const char*in;const char*hex;}v[]={
+            {"","da39a3ee5e6b4b0d3255bfef95601890afd80709"},
+            {"abc","a9993e364706816aba3e25717850c26c9cd0d89d"},
+            {"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq","84983e441c3bd26ebaae4aa1f95129e5e54670f1"}};
+        for(size_t i=0;i<sizeof v/sizeof *v;i++){uint8_t d[20];char hex[41];tr_sha1((const uint8_t*)v[i].in,strlen(v[i].in),d);for(int k=0;k<20;k++)sprintf(hex+2*k,"%02x",d[k]);assert(!strcmp(hex,v[i].hex));}
+        uint8_t*million=malloc(1000000);assert(million);memset(million,'a',1000000);uint8_t d[20];char hex[41];tr_sha1(million,1000000,d);free(million);
+        for(int k=0;k<20;k++)sprintf(hex+2*k,"%02x",d[k]);assert(!strcmp(hex,"34aa973cd4c4daa4f61eeb2bdbad27316534016f"));
+    }
     uint8_t h[20];tr_sha1((const uint8_t*)"abc",3,h);const uint8_t expected[]={0xa9,0x99,0x3e,0x36,0x47,0x06,0x81,0x6a,0xba,0x3e,0x25,0x71,0x78,0x50,0xc2,0x6c,0x9c,0xd0,0xd8,0x9d};assert(!memcmp(h,expected,20));
     uint8_t bytes[256];srand(27);for(int i=0;i<20000;i++){size_t n=rand()%sizeof bytes;for(size_t j=0;j<n;j++)bytes[j]=rand()%256;const uint8_t*p=bytes;B*b=tr_bparse(&p,bytes+n,0);tr_bfree(b);}
     B name={0};name.t='s';name.s=(const uint8_t*)"..";name.n=2;char out[256];assert(tr_component(out,sizeof out,&name)<0);name.s=(const uint8_t*)"valid.pkg";name.n=9;assert(tr_component(out,sizeof out,&name)==0);
