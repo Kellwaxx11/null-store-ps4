@@ -121,6 +121,23 @@ int main(){
     ui.settingsSelected=SETTING_DEBRID_KEY;ui.action(CONFIRM);assert(ui.debridPicker&&ui.debridChoice==1);ui.action(BACK);ui.settingsSelected=SETTING_DEBRID;ui.action(CONFIRM);assert(ui.debridPicker);ui.action(DOWN);ui.action(CONFIRM);assert(ui.debrid==1&&!ui.debridPicker&&ui.debridKeyRequest&&ui.settingsSelected==SETTING_DEBRID_KEY);ui.debridKeyRequest=false;
     ui.setDebridKey("  ABC123xyz \n");assert(ui.debridKey()=="ABC123xyz");{StoreState again("assets","build/test-data");assert(again.debrid==1&&again.debridKey()=="ABC123xyz");}
     ui.setDebridKey("");assert(ui.debridKey().empty());ui.settingsSelected=SETTING_DEBRID;ui.action(CONFIRM);ui.action(UP);ui.action(CONFIRM);assert(ui.debrid==0&&!ui.debridKeyRequest);
+    // Torrent client: its own screen; a choice cycles, is written to torrent.txt and survives a restart.
+    remove("build/test-data/torrent.txt");
+    ui.settingsSelected=SETTING_TORRENT;ui.action(CONFIRM);assert(ui.torrentSettings&&ui.dialogOpen()&&ui.torrentSelected==0);
+    assert(std::string(ui.torrent.label(TORRENT_UPLOAD))=="On");ui.action(CONFIRM);assert(std::string(ui.torrent.label(TORRENT_UPLOAD))!="On");
+    ui.action(DOWN);assert(ui.torrentSelected==1);ui.action(CONFIRM);assert(ui.torrent.choice[TORRENT_SEED]==1);
+    for(int i=0;i<20;++i)ui.action(DOWN);assert(ui.torrentSelected==TORRENT_COUNT-1);
+    {StoreState again("assets","build/test-data");assert(again.torrent.choice[TORRENT_UPLOAD]==1&&again.torrent.choice[TORRENT_SEED]==1&&again.torrent.choice[TORRENT_DHT]==0);}
+    ui.action(BACK);assert(!ui.torrentSettings&&ui.settings);ui.torrent=TorrentSettings();saveTorrentSettings("build/test-data",ui.torrent);
+    // Parsing: defaults, unknown names and out-of-range indexes fall back, and the engine gets real values.
+    {TorrentSettings t=parseTorrentSettings("");for(int c:t.choice)assert(c==0);
+     t=parseTorrentSettings("upload=1\nbogus=3\nseed=9\nup-limit=2\nmax-conn=-1\nencryption=2\n");
+     assert(t.choice[TORRENT_UPLOAD]==1&&t.choice[TORRENT_SEED]==0&&t.choice[TORRENT_UP_LIMIT]==2&&t.choice[TORRENT_CONNECTIONS]==0&&t.choice[TORRENT_ENCRYPTION]==2);
+     assert(parseTorrentSettings(torrentSettingsText(t)).choice[TORRENT_UP_LIMIT]==2);
+     torrent_options o=torrentOptions(TorrentSettings());assert(o.upload==1&&o.up_limit==0&&o.down_limit==0&&o.max_conn==60&&o.dht==1&&o.port_forward==1&&o.encryption==0&&o.seed_mode==0);
+     t=TorrentSettings();t.choice[TORRENT_SEED]=1;o=torrentOptions(t);assert(o.seed_mode==1&&o.seed_value==100);
+     t.choice[TORRENT_SEED]=4;t.choice[TORRENT_UP_LIMIT]=3;t.choice[TORRENT_CONNECTIONS]=2;o=torrentOptions(t);assert(o.seed_mode==2&&o.seed_value==120&&o.up_limit==1024*1024&&o.max_conn==20);
+     t.choice[TORRENT_UPLOAD]=1;o=torrentOptions(t);assert(!o.upload&&o.seed_mode==0);}
     ui.settingsSelected=SETTING_ARTWORK;ui.action(CONFIRM);assert(!ui.officialArt&&ui.artworkChanged);ui.artworkChanged=false;ui.action(CONFIRM);assert(ui.officialArt);
     ui.settingsSelected=SETTING_REFRESH;ui.action(CONFIRM);assert(ui.refreshRequest);ui.refreshRequest=false;ui.action(BACK);assert(!ui.settings);
     // Catalogue grid, search and the game page.

@@ -1,6 +1,18 @@
 // Public entry point.
 #include "internal.h"
 
+/* Every piece is verified: make the files whole on disk. Nonzero on failure. */
+int tr_finish_files(torrent_t *t) {
+    for (size_t i = 0; i < t->nfiles; i++) {
+        if (ftruncate(t->files[i].fd, t->files[i].len) || fsync(t->files[i].fd)) {
+            tr_fail("Could not flush completed files to disk");
+            return -1;
+        }
+    }
+    tr_checkpoint_save(t, 1);
+    return 0;
+}
+
 static int download(torrent_t *t) {
     LOG("Torrent: %s, %llu bytes, %u pieces of %u bytes, %u files, %u trackers", t->name, (unsigned long long)t->total,
         t->npieces, t->plen, (unsigned)t->nfiles, (unsigned)t->ntrackers);
@@ -34,21 +46,16 @@ static int download(torrent_t *t) {
     }
     if (g_nhave < t->npieces) {
         int r = tr_swarm(t);
-        if (tr_stopped() || g_stopped)
-            return 1;
+        if ((tr_stopped() || g_stopped) && g_nhave != t->npieces)
+            return 1; /* stopped while seeding is not a stop: the download finished */
         if (r || g_nhave != t->npieces) {
             if (!io_failed && !last_error[0])
                 tr_fail("Torrent download did not complete." LOG_HINT);
             return -1;
         }
     }
-    for (size_t i = 0; i < t->nfiles; i++) {
-        if (ftruncate(t->files[i].fd, t->files[i].len) || fsync(t->files[i].fd)) {
-            tr_fail("Could not flush completed files to disk");
-            return -1;
-        }
-    }
-    tr_checkpoint_save(t, 1);
+    if (tr_finish_files(t))
+        return -1;
     LOG("Download complete");
     tr_report(t, "Complete", 0);
     return 0;
@@ -64,6 +71,16 @@ int torrent_run(const char *metainfo, const char *destination, const torrent_cal
     for (int i = 0; i < 3; i++)
         rids[i] = -1;
     callbacks = cb;
+    opts = (torrent_options){1, 0, 0, MAX_CONN, 1, 1, 0, 0, 0}; /* upload, no limits, DHT, forwarding, plain first, no seeding */
+    if (cb && cb->options) {
+        opts = *cb->options;
+        if (opts.max_conn < 1 || opts.max_conn > MAX_CONN)
+            opts.max_conn = MAX_CONN;
+        if (opts.encryption < 0 || opts.encryption > 3)
+            opts.encryption = 0;
+        if (opts.seed_mode < 0 || opts.seed_mode > 2 || !opts.seed_value || !opts.upload)
+            opts.seed_mode = 0;
+    }
     output_dir = destination;
     last_error[0] = 0;
     io_failed = 0;
@@ -127,7 +144,7 @@ int torrent_run(const char *metainfo, const char *destination, const torrent_cal
     tr_free_torrent(&t);
     free(d);
     tr_platform_close(rids);
-    if (tr_stopped() || r == 1) {
+    if ((tr_stopped() && r != 0) || r == 1) { /* a stop that ends seeding is not a stop: the download is complete */
         LOG("Torrent stopped by request");
         tr_log_close();
         r = 1;

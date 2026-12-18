@@ -106,7 +106,7 @@ The store package includes the worker. Install and start it from **Downloads →
 
 NULL_store is a BitTorrent client for listings from third-party sites. This project publishes the app and its optional background service; it does not host, store, or distribute game files through this repository or a NULL_store server.
 
-The app saves downloads on your PS4 and may upload pieces of those files to other BitTorrent peers during a transfer. Check your local laws and only download or share content you have permission to use.
+The app saves downloads on your PS4 and may upload pieces of those files to other BitTorrent peers during a transfer. **Settings → Torrent client** turns uploading off, limits speeds and connections, and can keep sharing a finished download until an upload ratio or a time is reached; sharing after the download is off by default. Check your local laws and only download or share content you have permission to use.
 
 ## Source and building
 

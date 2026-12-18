@@ -56,6 +56,56 @@ static void make_listener(int *lfd) {
     LOG("Cannot listen for incoming peers; continuing with outgoing connections only");
 }
 
+/* Token buckets for the speed limits: a second of budget at most, so a pause does not become a burst. */
+static void refill_tokens(int64_t now) {
+    torrent_session *s = tr_session_current();
+    int64_t dt = now - s->ctx_rate_clock;
+    s->ctx_rate_clock = now;
+    if (dt <= 0)
+        return;
+    if (dt > 1000)
+        dt = 1000;
+    if (opts.down_limit) {
+        s->ctx_down_tokens += (double)opts.down_limit * (double)dt / 1000.0;
+        if (s->ctx_down_tokens > opts.down_limit)
+            s->ctx_down_tokens = opts.down_limit;
+    }
+    if (opts.up_limit) {
+        s->ctx_up_tokens += (double)opts.up_limit * (double)dt / 1000.0;
+        if (s->ctx_up_tokens > opts.up_limit)
+            s->ctx_up_tokens = opts.up_limit;
+    }
+}
+
+/* Answer the blocks a peer asked for. Under an upload limit each peer gets one block per pass, so none starves the others. */
+static void serve_uploads(torrent_t *t, conn_t *c) {
+    while (c->nup && c->wlen < 128 * 1024 && !c->dead && !c->am_choking && opts.upload) {
+        if (opts.up_limit && up_tokens <= 0)
+            break;
+        preq_t r = c->up[0];
+        memmove(c->up, c->up + 1, (size_t)(--c->nup) * sizeof r);
+        uint8_t *blk = malloc(13 + r.len);
+        if (!blk)
+            break;
+        put32(blk, 9 + r.len);
+        blk[4] = 7;
+        put32(blk + 5, r.piece);
+        put32(blk + 9, r.off);
+        if (tr_io_range(t, (uint64_t)r.piece * t->plen + r.off, blk + 13, r.len, 0)) {
+            free(blk);
+            break;
+        }
+        tr_wq(c, blk, 13 + r.len);
+        free(blk);
+        c->sent += r.len;
+        g_up_bytes += r.len;
+        if (opts.up_limit) {
+            up_tokens -= r.len;
+            break;
+        }
+    }
+}
+
 // A request is only lost once the peer has had time to send everything queued ahead of it: at least
 // REQUEST_TIMEOUT_MIN_MS, longer for a slow peer with a deep queue, and the old 60 seconds while its speed is unknown.
 #define REQUEST_TIMEOUT_MIN_MS 20000
@@ -89,7 +139,7 @@ int tr_swarm(torrent_t *t) {
     memset(conns, 0, MAX_CONN * sizeof *conns);
     for (int k = 0; k < MAX_CONN; k++)
         conns[k].fd = -1;
-    conn_cap = MAX_CONN;
+    conn_cap = opts.max_conn;
     peer_log_budget = 60;
     size_t bl = (t->npieces + 7) / 8;
     g_maxmsg = (uint32_t)((1 + bl > 9 + 131072 ? 1 + bl : 9 + 131072) + 16);
@@ -108,7 +158,7 @@ int tr_swarm(torrent_t *t) {
     st_down = 0;
     st_up = 0;
     tracker_key = (tr_session_random() << 16) ^ tr_session_random();
-    snprintf(dht_status, sizeof dht_status, priv ? "DHT off (private torrent)" : "DHT starting");
+    snprintf(dht_status, sizeof dht_status, priv ? "DHT off (private torrent)" : !opts.dht ? "DHT off (turned off in Settings)" : "DHT starting");
     pthread_mutex_unlock(&st_lock);
     act = calloc((size_t)act_cap, sizeof *act);
     act_flag = calloc(t->npieces, 1);
@@ -151,7 +201,7 @@ int tr_swarm(torrent_t *t) {
                 hh = 1;
         }
         void *(*fn[4])(void *) = {tr_tracker_http_thread, tr_tracker_udp_thread, tr_dht_thread, tr_portmap_thread};
-        int want[4] = {hh, hu, !priv, lfd >= 0 && tr_portmap_enabled()};
+        int want[4] = {hh, hu, !priv && opts.dht, lfd >= 0 && opts.port_forward && tr_portmap_enabled()};
         const char *nm[4] = {"HTTP tracker", "UDP tracker", "DHT", "port mapping"};
         for (int i = 0; i < 4; i++)
             if (want[i]) {
@@ -163,8 +213,12 @@ int tr_swarm(torrent_t *t) {
             }
         pthread_attr_destroy(&attr);
     }
+    int64_t seed_start = 0;
     int64_t start = tr_now_ms(), last_stop = 0, last_report = 0, last_status = start, last_choke = 0, last_opt = 0,
             last_rate = start, last_eval = 0, last_budget = start;
+    tr_session_current()->ctx_rate_clock = start;
+    down_tokens = opts.down_limit;
+    up_tokens = opts.up_limit;
     unsigned eligible = 0;
     size_t known = 0;
     uint64_t rate_mark = 0;
@@ -319,7 +373,7 @@ int tr_swarm(torrent_t *t) {
             }
             for (int i = 0; i < n; i++) {
                 conn_t *c = &conns[order[i]];
-                int want = i < 4 || c->optimistic;
+                int want = opts.upload && (i < 4 || c->optimistic);
                 if (want && c->am_choking) {
                     c->am_choking = 0;
                     tr_msg(c, 1, NULL, 0);
@@ -440,35 +494,47 @@ int tr_swarm(torrent_t *t) {
                 break;
             if (!c->dead) {
                 tr_fill_requests(t, c, now);
-                while (c->nup && c->wlen < 128 * 1024 && !c->dead && !c->am_choking) {
-                    preq_t r = c->up[0];
-                    memmove(c->up, c->up + 1, (size_t)(--c->nup) * sizeof r);
-                    uint8_t *blk = malloc(13 + r.len);
-                    if (!blk)
-                        break;
-                    put32(blk, 9 + r.len);
-                    blk[4] = 7;
-                    put32(blk + 5, r.piece);
-                    put32(blk + 9, r.off);
-                    if (tr_io_range(t, (uint64_t)r.piece * t->plen + r.off, blk + 13, r.len, 0)) {
-                        free(blk);
-                        break;
-                    }
-                    tr_wq(c, blk, 13 + r.len);
-                    free(blk);
-                    c->sent += r.len;
-                    g_up_bytes += r.len;
-                }
+                serve_uploads(t, c);
                 tr_conn_flush(c, now);
             }
         }
         if (g_halt)
             break;
+        if (opts.down_limit || opts.up_limit) {
+            /* A speed limit holds work back until its budget refills, with or without a poll event. */
+            refill_tokens(now);
+            for (int k = 0; k < MAX_CONN && !g_halt; k++) {
+                conn_t *c = &conns[k];
+                if (c->state != PS_ACTIVE || c->dead)
+                    continue;
+                tr_fill_requests(t, c, now);
+                serve_uploads(t, c);
+                tr_conn_flush(c, now);
+            }
+        }
         for (int k = 0; k < MAX_CONN; k++)
             if (conns[k].state && conns[k].dead)
                 tr_conn_close(t, &conns[k], now);
-        if (g_nhave == t->npieces)
-            break;
+        if (g_nhave == t->npieces) {
+            /* Seeding (Settings > Torrent client): the files are made whole and reported complete, then peers keep being
+               served until the ratio or the time is reached, or stopped() says so. */
+            if (!opts.seed_mode || tr_hasher_pending())
+                break;
+            if (!seed_start) {
+                if (tr_finish_files(t))
+                    break;
+                seed_start = now;
+                LOG("Download complete; seeding %s", opts.seed_mode == 1 ? "until the upload ratio is reached" : "for the chosen time");
+                if (callbacks->completed)
+                    callbacks->completed(callbacks->user);
+            }
+            if (opts.seed_mode == 1 ? (uint64_t)g_up_bytes * 100 >= (uint64_t)opts.seed_value * t->total
+                                    : now - seed_start >= (int64_t)opts.seed_value * 60000) {
+                LOG("Seeding finished: %llu bytes uploaded in %lld s", (unsigned long long)g_up_bytes,
+                    (long long)((now - seed_start) / 1000));
+                break;
+            }
+        }
         /* progress */
         if (now - last_report >= 500) {
             last_report = now;
@@ -480,7 +546,10 @@ int tr_swarm(torrent_t *t) {
                         choking++;
                 }
             char ph[200];
-            if (g_last_block && now - g_last_block < 10000)
+            if (seed_start)
+                snprintf(ph, sizeof ph, "Seeding: %u peers, %llu MB uploaded", peers,
+                         (unsigned long long)(g_up_bytes / (1024 * 1024)));
+            else if (g_last_block && now - g_last_block < 10000)
                 snprintf(ph, sizeof ph, "Downloading");
             else if (!known) {
                 unsigned ok = 0, bad = 0;
@@ -532,7 +601,7 @@ int tr_swarm(torrent_t *t) {
             LOG("Trackers: %s | %s", ts, ds);
         }
         int64_t quiet = now - (g_last_block > start ? g_last_block : start);
-        if (!known && now - start > 600000) {
+        if (!seed_start && !known && now - start > 600000) {
             char ts[200], ds[120];
             tr_tracker_summary(ts, sizeof ts);
             pthread_mutex_lock(&st_lock);
@@ -543,7 +612,7 @@ int tr_swarm(torrent_t *t) {
             LOG("FAILED: %s", last_error);
             break;
         }
-        if (known && quiet > 1800000) {
+        if (!seed_start && known && quiet > 1800000) {
             snprintf(last_error, sizeof last_error,
                      "Found %u peers but none sent data for 30 min (%u refused, %u timed out, %u handshake failed, %u "
                      "kept us choked).%s",

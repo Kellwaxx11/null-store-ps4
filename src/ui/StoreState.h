@@ -18,6 +18,7 @@
 #endif
 #include "ui/GameText.h"
 #include "qr.h"
+#include "torrent_settings.h"
 
 // -----------------------------------------------------------------------------
 // Everything the store shows and how the controller changes it: the catalogue
@@ -70,6 +71,7 @@ enum SettingsRow {
     SETTING_LOCATION,
     SETTING_DEBRID,
     SETTING_DEBRID_KEY,
+    SETTING_TORRENT,
     SETTING_ARTWORK,
     SETTING_REFRESH,
     SETTING_COUNT
@@ -216,6 +218,9 @@ struct StoreState {
     int debrid = 0, debridChoice = 0;        // the Debrid service (0: none)
     std::map<int, std::string> debridKeys;   // API key per service, in <data>/debrid-keys.txt
     bool debridPicker = false;
+    TorrentSettings torrent;                 // the torrent client, in <data>/torrent.txt
+    bool torrentSettings = false;            // its screen, opened from Settings
+    int torrentSelected = 0;
     bool debridKeyRequest = false;           // the console's keyboard asks for the key
     bool noticeStays = false;                // the notice stays until it is cleared
     bool officialArt = true; // game tiles from orbispatches.com when it has the title
@@ -259,6 +264,7 @@ struct StoreState {
         }
         separateListings = readFile(data + "/catalog-display.txt") == "separate";
         loadSettings();
+        torrent = loadTorrentSettings(data);
         games = mergedCatalog(data + "/catalog.tsv", *sourceSnapshot(), base + "/catalog.tsv");
         shareTitleIds();
 
@@ -431,7 +437,7 @@ struct StoreState {
     // Any dialog is open: the controller talks to it, not to the screen below.
     bool dialogOpen() const
     {
-        return workerStarting || confirmWorkerRemoval || removeMenu || workerMenu || settings || sourceFilterPicker || sortPicker || debridPicker || downloadLocationPicker || installPicker || trailerOpen || screenshotOpen || versionPicker ||
+        return workerStarting || confirmWorkerRemoval || removeMenu || workerMenu || settings || torrentSettings || sourceFilterPicker || sortPicker || debridPicker || downloadLocationPicker || installPicker || trailerOpen || screenshotOpen || versionPicker ||
                sourcePicker || keyboard;
     }
 
@@ -858,6 +864,21 @@ struct StoreState {
             }
             return;
         }
+        if (torrentSettings) {
+            if (a == BACK || a == SETTINGS) {
+                torrentSettings = false;
+                return;
+            }
+            if (a == UP) torrentSelected = std::max(0, torrentSelected - 1);
+            if (a == DOWN) torrentSelected = std::min(TORRENT_COUNT - 1, torrentSelected + 1);
+            if (a == CONFIRM) {
+                torrent.next(torrentSelected);
+                if (!saveTorrentSettings(data, torrent)) {
+                    notice = "Could not save the torrent settings. Check storage permissions.";
+                }
+            }
+            return;
+        }
         if (settings) {
             if (a == BACK || a == SETTINGS) {
                 settings = false;
@@ -890,6 +911,10 @@ struct StoreState {
                         debridPicker = true; // a service first
                         debridChoice = 1;
                     }
+                    break;
+                case SETTING_TORRENT:
+                    torrentSettings = true;
+                    torrentSelected = 0;
                     break;
                 case SETTING_ARTWORK:
                     officialArt = !officialArt;

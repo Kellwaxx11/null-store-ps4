@@ -130,10 +130,14 @@ void tr_fill_requests(torrent_t *t, conn_t *c, int64_t now) {
     c->request_window = target;
     while (c->nrq < target && !c->dead) {
         uint32_t i, o, l;
+        if (opts.down_limit && down_tokens <= 0)
+            break; /* the speed limit: asking again once the budget has refilled */
         if (!pick(t, c, &i, &o, &l)) {
             c->pick_retry = now + 1000;
             break;
         }
+        if (opts.down_limit)
+            down_tokens -= l;
         preq_t *r = &c->rq[c->nrq++];
         r->piece = i;
         r->off = o;

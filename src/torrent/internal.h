@@ -36,6 +36,9 @@
 typedef struct {
     const char *ctx_output_dir;
     const torrent_callbacks *ctx_callbacks;
+    torrent_options ctx_opts; /* the callbacks' options, or the defaults */
+    double ctx_down_tokens, ctx_up_tokens; /* bytes that may still be requested / served: the speed limits */
+    int64_t ctx_rate_clock;
     char ctx_last_error[256];
     int ctx_io_failed, ctx_g_quit;
     unsigned ctx_log_id;
@@ -72,6 +75,9 @@ typedef struct {
 
 #define output_dir (tr_session_current()->ctx_output_dir)
 #define callbacks (tr_session_current()->ctx_callbacks)
+#define opts (tr_session_current()->ctx_opts)
+#define down_tokens (tr_session_current()->ctx_down_tokens)
+#define up_tokens (tr_session_current()->ctx_up_tokens)
 #define last_error (tr_session_current()->ctx_last_error)
 #define io_failed (tr_session_current()->ctx_io_failed)
 #define g_quit (tr_session_current()->ctx_g_quit)
@@ -337,6 +343,7 @@ void tr_conn_init(conn_t *c, int fd, uint32_t ip, uint16_t port, int cand, int s
 void tr_conn_kill(conn_t *c, int kind, const char *fmt, ...);
 void tr_conn_read(torrent_t *t, conn_t *c, int64_t now);
 int tr_conn_slot(void);
+int tr_finish_files(torrent_t *t);
 int tr_conn_start(int ci, int64_t now);
 int64_t tr_connect_clock(void);
 void tr_connect_job_cancel(connect_job *j);

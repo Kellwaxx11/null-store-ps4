@@ -174,7 +174,7 @@ static void handle_msg(torrent_t *t, conn_t *c, const uint8_t *m, uint32_t n, in
     case 0x0F:
         break;
     case 6:
-        if (n >= 13 && !c->am_choking && c->nup < MAX_UPQ) {
+        if (n >= 13 && opts.upload && !c->am_choking && c->nup < MAX_UPQ) {
             uint32_t i = be32(m + 1), o = be32(m + 5), l = be32(m + 9);
             if (i < t->npieces && t->have[i] && l && l <= 32768 && o <= tr_piece_len(t, i) &&
                 l <= tr_piece_len(t, i) - o) {
@@ -381,6 +381,10 @@ static void conn_process(torrent_t *t, conn_t *c, int64_t now) {
     size_t o = 0;
     if (c->state == PS_HANDSHAKE) {
         if (!c->mse && !c->encrypted_session && c->incoming && c->rlen && c->rbuf[0] != 19) {
+            if (opts.encryption == 3) {
+                tr_conn_kill(c, K_FAIL, "encrypted connections are turned off");
+                return;
+            }
             c->encrypted_session = 1; // an incoming peer that opens with a key exchange instead of the plain handshake
             if (tr_mse_accept(c)) {
                 tr_conn_kill(c, K_FAIL, "out of memory");
@@ -399,6 +403,10 @@ static void conn_process(torrent_t *t, conn_t *c, int64_t now) {
                     c->mse_hint = 1;
                 tr_conn_kill(c, K_FAIL, "not a plain BitTorrent handshake (encrypted peer?)");
             }
+            return;
+        }
+        if (c->incoming && opts.encryption == 2 && !c->encrypted_session) {
+            tr_conn_kill(c, K_FAIL, "plain connections are turned off");
             return;
         }
         conn_handshake(t, c, now);
@@ -522,8 +530,8 @@ void tr_conn_close(torrent_t *t, conn_t *c, int64_t now) {
             }
             if (!c->incoming && c->state == PS_HANDSHAKE && !c->got) {
                 if (c->use_mse && cd->mse != 3)
-                    cd->mse = 2; // encrypted attempt failed too; stop trying
-                else if (!c->use_mse && c->mse_hint && cd->mse == 0) {
+                    cd->mse = opts.encryption == 2 ? 1 : 2; // encrypted attempt failed too; stop trying (unless plain is not allowed)
+                else if (!c->use_mse && c->mse_hint && cd->mse == 0 && opts.encryption != 3) {
                     cd->mse = 1; // retry at once, this time with message stream encryption
                     if (cd->fails)
                         cd->fails--;
@@ -578,7 +586,11 @@ int tr_conn_start(int ci, int64_t now) {
     pthread_mutex_lock(&st_lock);
     uint32_t ip = cands[ci].ip;
     uint16_t port = cands[ci].port;
-    int want_mse = cands[ci].mse == 1 || cands[ci].mse == 3;
+    /* encryption: 0 plain first, 1 encrypted first, 2 encrypted only, 3 never */
+    int want_mse = opts.encryption == 3   ? 0
+                   : opts.encryption == 2 ? 1
+                   : opts.encryption == 1 ? cands[ci].mse != 2
+                                          : cands[ci].mse == 1 || cands[ci].mse == 3;
     cands[ci].state = C_ACTIVE;
     pthread_mutex_unlock(&st_lock);
     int fd = tr_nb_socket(AF_INET, SOCK_STREAM);

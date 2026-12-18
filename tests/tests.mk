@@ -101,7 +101,7 @@ test-installer-adapter: build/test_installer_ps4 build/test_installer_retry buil
 	./build/test_installer_progress
 build/qr_test.o: src/qrcodegen.c src/qrcodegen.h
 	$(HOST_CC) -std=c11 -O1 -g -fsanitize=address,undefined -c $< -o $@
-build/test_catalog: tests/test_catalog.cpp src/ui/StoreState.h src/installer.h src/providers.h src/path_info.h build/qr_test.o
+build/test_catalog: tests/test_catalog.cpp src/ui/StoreState.h src/torrent_settings.h src/torrent.h src/installer.h src/providers.h src/path_info.h build/qr_test.o
 	$(HOST_CXX) -DPORTAL_HOST -std=c++17 -O1 -g -fsanitize=address,undefined -Isrc -idirafter $(TOOLCHAIN)/include $< build/qr_test.o -o $@
 build/test_queue_handoff: tests/test_queue_handoff.cpp src/download_controller.cpp src/download_controller.h src/service_client.cpp src/service_client.h src/download_manager.cpp src/download_manager.h src/service_protocol.cpp src/queue_store.h build/libtorrent_host.a
 	$(HOST_CXX) -DPORTAL_HOST -std=c++17 -O1 -g -fsanitize=address,undefined -idirafter $(TOOLCHAIN)/include tests/test_queue_handoff.cpp src/download_controller.cpp src/service_client.cpp src/download_manager.cpp src/debrid.cpp src/service_protocol.cpp build/libtorrent_host.a -lpthread -o $@
