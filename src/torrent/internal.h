@@ -60,6 +60,7 @@ typedef struct {
     int ctx_peer_log_budget;
     unsigned ctx_random_state;
     int ctx_net_pool;
+    void *ctx_piece_hasher;
     struct {
         unsigned attempts, ok, refused, timeout, unreach, other, hs_fail;
         unsigned handshakes, choked_out, idle_out, incoming, hashfail, self, banned;
@@ -112,6 +113,7 @@ typedef struct {
 #define peer_id (tr_session_current()->ctx_peer_id)
 #define peer_log_budget (tr_session_current()->ctx_peer_log_budget)
 #define net_pool (tr_session_current()->ctx_net_pool)
+#define piece_hasher (tr_session_current()->ctx_piece_hasher)
 #define socket_compat (tr_session_current()->ctx_socket_compat)
 
 #define BLOCK 16384
@@ -253,6 +255,7 @@ typedef struct {
     uint32_t idx, len, nblocks, ngot;
     uint8_t *buf, *got, *rq, *saved;
     int *from;
+    uint8_t verifying; // handed to the hasher thread; its buffer is read-only until the result is collected
 } active_t;
 #define PLOG(...)                                                                                                      \
     do {                                                                                                               \
@@ -376,5 +379,17 @@ void *tr_tracker_udp_thread(void *a);
 int tr_valid_peer(uint32_t ip, uint16_t port);
 int tr_wait_fd(int fd, short events, int timeout_ms);
 void tr_wq(conn_t *c, const void *d, size_t n);
+
+// Outcome of checking a finished piece against its hash and writing it to the files.
+enum { PIECE_OK = 0, PIECE_BAD_HASH, PIECE_WRITE_FAILED };
+int tr_piece_store(torrent_t *t, uint32_t idx, const uint8_t *buf, uint32_t len, int *err);
+void tr_piece_result(torrent_t *t, int a, int status, int err, int64_t now);
+
+// hasher.c: verification and disk writes on a worker thread.
+int tr_hasher_start(torrent_t *t);
+int tr_hasher_submit(torrent_t *t, int a);
+int tr_hasher_pending(void);
+void tr_hasher_collect(torrent_t *t, int64_t now);
+void tr_hasher_stop(torrent_t *t, int64_t now);
 
 #endif

@@ -108,6 +108,8 @@ int tr_checkpoint_save(torrent_t *t, int force) {
     uint64_t partial_bytes = 0;
     for (int a = 0; a < nact; a++) {
         active_t *p = &act[a];
+        if (p->verifying) // complete and about to be written whole; as a partial piece it would invalidate the index
+            continue;
         for (uint32_t b = 0; b < p->nblocks; b++)
             if (p->got[b]) {
                 if (nb == RESUME_BLOCKS)
@@ -127,13 +129,13 @@ int tr_checkpoint_save(torrent_t *t, int force) {
     }
     qsort(blocks, nb, sizeof *blocks, resume_block_order);
     for (size_t i = 0; i < t->nfiles; i++)
-        if (t->files[i].dirty) {
+        if (__atomic_exchange_n(&t->files[i].dirty, 0, __ATOMIC_ACQ_REL)) {
             if (fsync(t->files[i].fd)) {
+                __atomic_store_n(&t->files[i].dirty, 1, __ATOMIC_RELEASE);
                 io_failed = 1;
                 tr_fail("Could not flush download checkpoint to disk");
                 goto failed;
             }
-            t->files[i].dirty = 0;
         }
     uint32_t wall = (uint32_t)time(NULL);
     pthread_mutex_lock(&st_lock);

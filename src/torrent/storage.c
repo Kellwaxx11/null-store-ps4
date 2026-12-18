@@ -26,7 +26,7 @@ int tr_io_range(torrent_t *t, uint64_t off, uint8_t *buf, size_t n, int wr) {
                 return -1;
             }
             if (wr)
-                f->dirty = 1;
+                __atomic_store_n(&f->dirty, 1, __ATOMIC_RELEASE);
             done += r;
         }
         buf += k;
@@ -98,4 +98,18 @@ int tr_recheck(torrent_t *t) {
         (long long)(tr_now_ms() - start), tr_stopped() ? " (stopped)" : "");
     free(buf);
     return tr_stopped() ? -1 : 0;
+}
+
+// Checks a finished piece against its hash and writes it out. Safe to call from the hasher thread: it only reads the
+// buffer and torrent metadata and writes through the file descriptors.
+int tr_piece_store(torrent_t *t, uint32_t idx, const uint8_t *buf, uint32_t len, int *err) {
+    uint8_t h[20];
+    tr_sha1(buf, len, h);
+    if (memcmp(h, t->hashes + (size_t)idx * 20, 20))
+        return PIECE_BAD_HASH;
+    if (tr_io_range(t, (uint64_t)idx * t->plen, (uint8_t *)buf, len, 1)) {
+        *err = errno;
+        return PIECE_WRITE_FAILED;
+    }
+    return PIECE_OK;
 }

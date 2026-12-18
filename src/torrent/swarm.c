@@ -134,6 +134,7 @@ int tr_swarm(torrent_t *t) {
         goto cleanup;
     }
     make_listener(&lfd);
+    tr_hasher_start(t);
     LOG("Swarm start: %u trackers (%s), DHT %s, max %d connections, %d active pieces", (unsigned)ntrk,
         priv ? "private" : "public", priv ? "off" : "on", MAX_CONN, act_cap);
     for (size_t i = 0; i < ntrk; i++)
@@ -377,13 +378,14 @@ int tr_swarm(torrent_t *t) {
             pfd[np].revents = 0;
             pmap[np++] = k;
         }
-        int pr = poll(pfd, (nfds_t)np, 100);
+        int pr = poll(pfd, (nfds_t)np, tr_hasher_pending() ? 10 : 100);
         if (pr < 0 && errno != EINTR) {
             int e = errno;
             LOG("poll failed: " EFMT, EARG(e));
             tr_sleep_ms(100);
         }
         now = tr_now_ms();
+        tr_hasher_collect(t, now);
         for (int i = 0; pr > 0 && i < np && !g_halt; i++) {
             if (!pfd[i].revents)
                 continue;
@@ -568,6 +570,7 @@ cleanup:
     for (int i = 0; i < 3; i++)
         if (th_ok[i])
             pthread_join(th[i], NULL);
+    tr_hasher_stop(t, tr_now_ms());
     if (resume_ready)
         tr_checkpoint_save(t, 1);
     if (socket_compat)

@@ -143,56 +143,52 @@ void tr_fill_requests(torrent_t *t, conn_t *c, int64_t now) {
     }
 }
 
-void tr_piece_done(torrent_t *t, int a, int64_t now) {
+// The piece did not match its hash: blame its senders (banning repeat offenders) and fetch it again.
+static void piece_rejected(torrent_t *t, int a) {
+    (void)t;
     active_t *p = &act[a];
-    uint8_t h[20];
-    tr_sha1(p->buf, p->len, h);
     uint32_t idx = p->idx;
-    if (memcmp(h, t->hashes + (size_t)idx * 20, 20)) {
-        stats.hashfail++;
-        LOG("Piece %u failed hash check; downloading it again", idx);
-        for (uint32_t b = 0; b < p->nblocks; b++) {
-            int ci = p->from[b];
-            if (ci < 0)
-                continue;
-            int dup = 0;
-            for (uint32_t k = 0; k < b && !dup; k++)
-                dup = p->from[k] == ci;
-            if (dup)
-                continue;
-            int ban = 0;
-            pthread_mutex_lock(&st_lock);
-            if ((size_t)ci < ncands) {
-                cands[ci].hashfail++;
-                ban = cands[ci].hashfail >= 6;
-            }
-            pthread_mutex_unlock(&st_lock);
-            if (ban)
-                for (int k = 0; k < MAX_CONN; k++)
-                    if (conns[k].state && conns[k].cand == ci)
-                        tr_conn_kill(&conns[k], K_BAN, "sent corrupt data repeatedly");
+    stats.hashfail++;
+    LOG("Piece %u failed hash check; downloading it again", idx);
+    for (uint32_t b = 0; b < p->nblocks; b++) {
+        int ci = p->from[b];
+        if (ci < 0)
+            continue;
+        int dup = 0;
+        for (uint32_t k = 0; k < b && !dup; k++)
+            dup = p->from[k] == ci;
+        if (dup)
+            continue;
+        int ban = 0;
+        pthread_mutex_lock(&st_lock);
+        if ((size_t)ci < ncands) {
+            cands[ci].hashfail++;
+            ban = cands[ci].hashfail >= 6;
         }
-        memset(p->got, 0, p->nblocks);
-        memset(p->saved, 0, p->nblocks);
-        memset(p->rq, 0, p->nblocks);
-        for (uint32_t b = 0; b < p->nblocks; b++)
-            p->from[b] = -1;
-        p->ngot = 0;
-        for (int k = 0; k < MAX_CONN; k++) {
-            conn_t *c = &conns[k];
-            for (int i = c->nrq - 1; i >= 0; i--)
-                if (c->rq[i].piece == idx)
-                    c->rq[i] = c->rq[--c->nrq];
-            c->pick_retry = 0;
-        }
-        return;
+        pthread_mutex_unlock(&st_lock);
+        if (ban)
+            for (int k = 0; k < MAX_CONN; k++)
+                if (conns[k].state && conns[k].cand == ci)
+                    tr_conn_kill(&conns[k], K_BAN, "sent corrupt data repeatedly");
     }
-    if (tr_io_range(t, (uint64_t)idx * t->plen, p->buf, p->len, 1)) {
-        LOG("Disk write failed for piece %u: " EFMT, idx, EARG(errno));
-        g_halt = 1;
-        return;
+    memset(p->got, 0, p->nblocks);
+    memset(p->saved, 0, p->nblocks);
+    memset(p->rq, 0, p->nblocks);
+    for (uint32_t b = 0; b < p->nblocks; b++)
+        p->from[b] = -1;
+    p->ngot = 0;
+    for (int k = 0; k < MAX_CONN; k++) {
+        conn_t *c = &conns[k];
+        for (int i = c->nrq - 1; i >= 0; i--)
+            if (c->rq[i].piece == idx)
+                c->rq[i] = c->rq[--c->nrq];
+        c->pick_retry = 0;
     }
-    uint32_t plen = p->len;
+}
+
+// The piece is verified and on disk: announce it to the peers, release its buffer and checkpoint.
+static void piece_accepted(torrent_t *t, int a, int64_t now) {
+    uint32_t idx = act[a].idx, plen = act[a].len;
     tr_act_free(a);
     t->have[idx] = 1;
     g_nhave++;
@@ -223,5 +219,30 @@ void tr_piece_done(torrent_t *t, int a, int64_t now) {
         g_stopped = 1;
         g_halt = 1;
     }
-    (void)now;
+}
+
+// Applies the outcome of tr_piece_store() to the active piece in slot a. Network thread only.
+void tr_piece_result(torrent_t *t, int a, int status, int err, int64_t now) {
+    switch (status) {
+    case PIECE_OK:
+        piece_accepted(t, a, now);
+        break;
+    case PIECE_BAD_HASH:
+        piece_rejected(t, a);
+        break;
+    default:
+        LOG("Disk write failed for piece %u: " EFMT, act[a].idx, EARG(err));
+        g_halt = 1;
+        break;
+    }
+}
+
+// Called when the last block of a piece has arrived. With a hasher thread the result comes back through
+// tr_hasher_collect(); otherwise the piece is checked and written right here.
+void tr_piece_done(torrent_t *t, int a, int64_t now) {
+    if (tr_hasher_submit(t, a))
+        return;
+    int err = 0;
+    int status = tr_piece_store(t, act[a].idx, act[a].buf, act[a].len, &err);
+    tr_piece_result(t, a, status, err, now);
 }
