@@ -682,7 +682,10 @@ void StoreView::drawVersionPicker(const StoreState& s)
 void StoreView::drawDownloads(StoreState& s)
 {
     r_.text(tr("Downloads"), kSafeX, 224, 46, kText);
-    r_.text(std::string(tr("TRANSFER QUEUE")) + kDot + tr("UP TO 2 ACTIVE DOWNLOADS"), kSafeX, 262, kFontSmall,
+    const int limit = s.torrent.activeDownloads();
+    r_.text(std::string(tr("TRANSFER QUEUE")) + kDot +
+                trf(limit == 1 ? "UP TO {0} ACTIVE DOWNLOAD" : "UP TO {0} ACTIVE DOWNLOADS", std::to_string(limit)),
+            kSafeX, 262, kFontSmall,
             kAccentBright);
 
     const int count = static_cast<int>(s.jobs.size());
@@ -720,6 +723,7 @@ void StoreView::drawDownloads(StoreState& s)
         }
         hints.push_back({ { Key::Square }, finished ? tr("Delete") : tr("Cancel") });
     }
+    hints.push_back({ { Key::Options }, tr("Torrent client") });
     hints.push_back({ { Key::L3 }, "Worker" });
     hints.push_back({ { Key::Circle }, tr("Back") });
     ui::hintsUntil(r_, kContentRight, kHintTop, hints, kKeySize);
@@ -928,11 +932,11 @@ void StoreView::drawSettings(const StoreState& s)
 
 void StoreView::drawTorrentSettings(const StoreState& s)
 {
-    const Rect frame = dialog(1160, 862, tr("Torrent client"));
+    const Rect frame = dialog(1160, 960, tr("Torrent client"));
     const float x = frame.x + 56.0f;
     const float width = frame.w - 112.0f;
     for (int i = 0; i < TORRENT_COUNT; ++i) {
-        settingRow(box(x, frame.y + 120.0f + static_cast<float>(i) * 74.0f, width, 62.0f), tr(torrentSetting(i).title),
+        settingRow(box(x, frame.y + 112.0f + static_cast<float>(i) * 64.0f, width, 54.0f), tr(torrentSetting(i).title),
                    tr(s.torrent.label(i)), i == s.torrentSelected);
     }
     dialogHints(frame, { { { Key::Cross }, tr("Change") }, { { Key::Circle }, tr("Back") } });

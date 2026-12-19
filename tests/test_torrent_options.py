@@ -317,5 +317,24 @@ class Manager(unittest.TestCase):
         self.assertIn('No seeding', result.stdout)
 
 
+class GivingUp(unittest.TestCase):
+    """No peer is ever found: after the configured wait the engine reports 2 (retry later), not a failure."""
+
+    def test_no_peers_found_returns_two_after_the_configured_wait(self):
+        meta, tracker, server, _payload = base.Transfers.setup_transfer(self, Path(tempfile.mkdtemp()))
+        self.addCleanup(server.shutdown)
+        tracker.write_bytes(base.enc({'interval': 60, 'peers': b''}))
+        folder = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__('shutil').rmtree(folder, ignore_errors=True))
+        env = dict(os.environ, PORTAL_TORRENT_OPTIONS='dht=0,no_peers=1')
+        started = time.time()
+        run = subprocess.run([str(ROOT / 'build/torrent_driver'), str(meta), str(folder / 'out'), str(tracker), '0'],
+                             env=env, capture_output=True, text=True, timeout=150)
+        self.assertEqual(run.returncode, 4, run.stdout + run.stderr)
+        self.assertIn('result=2', run.stdout)
+        self.assertIn('No peers found after 1 min', run.stdout)
+        self.assertGreaterEqual(time.time() - started, 55)
+
+
 if __name__ == '__main__':
     unittest.main()

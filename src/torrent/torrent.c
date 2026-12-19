@@ -48,6 +48,8 @@ static int download(torrent_t *t) {
         int r = tr_swarm(t);
         if ((tr_stopped() || g_stopped) && g_nhave != t->npieces)
             return 1; /* stopped while seeding is not a stop: the download finished */
+        if (r == 2 && g_nhave != t->npieces)
+            return 2; /* no peers or no data for too long: keep the files, the caller may retry later */
         if (r || g_nhave != t->npieces) {
             if (!io_failed && !last_error[0])
                 tr_fail("Torrent download did not complete." LOG_HINT);
@@ -71,7 +73,7 @@ int torrent_run(const char *metainfo, const char *destination, const torrent_cal
     for (int i = 0; i < 3; i++)
         rids[i] = -1;
     callbacks = cb;
-    opts = (torrent_options){1, 0, 0, MAX_CONN, 1, 1, 0, 0, 0}; /* upload, no limits, DHT, forwarding, plain first, no seeding */
+    opts = (torrent_options){1, 0, 0, MAX_CONN, 1, 1, 0, 0, 0, 10, 30}; /* upload, no limits, DHT, forwarding, plain first, no seeding */
     if (cb && cb->options) {
         opts = *cb->options;
         if (opts.max_conn < 1 || opts.max_conn > MAX_CONN)
@@ -80,6 +82,10 @@ int torrent_run(const char *metainfo, const char *destination, const torrent_cal
             opts.encryption = 0;
         if (opts.seed_mode < 0 || opts.seed_mode > 2 || !opts.seed_value || !opts.upload)
             opts.seed_mode = 0;
+        if (!opts.no_peers_minutes)
+            opts.no_peers_minutes = 10;
+        if (!opts.stall_minutes)
+            opts.stall_minutes = 30;
     }
     output_dir = destination;
     last_error[0] = 0;
@@ -150,8 +156,8 @@ int torrent_run(const char *metainfo, const char *destination, const torrent_cal
         r = 1;
         goto finish;
     }
-    if (r < 0) {
-        LOG("Torrent failed: %s", *last_error ? last_error : "Torrent failed");
+    if (r < 0 || r == 2) {
+        LOG(r == 2 ? "Torrent gave up waiting: %s" : "Torrent failed: %s", *last_error ? last_error : "Torrent failed");
         if (cb->error)
             cb->error(cb->user, *last_error ? last_error : "Torrent failed");
     }

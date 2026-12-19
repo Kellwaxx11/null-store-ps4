@@ -871,8 +871,12 @@ struct StoreState {
             }
             if (a == UP) torrentSelected = std::max(0, torrentSelected - 1);
             if (a == DOWN) torrentSelected = std::min(TORRENT_COUNT - 1, torrentSelected + 1);
-            if (a == CONFIRM) {
-                torrent.next(torrentSelected);
+            if (a == CONFIRM || ((a == LEFT || a == RIGHT) && torrentNumeric(torrentSelected))) {
+                if (a == CONFIRM) {
+                    torrent.next(torrentSelected);
+                } else {
+                    torrent.step(torrentSelected, a == RIGHT ? 1 : -1);
+                }
                 if (!saveTorrentSettings(data, torrent)) {
                     notice = "Could not save the torrent settings. Check storage permissions.";
                 }
@@ -956,6 +960,7 @@ struct StoreState {
         }
         if (tab == TAB_DOWNLOADS) {
             if (a == MANAGE) { workerMenu = true; menuChoice = 0; return; }
+            if (a == SETTINGS) { torrentSettings = true; torrentSelected = 0; return; } // OPTIONS: the torrent client
             const DownloadRow* job = jobs.empty() ? nullptr : &jobs[std::min(jobSelected, int(jobs.size()) - 1)];
             if (a == SEARCH) { // Triangle installs the packages of a finished download
                 if (!job || job->state != DownloadState::Complete) {

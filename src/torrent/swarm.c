@@ -164,7 +164,7 @@ int tr_swarm(torrent_t *t) {
     act_flag = calloc(t->npieces, 1);
     avail = calloc(t->npieces, sizeof *avail);
     nact = 0;
-    int rc = -1, lfd = -1, resume_ready = 0;
+    int rc = -1, lfd = -1, resume_ready = 0, stalled = 0;
     int64_t shutdown_start = 0;
     pthread_t th[4];
     int th_ok[4] = {0, 0, 0, 0};
@@ -601,27 +601,29 @@ int tr_swarm(torrent_t *t) {
             LOG("Trackers: %s | %s", ts, ds);
         }
         int64_t quiet = now - (g_last_block > start ? g_last_block : start);
-        if (!seed_start && !known && now - start > 600000) {
+        if (!seed_start && !known && now - start > (int64_t)opts.no_peers_minutes * 60000) {
             char ts[200], ds[120];
             tr_tracker_summary(ts, sizeof ts);
             pthread_mutex_lock(&st_lock);
             snprintf(ds, sizeof ds, "%s", dht_status);
             pthread_mutex_unlock(&st_lock);
-            snprintf(last_error, sizeof last_error, "No peers found after 10 min. Trackers: %s. %s.%s", ts, ds,
+            snprintf(last_error, sizeof last_error, "No peers found after %u min. Trackers: %s. %s.%s", opts.no_peers_minutes, ts, ds,
                      LOG_HINT);
             LOG("FAILED: %s", last_error);
+            stalled = 1;
             break;
         }
-        if (!seed_start && known && quiet > 1800000) {
+        if (!seed_start && known && quiet > (int64_t)opts.stall_minutes * 60000) {
             snprintf(last_error, sizeof last_error,
-                     "Found %u peers but none sent data for 30 min (%u refused, %u timed out, %u handshake failed, %u "
+                     "Found %u peers but none sent data for %u min (%u refused, %u timed out, %u handshake failed, %u "
                      "kept us choked).%s",
-                     (unsigned)known, stats.refused, stats.timeout, stats.hs_fail, stats.choked_out, LOG_HINT);
+                     (unsigned)known, opts.stall_minutes, stats.refused, stats.timeout, stats.hs_fail, stats.choked_out, LOG_HINT);
             LOG("FAILED: %s", last_error);
+            stalled = 1;
             break;
         }
     }
-    rc = g_nhave == t->npieces ? 0 : -1;
+    rc = g_nhave == t->npieces ? 0 : stalled ? 2 : -1;
 cleanup:
     shutdown_start = tr_now_ms();
     if (th_ok[3]) { // release the router mapping while the network helpers still work

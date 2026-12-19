@@ -16,6 +16,8 @@ typedef struct {
     int encryption;        /* 0: plain first, encrypted when a peer needs it; 1: encrypted first; 2: encrypted only; 3: never */
     int seed_mode;         /* after the download: 0 stop, 1 until the upload ratio is reached, 2 for a time */
     uint32_t seed_value;   /* seed_mode 1: ratio in hundredths; seed_mode 2: minutes */
+    uint32_t no_peers_minutes; /* give up when no peer is known after this long, 0 is 10 */
+    uint32_t stall_minutes;    /* give up when peers are known but send no data for this long, 0 is 30 */
 } torrent_options;
 /* Concurrent calls keep independent torrent/network state. HTTP results must be malloc-owned. */
 typedef struct {
@@ -36,7 +38,7 @@ typedef struct {
        With seeding on, torrent_run keeps serving peers after this call until the seeding limit or stopped(). */
     void (*completed)(void *);
 } torrent_callbacks;
-/* 0 completed, 1 stopped with files retained, -1 failed. Rechecks existing pieces. */
+/* 0 completed, 1 stopped with files retained, 2 gave up waiting for peers or data (files retained, retry later), -1 failed. Rechecks existing pieces. */
 /* Query a public HTTP tracker without announcing or joining the swarm. */
 typedef unsigned char *(*torrent_preview_fetch)(void*,const char*,size_t*);
 int torrent_swarm_preview(const unsigned char*,size_t,torrent_preview_fetch,void*,int*,int*);
