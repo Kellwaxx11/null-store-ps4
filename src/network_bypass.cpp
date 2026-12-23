@@ -688,6 +688,9 @@ bool exchangeOnce(const dusk::net::Url& url, const Exchange& ex, const std::func
         if (why.empty()) why = "http_status";
         return false;
     }
+    if (ex.method == "HEAD") {
+        return true;
+    }
     return readBody(c, head, sink, why);
 }
 
@@ -720,7 +723,7 @@ bool exchange(const std::string& url, Exchange ex, const std::function<bool(cons
                                parsed.host.c_str(), hop);
             return false;
         }
-        if (status != 307 && status != 308 && ex.method != "GET") {
+        if (status != 307 && status != 308 && (ex.method == "POST" || ex.method == "PUT")) {
             ex.method = "GET";
             ex.body = nullptr;
         }
@@ -764,6 +767,17 @@ bool portalSocketRequest(const std::string& url, const PortalRequest& request, s
     ex.body = request.method == "GET" ? nullptr : &request.body;
     ex.referer = request.referer;
     return exchange(url, ex, [](const Head&) { return true; }, keep(out, cap), [&out] { out.clear(); }, status);
+}
+
+bool portalSocketHead(const std::string& url, std::map<std::string, std::string>& headers, int& status)
+{
+    headers.clear();
+    Exchange ex;
+    ex.method = "HEAD";
+    return exchange(url, ex, [&headers](const Head& head) {
+        headers = head.headers;
+        return true;
+    }, [](const unsigned char*, size_t) { return true; }, [] {}, status);
 }
 
 bool portalSocketDownload(const std::string& url, PortalStream& stream, std::string& why)

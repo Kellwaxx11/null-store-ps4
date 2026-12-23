@@ -82,7 +82,7 @@ Start the worker from the store after a reboot. Transfers require the PS4 to sta
 
 PS4 Torrent, GameTorrent and Love Games are ready on first launch. The store opens a bundled catalogue and refreshes listings from those sites in the background. **Options → Refresh catalogue** starts a manual refresh. **Options → Catalog source** lets you filter by site, press **Square** to switch between grouped and separate listings, or scan a QR code to add a source from your phone. You can also import [sources.json from USB](SOURCES.md).
 
-The store uses **BitTorrent** to download games from peers. Speed depends on which peers are reachable. If you use Real-Debrid, AllDebrid, Premiumize, TorBox or Debrid-Link, choose the service in **Settings** and enter your own API key. NULL_store can then send the torrent to the service and fetch the resulting files over HTTPS.
+The store uses **BitTorrent** to download games from peers. Speed depends on which peers are reachable. If you use Real-Debrid, AllDebrid, Premiumize, TorBox or Debrid-Link, choose the service in **Settings** and enter your own API key. NULL_store can then send the torrent to the service and fetch the resulting files over HTTPS. Resolved Real-Debrid `.pkg` files are queued directly through the PS4 system downloader and appear in **Notifications → Downloads**; archives and other files continue through NULL_store.
 
 The interface supports English, Brazilian Portuguese, Spanish, Turkish, French and Italian. [PS4 test guide](TESTING.md)
 

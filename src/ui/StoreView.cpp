@@ -41,6 +41,7 @@ Color stateColor(DownloadState state)
     case DownloadState::Paused:
     case DownloadState::Pausing: return kWarning;
     case DownloadState::Complete: return kAccentBright;
+    case DownloadState::System: return kAccentBright;
     case DownloadState::Queued:
     case DownloadState::Cancelled: return kMuted;
     default: return kAccent;
@@ -711,7 +712,10 @@ void StoreView::drawDownloads(StoreState& s)
     if (count) {
         const DownloadRow& job = s.jobs[s.jobSelected];
         const bool finished = job.state == DownloadState::Complete;
-        if (!finished) {
+        const bool systemDownload = job.state == DownloadState::System;
+        if (systemDownload) {
+            hints.push_back({ { Key::Square }, tr("Remove") });
+        } else if (!finished) {
             hints.push_back({ { Key::Cross }, tr("Pause / Resume") });
         } else {
             hints.push_back({ { Key::Triangle }, tr("Install") });

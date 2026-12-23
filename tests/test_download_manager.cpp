@@ -26,6 +26,10 @@ int main(){replaceSources({});registerTestSource("one","https://example.org");re
     std::string states;for(int state=0;state<7;++state)states+=std::to_string(state+1)+"\t773\tFixture\thttps://example.org/index.php?do=download&id="+std::to_string(state+1)+"\t"+std::to_string(state)+"\t0\t0\t\thttps://example.org/773-test.html\n";
     assert(saveQueue(root+"/downloads.tsv",states));
     {DownloadManager m(root,fetch);stamp=0;m.snapshot(stamp,jobs);assert(jobs.size()==7);assert(jobs[0].state==DownloadState::Queued&&jobs[1].state==DownloadState::Queued);assert(jobs[2].state==DownloadState::Paused&&jobs[3].state==DownloadState::Paused);assert(jobs[4].state==DownloadState::Complete&&jobs[5].state==DownloadState::Failed&&jobs[6].state==DownloadState::Cancelled);}
+    const std::string systemDownload="8\t773\tSystem package\thttps://example.org/package.torrent\t7\t1024\t1024\t\t\thash\t0\n";
+    assert(saveQueue(root+"/downloads.tsv",systemDownload));
+    {DownloadManager m(root,fetch);stamp=0;assert(m.snapshot(stamp,jobs)&&jobs.size()==1&&jobs[0].state==DownloadState::System);}
+    assert(saveQueue(root+"/downloads.tsv",states));
     {
         const auto configured = sourceSnapshot();
         replaceSources({});

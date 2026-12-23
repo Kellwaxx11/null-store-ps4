@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -680,6 +681,183 @@ bool exists(const std::string& path)
     return false;
 }
 
+std::string lowerText(std::string text)
+{
+    for (char& c : text) c = static_cast<char>(tolower(static_cast<unsigned char>(c)));
+    return text;
+}
+
+std::string percentDecode(const std::string& text)
+{
+    std::string decoded;
+    for (size_t i = 0; i < text.size(); i++) {
+        if (text[i] == '%' && i + 2 < text.size()) {
+            const auto hex = [](char c) -> int {
+                if (c >= '0' && c <= '9') return c - '0';
+                c = static_cast<char>(tolower(static_cast<unsigned char>(c)));
+                return c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
+            };
+            const int hi = hex(text[i + 1]), lo = hex(text[i + 2]);
+            if (hi >= 0 && lo >= 0) {
+                decoded += static_cast<char>((hi << 4) | lo);
+                i += 2;
+                continue;
+            }
+        }
+        decoded += text[i];
+    }
+    return decoded;
+}
+
+std::string fileNameOnly(std::string name)
+{
+    const size_t query = name.find_first_of("?#");
+    if (query != std::string::npos) name.resize(query);
+    const size_t slash = name.find_last_of("/\\");
+    if (slash != std::string::npos) name.erase(0, slash + 1);
+    return percentDecode(name);
+}
+
+std::string urlFileName(const std::string& url)
+{
+    const size_t scheme = url.find("://");
+    const size_t path = scheme == std::string::npos ? std::string::npos : url.find('/', scheme + 3);
+    return path == std::string::npos ? std::string() : fileNameOnly(url.substr(path + 1));
+}
+
+std::string dispositionFileName(const std::string& disposition)
+{
+    const auto parameter = [&](const std::string& wanted) {
+        size_t at = 0;
+        const std::string lower = lowerText(disposition);
+        while ((at = lower.find(wanted, at)) != std::string::npos) {
+            if (at && lower[at - 1] != ';' && !isspace(static_cast<unsigned char>(lower[at - 1]))) {
+                at += wanted.size();
+                continue;
+            }
+            size_t value = at + wanted.size();
+            while (value < disposition.size() && isspace(static_cast<unsigned char>(disposition[value]))) ++value;
+            if (value >= disposition.size() || disposition[value] != '=') {
+                at += wanted.size();
+                continue;
+            }
+            ++value;
+            while (value < disposition.size() && isspace(static_cast<unsigned char>(disposition[value]))) ++value;
+            if (value < disposition.size() && disposition[value] == '"') {
+                const size_t end = disposition.find('"', value + 1);
+                return end == std::string::npos ? disposition.substr(value + 1) :
+                                                  disposition.substr(value + 1, end - value - 1);
+            }
+            const size_t end = disposition.find(';', value);
+            return disposition.substr(value, end == std::string::npos ? end : end - value);
+        }
+        return std::string();
+    };
+    std::string name = parameter("filename*");
+    if (!name.empty()) {
+        const size_t encoded = name.find("''");
+        if (encoded != std::string::npos) name.erase(0, encoded + 2);
+    } else {
+        name = parameter("filename");
+    }
+    return fileNameOnly(name);
+}
+
+enum class DirectFileType { Unknown, Package, Archive, Other };
+
+DirectFileType directFileType(const std::string& name)
+{
+    const std::string lower = lowerText(fileNameOnly(name));
+    const size_t dot = lower.find_last_of('.');
+    if (dot == std::string::npos) return DirectFileType::Unknown;
+    const std::string extension = lower.substr(dot);
+    if (extension == ".pkg") return DirectFileType::Package;
+    if (extension == ".rar" || extension == ".zip" || extension == ".7z") return DirectFileType::Archive;
+    return DirectFileType::Other;
+}
+
+bool validContentId(const std::string& id)
+{
+    if (id.size() != 36 || id[6] != '-' || id[16] != '_' || id[19] != '-') return false;
+    for (unsigned char c : id)
+        if (!(isalnum(c) || c == '-' || c == '_')) return false;
+    return true;
+}
+
+std::string packageDisplayName(const std::string& title, const std::string& filename)
+{
+    std::string name = title.empty() ? fileNameOnly(filename) : title;
+    if (title.empty()) {
+        const size_t dot = name.find_last_of('.');
+        if (dot != std::string::npos) name.resize(dot);
+    }
+    for (char& c : name) {
+        if (c == '\t' || c == '\r' || c == '\n') c = ' ';
+    }
+    const size_t first = name.find_first_not_of(" \t\r\n");
+    if (first == std::string::npos) return std::string();
+    name.erase(0, first);
+    while (!name.empty() && isspace(static_cast<unsigned char>(name.back()))) name.pop_back();
+    if (name.size() > 255) name.resize(255);
+    return name;
+}
+
+bool queueResolvedPackage(const DebridNet& net, const std::string& url, const RemoteFile& file,
+                          const std::string& title, uint64_t& packageSize,
+                          const std::function<bool()>& stopped)
+{
+    if (url.compare(0, 8, "https://") != 0 || !net.head || !net.queuePackage || !net.download) return false;
+    if (directFileType(file.name) == DirectFileType::Archive) return false;
+
+    std::map<std::string, std::string> headers;
+    int status = 0;
+    std::string why;
+    if (!net.head(url, headers, status, why) || status < 200 || status >= 300) return false;
+    const auto length = headers.find("content-length");
+    if (length == headers.end() || length->second.empty()) return false;
+    errno = 0;
+    char* end = nullptr;
+    const unsigned long long parsedSize = strtoull(length->second.c_str(), &end, 10);
+    if (errno == ERANGE || end == length->second.c_str() || *end || parsedSize < 512) return false;
+    packageSize = static_cast<uint64_t>(parsedSize);
+
+    const auto disposition = headers.find("content-disposition");
+    const std::string headerName = disposition == headers.end() ? std::string() :
+                                                                    dispositionFileName(disposition->second);
+    const std::string urlName = urlFileName(url);
+    DirectFileType type = directFileType(headerName);
+    std::string packageFileName = headerName;
+    if (type == DirectFileType::Unknown) {
+        type = directFileType(urlName);
+        packageFileName = urlName;
+    }
+    if (type == DirectFileType::Unknown) {
+        type = directFileType(file.name);
+        packageFileName = file.name;
+    }
+    if (type != DirectFileType::Package) return false;
+
+    std::string header;
+    const auto begin = [&header, &stopped](uint64_t offset, uint64_t) { return offset == 0 && !stopped(); };
+    const auto write = [&header, &stopped](const unsigned char* data, size_t size) {
+        const size_t keep = std::min<size_t>(512 - header.size(), size);
+        header.append(reinterpret_cast<const char*>(data), keep);
+        return keep == size && !stopped();
+    };
+    why.clear();
+    net.download(url, 0, 512, begin, write, stopped, why);
+    if (header.size() != 512 || stopped()) return false;
+    if (header.compare(0, 4, std::string("\x7f" "CNT", 4)) != 0) return false;
+    const std::string contentId = header.substr(0x40, 36);
+    if (!validContentId(contentId)) return false;
+
+    const std::string contentName = packageDisplayName(title, packageFileName);
+    if (contentName.empty()) return false;
+    why.clear();
+    if (!net.queuePackage(url, contentId, contentName, packageSize, why)) return false;
+    return true;
+}
+
 // Positions a stream for writing at `offset` (the file grows as needed).
 bool seekTo(FILE* file, uint64_t offset)
 {
@@ -1115,7 +1293,8 @@ std::string debridMagnet(const std::string& metainfo)
 }
 
 int debridRun(const DebridNet& net, const DebridConfig& config, const std::string& metainfo,
-              const std::string& statePath, const std::string& destination, const torrent_callbacks* callbacks)
+              const std::string& statePath, const std::string& destination, const torrent_callbacks* callbacks,
+              const std::string& contentName)
 {
     Run run{ net, callbacks };
     Client client(net, config);
@@ -1199,11 +1378,25 @@ int debridRun(const DebridNet& net, const DebridConfig& config, const std::strin
     uint64_t total = 0, done = 0;
     for (const RemoteFile& file : remote.files) total += file.size;
     Transfer transfer{ net, client, run, id, service, callbacks };
+    bool queuedPackage = false;
     for (size_t index = 0; index < remote.files.size(); index++) {
         const RemoteFile& file = remote.files[index];
         std::string path = file.name.empty() ? std::string() : destination + "/" + safeName(file.name);
         const std::string phase = "Downloading from " + service + " (" + std::to_string(index + 1) + "/" +
                                   std::to_string(remote.files.size()) + "): " + safeName(path.empty() ? file.ref : path);
+        if (config.service == REAL_DEBRID) {
+            std::string url, linkError;
+            uint64_t packageSize = 0;
+            const auto stopped = [&run] { return run.stopped(); };
+            if (client.link(id, file, url, linkError) &&
+                queueResolvedPackage(net, url, file, contentName, packageSize, stopped)) {
+                queuedPackage = true;
+                done += packageSize;
+                total = std::max(total, done);
+                run.report("Queued in PS4 Notifications -> Downloads", done, total, true);
+                continue;
+            }
+        }
         int result = 2;
         if (!path.empty() && file.size >= 2 * kPart) {
             result = transfer.parallel(file, path, phase, done, total);
@@ -1214,6 +1407,10 @@ int debridRun(const DebridNet& net, const DebridConfig& config, const std::strin
         if (result != 0) return result;
         done += file.size ? file.size : fileSize(path);
         total = std::max(total, done);
+    }
+    if (queuedPackage) {
+        run.report("Queued in PS4 Notifications -> Downloads", done, std::max(total, done), true);
+        return 2;
     }
     run.report("Downloaded from " + service, done, std::max(total, done), true);
     return 0;

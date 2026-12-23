@@ -27,15 +27,44 @@ using NullBGFT::Init;using NullBGFT::ParamsEx;using NullBGFT::Progress;
 extern "C" int bgftInit(Init*) __asm__("sceBgftServiceInit");
 extern "C" int bgftTerm() __asm__("sceBgftServiceTerm");
 extern "C" int bgftRegister(ParamsEx*,int*) __asm__("sceBgftServiceIntDownloadRegisterTaskByStorageEx");
+extern "C" int bgftRegisterDirect(NullBGFT::Params*,int*) __asm__("sceBgftServiceIntDownloadRegisterTask");
 extern "C" int bgftStart(int) __asm__("sceBgftServiceDownloadStartTask");
 extern "C" int bgftResume(int) __asm__("sceBgftServiceDownloadResumeTask");
 extern "C" int bgftProgress(int,Progress*) __asm__("sceBgftServiceDownloadGetProgress");
 static bool bgftReady=false,moduleReady=false,cleanupRegistered=false;static void*heap=nullptr;
 static std::map<int,int>progressReports;
+static std::mutex bgftMutex;
 static std::string apiError(const char*what,int code){installLog("%s: 0x%08X",what,(unsigned)code);char s[240];snprintf(s,sizeof s,"%s (0x%08X). See installer.log for details.",what,(unsigned)code);return s;}
+static bool initialize(std::string&error);
 static void finalize(){
     if(bgftReady){int r=bgftTerm();installLog("sceBgftServiceTerm: 0x%08X",(unsigned)r);bgftReady=false;}
     free(heap);heap=nullptr;
+}
+bool ps4QueueDirectDownload(const std::string&url,const std::string&contentId,const std::string&contentName,
+                            uint64_t packageSize,std::string&error){
+    std::lock_guard<std::mutex> guard(bgftMutex);
+    if(url.compare(0,8,"https://")!=0||contentId.size()!=36||contentName.empty()||!packageSize){
+        error="Invalid direct package download parameters";return false;
+    }
+    if(!initialize(error))return false;
+    int user=-1;int r=sceUserServiceGetInitialUser(&user);
+    installLog("Direct PKG initial user: result=0x%08X user=%d",(unsigned)r,user);
+    if(r){error=apiError("Cannot determine download user",r);return false;}
+    if(user<0){error="Sign in to a PS4 user before downloading a package.";return false;}
+    NullBGFT::Params params={};
+    params.userId=user;params.entitlementType=5;params.id=contentId.c_str();params.url=url.c_str();
+    params.name=contentName.c_str();params.icon="";params.option=0;params.scenario="0";
+    params.type="PS4GD";params.subtype="";params.size=packageSize;
+    int id=-1;
+    r=bgftRegisterDirect(&params,&id);
+    installLog("sceBgftServiceIntDownloadRegisterTask: result=0x%08X task=%d content=%s size=%llu",
+               (unsigned)r,id,contentId.c_str(),(unsigned long long)packageSize);
+    if(r){error=apiError("Could not register direct package download",r);return false;}
+    if(id<0){error="PS4 returned no direct download task ID.";return false;}
+    r=bgftStart(id);
+    installLog("sceBgftServiceDownloadStartTask: direct task=%d result=0x%08X",id,(unsigned)r);
+    if(r){error=apiError("Could not start direct package download",r);return false;}
+    return true;
 }
 static bool loadNativeModule(const char*name,const char*path,std::string&error){
     // Match flatz/module.c: titles see system libraries through a randomized
@@ -82,6 +111,7 @@ static bool initialize(std::string&error){
     bgftReady=true;return true;
 }
 static bool registerTask(const InstallPackage&pkg,int&id,std::string&error){
+    std::lock_guard<std::mutex> guard(bgftMutex);
     id=-1;const char*type=NullBGFT::packageType(pkg.contentType);
     if(!type){error="Unsupported PS4 package type";return false;}
     if(!initialize(error))return false;
@@ -102,16 +132,19 @@ static bool registerTask(const InstallPackage&pkg,int&id,std::string&error){
     if(id<0){error="PS4 returned no installation task ID.";return false;}return true;
 }
 static bool startTask(int id,std::string&error){
+    std::lock_guard<std::mutex> guard(bgftMutex);
     if(id<0){error="Invalid installation task ID";return false;}if(!initialize(error))return false;
     int r=bgftStart(id);installLog("sceBgftServiceDownloadStartTask: task=%d result=0x%08X",id,(unsigned)r);if(r){error=apiError("Could not start system installation",r);return false;}return true;
 }
 static bool resumeTask(int id,std::string&error){
+    std::lock_guard<std::mutex> guard(bgftMutex);
     if(id<0){error="Invalid installation task ID";return false;}if(!initialize(error))return false;
     int r=bgftResume(id);installLog("sceBgftServiceDownloadResumeTask: task=%d result=0x%08X",id,(unsigned)r);
     // A registered task that has not started yet needs Start rather than Resume.
-    if(r)return startTask(id,error);return true;
+    if(r){r=bgftStart(id);installLog("sceBgftServiceDownloadStartTask: task=%d result=0x%08X",id,(unsigned)r);if(r){error=apiError("Could not start system installation",r);return false;}}return true;
 }
 static bool pollTask(int id,int&percent,bool&complete,std::string&error){
+    std::lock_guard<std::mutex> guard(bgftMutex);
     complete=false;if(id<0){error="Invalid installation task ID";return false;}if(!initialize(error))return false;
     Progress p={};int r=bgftProgress(id,&p);
     if(r||p.error){installLog("BGFT progress failed: task=%d result=0x%08X error=0x%08X bits=0x%X",id,(unsigned)r,(unsigned)p.error,p.bits);error=apiError("System installation needs attention",r?r:p.error);return false;}

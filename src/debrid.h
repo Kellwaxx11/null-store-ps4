@@ -4,6 +4,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -26,6 +27,10 @@ struct DebridNet {
     std::function<bool(const std::string& method, const std::string& url, const std::vector<std::string>& headers,
                        const std::string& body, std::string& out, int& status)>
         request;
+    // HEAD with redirects followed; response header names are lower-case.
+    std::function<bool(const std::string& url, std::map<std::string, std::string>& headers, int& status,
+                       std::string& why)>
+        head;
     // A GET of the bytes from `offset` up to `end` (exclusive; 0: the rest),
     // straight to `write` (see PortalStream). Safe to call from several threads.
     std::function<bool(const std::string& url, uint64_t offset, uint64_t end,
@@ -33,6 +38,10 @@ struct DebridNet {
                        const std::function<bool(const unsigned char*, size_t)>& write,
                        const std::function<bool()>& stopped, std::string& why)>
         download;
+    // Hands a validated direct PKG URL to the platform's system downloader.
+    std::function<bool(const std::string& url, const std::string& contentId, const std::string& contentName,
+                       uint64_t packageSize, std::string& why)>
+        queuePackage;
     // Waits a little (tests do not wait).
     std::function<void(int milliseconds)> sleep;
 };
@@ -51,7 +60,8 @@ const char* debridServiceName(int service);
 // transfer's id at the service, so a resumed download does not add the
 // torrent again.
 int debridRun(const DebridNet& net, const DebridConfig& config, const std::string& metainfo,
-              const std::string& statePath, const std::string& destination, const torrent_callbacks* callbacks);
+              const std::string& statePath, const std::string& destination, const torrent_callbacks* callbacks,
+              const std::string& contentName = "");
 
 // For tests: the magnet link of a torrent (its info hash, name and trackers).
 std::string debridMagnet(const std::string& metainfo);

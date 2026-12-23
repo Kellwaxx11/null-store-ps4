@@ -3,7 +3,7 @@
 #include <cassert>
 #include <iostream>
 #include <unistd.h>
-static int initCalls=0,registerCalls=0,startCalls=0,resumeCalls=0,initialCalls=0,termCalls=0,nativeCalls=0;
+static int initCalls=0,registerCalls=0,directRegisterCalls=0,startCalls=0,resumeCalls=0,initialCalls=0,termCalls=0,nativeCalls=0;
 static int initResult=0,registerResult=0,taskId=42,foregroundResult=0,foregroundUser=7,initialResult=0,initialUser=9,progressResult=0,startResult=0,resumeResult=0;
 static uint32_t bgftModuleResult=0;static int nativeResult=101,nativeStartResult=0;
 static std::string expectedType="PS4GD",nativePath;static int expectedUser=7;
@@ -57,6 +57,13 @@ extern "C" int bgftRegister(ParamsEx*p,int*id){
  assert(std::string(p->params.url)=="/user/data/portal-store/downloads/7/base.pkg"&&std::string(p->params.type)==expectedType);
  assert(p->params.id&&std::string(p->params.id)=="IV0000-TEST00001_00-TESTPACKAGE00001");
  assert(p->params.option==0x10000&&p->params.size==12ULL*1024*1024*1024&&std::string(p->params.subtype).empty()&&std::string(p->params.scenario)=="0");
+ *id=taskId;return registerResult;
+}
+extern "C" int bgftRegisterDirect(NullBGFT::Params*p,int*id){
+ ++directRegisterCalls;assert(*id==-1&&p->userId==initialUser&&p->entitlementType==5);
+ assert(std::string(p->id)=="UP9000-CUSA03220_00-GTSPORT000000000");
+ assert(std::string(p->url)=="https://download.real-debrid.com/game.pkg"&&std::string(p->name)=="GT Sport");
+ assert(p->size==1024&&p->option==0&&std::string(p->scenario)=="0"&&std::string(p->type)=="PS4GD");
  *id=taskId;return registerResult;
 }
 extern "C" int bgftStart(int id){assert(id==42);++startCalls;return startResult;}
@@ -138,6 +145,11 @@ int main(){
  pkg.titleId="DIFF00001";before=registerCalls;assert(!api.registerTask(pkg,id,error)&&id==-1&&registerCalls==before);pkg.titleId="TEST00001";
  registerResult=(int)0x80990088;assert(!api.registerTask(pkg,id,error)&&id==-1&&error.find("80990088")!=std::string::npos);registerResult=0;taskId=-1;assert(!api.registerTask(pkg,id,error)&&id==-1);taskId=42;
  assert(api.startTask(42,error)&&startCalls==1);assert(api.resumeTask(42,error)&&resumeCalls==1);resumeResult=-1;assert(api.resumeTask(42,error)&&startCalls==2);resumeResult=0;
+ const int directStarts=startCalls;
+ assert(ps4QueueDirectDownload("https://download.real-debrid.com/game.pkg","UP9000-CUSA03220_00-GTSPORT000000000","GT Sport",1024,error));
+ assert(directRegisterCalls==1&&startCalls==directStarts+1);
+ registerResult=-42;assert(!ps4QueueDirectDownload("https://download.real-debrid.com/game.pkg","UP9000-CUSA03220_00-GTSPORT000000000","GT Sport",1024,error));
+ assert(directRegisterCalls==2&&error.find("0xFFFFFFD6")!=std::string::npos);registerResult=0;
  int percent=0;bool complete=false;returnedProgress.lengthTotal=4096;returnedProgress.transferredTotal=4096;returnedProgress.localCopy=40;
  returnedProgress.preparing=100;
  assert(api.pollTask(42,percent,complete,error)&&percent==40&&!complete);

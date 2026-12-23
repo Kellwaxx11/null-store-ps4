@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -24,6 +25,9 @@ struct PortalRequest {
 // explains an error in the body, kept in `out` like any other).
 bool portalSocketRequest(const std::string& url, const PortalRequest& request, std::string& out, size_t cap,
                          int& status);
+
+// HEAD; follows redirects and returns lower-case response header names.
+bool portalSocketHead(const std::string& url, std::map<std::string, std::string>& headers, int& status);
 
 // A large GET straight to its destination, asking for the bytes from
 // `offset` on. begin(start, total) is told where the body starts (0 when the

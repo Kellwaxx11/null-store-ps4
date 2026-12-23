@@ -12,6 +12,7 @@
 #include <map>
 #include <mutex>
 #include <sys/stat.h>
+#include <unistd.h>
 
 extern "C" int torrent_identity(const unsigned char*, size_t, char out[41])
 {
@@ -29,7 +30,12 @@ struct Call {
 struct Script {
     std::vector<Call> calls;
     std::map<std::string, std::string> files; // address -> contents
+    std::map<std::string, std::string> responseHeaders;
     std::function<std::string(const Call&, int&)> answer;
+    bool headOk = true, queueOk = true;
+    int headStatus = 200, rangeReads = 0;
+    std::string queuedUrl, queuedContentId, queuedContentName;
+    uint64_t queuedSize = 0;
     int interruptions = 1; // the first download stops half way
     size_t chunk = 0;      // > 0: every answer carries at most this many bytes, then ends normally
     bool ignoreRange = false; // the server always sends the whole file
@@ -52,6 +58,14 @@ DebridNet network()
         out = script->answer(call, status);
         return true;
     };
+    net.head = [](const std::string& url, std::map<std::string, std::string>& headers, int& status, std::string& why) {
+        std::lock_guard<std::mutex> guard(script->lock);
+        script->calls.push_back({"HEAD", url, "", {}});
+        headers = script->responseHeaders;
+        status = script->headStatus;
+        if (!script->headOk) why = "scripted HEAD failure";
+        return script->headOk;
+    };
     net.download = [](const std::string& url, uint64_t offset, uint64_t last,
                       const std::function<bool(uint64_t, uint64_t)>& begin,
                       const std::function<bool(const unsigned char*, size_t)>& write, const std::function<bool()>&,
@@ -63,6 +77,7 @@ DebridNet network()
             return false;
         }
         const std::string& data = found->second;
+        if (offset == 0 && last == 512) ++script->rangeReads;
         if (script->ignoreRange) {
             offset = 0;
             last = 0;
@@ -89,6 +104,16 @@ DebridNet network()
             return false;
         }
         return true;
+    };
+    net.queuePackage = [](const std::string& url, const std::string& contentId, const std::string& contentName,
+                          uint64_t packageSize, std::string& why) {
+        std::lock_guard<std::mutex> guard(script->lock);
+        script->queuedUrl = url;
+        script->queuedContentId = contentId;
+        script->queuedContentName = contentName;
+        script->queuedSize = packageSize;
+        if (!script->queueOk) why = "scripted BGFT registration failure (0x80990001)";
+        return script->queueOk;
     };
     net.sleep = [](int) {};
     return net;
@@ -255,6 +280,69 @@ int main()
         torrent_callbacks cb = callbacks();
         assert(debridRun(net, debridConfig("build/debrid-test"), meta, "build/debrid-test/state", dir, &cb) == 0);
         assert(readFile(dir + "/game.pkg") == std::string(500, 'r') && selected);
+    }
+
+    // Resolved Real-Debrid packages are probed and handed to the native
+    // downloader; a failed registration and archive files stay in the app.
+    for (int scenario = 0; scenario < 3; ++scenario) {
+        Script s;
+        script = &s;
+        s.interruptions = 0;
+        s.queueOk = scenario != 1;
+        const bool archive = scenario == 2;
+        const std::string fileName = archive ? "game.zip" : "game.pkg";
+        const std::string listedName = scenario == 0 ? "unknown" : fileName;
+        const std::string url = archive ? "https://dl.rd/game.zip" :
+                                scenario == 0 ? "https://dl.rd/download/opaque" : "https://dl.rd/game.pkg";
+        std::string package(1024, '\0');
+        const std::string contentId = "UP9000-CUSA03220_00-GTSPORT000000000";
+        if (!archive) {
+            package.replace(0, 4, std::string("\x7f" "CNT", 4));
+            package.replace(0x40, contentId.size(), contentId);
+        }
+        s.files[url] = package;
+        s.responseHeaders["content-length"] = "1024";
+        s.responseHeaders["content-disposition"] = "attachment; filename=\"" + fileName + "\"";
+        bool selected = false;
+        s.answer = [&](const Call& call, int& status) -> std::string {
+            if (has(call, "/torrents/addTorrent")) {
+                status = 201;
+                return "{\"id\":\"RDID\",\"uri\":\"https://api.real-debrid.com/rest/1.0/torrents/info/RDID\"}";
+            }
+            if (has(call, "/torrents/info/RDID")) {
+                if (!selected)
+                    return "{\"id\":\"RDID\",\"status\":\"waiting_files_selection\",\"progress\":0,\"bytes\":1024,\"files\":[],\"links\":[]}";
+                return "{\"id\":\"RDID\",\"status\":\"downloaded\",\"progress\":100,\"bytes\":1024,"
+                       "\"files\":[{\"id\":1,\"path\":\"/Game/" + listedName + "\",\"bytes\":1024,\"selected\":1}],"
+                       "\"links\":[\"https://real-debrid.com/d/ABC\"]}";
+            }
+            if (has(call, "/torrents/selectFiles/RDID")) {
+                selected = true;
+                status = 204;
+                return "";
+            }
+            if (has(call, "/unrestrict/link"))
+                return "{\"filename\":\"" + fileName + "\",\"filesize\":1024,\"download\":\"" + url + "\"}";
+            assert(!"unexpected Real-Debrid direct-PKG call");
+            return "";
+        };
+        const std::string state = "build/debrid-test/direct-state-" + std::to_string(scenario);
+        unlink(state.c_str());
+        unlink((dir + "/" + fileName).c_str());
+        torrent_callbacks cb = callbacks();
+        const int result = debridRun(net, debridConfig("build/debrid-test"), meta, state, dir, &cb, "GT Sport");
+        if (scenario == 0) {
+            assert(result == 2 && s.queuedUrl == url && s.queuedContentId == contentId);
+            assert(s.queuedContentName == "GT Sport" && s.queuedSize == 1024 && s.rangeReads == 1);
+            assert(access((dir + "/" + fileName).c_str(), F_OK) != 0);
+            assert(s.phase == "Queued in PS4 Notifications -> Downloads");
+        } else {
+            assert(result == 0 && (archive ? s.queuedUrl.empty() : s.queuedUrl == url) &&
+                   s.rangeReads == (archive ? 0 : 1));
+            assert(readFile(dir + "/" + fileName) == package);
+        }
+        unlink(state.c_str());
+        unlink((dir + "/" + fileName).c_str());
     }
 
     // AllDebrid: upload, status 4 (ready), file tree, unlock.
