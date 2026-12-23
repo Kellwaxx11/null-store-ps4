@@ -5,7 +5,9 @@
 #include "../src/catalog.h"
 #include "../src/json_lite.h"
 
+#include <algorithm>
 #include <cassert>
+#include <atomic>
 #include <cstdio>
 #include <cstring>
 #include <iostream>
@@ -40,6 +42,8 @@ struct Script {
     int interruptions = 1; // the first download stops half way
     size_t chunk = 0;      // > 0: every answer carries at most this many bytes, then ends normally
     bool ignoreRange = false; // the server always sends the whole file
+    bool cancelFirstRange = false, cancelTriggered = false;
+    std::atomic<bool> stopRequested{false};
     std::mutex lock;          // the parallel download calls from several threads
     std::string phase, error;
     uint64_t done = 0, total = 0;
@@ -69,7 +73,8 @@ DebridNet network()
     };
     net.download = [](const std::string& url, uint64_t offset, uint64_t last,
                       const std::function<bool(uint64_t, uint64_t)>& begin,
-                      const std::function<bool(const unsigned char*, size_t)>& write, const std::function<bool()>&,
+                      const std::function<bool(const unsigned char*, size_t)>& write,
+                      const std::function<bool()>& stopped,
                       std::string& why) {
         std::unique_lock<std::mutex> guard(script->lock);
         const auto found = script->files.find(url);
@@ -79,6 +84,8 @@ DebridNet network()
         }
         const std::string& data = found->second;
         if (offset == 0 && last == 512) ++script->rangeReads;
+        const bool cancelThis = script->cancelFirstRange && !script->cancelTriggered;
+        if (cancelThis) script->cancelTriggered = true;
         if (script->ignoreRange) {
             offset = 0;
             last = 0;
@@ -91,7 +98,19 @@ DebridNet network()
         }
         const size_t chunk = script->chunk;
         guard.unlock();
+        if (stopped && stopped()) {
+            why = "cancelled";
+            return false;
+        }
         if (!begin(offset, data.size())) return false;
+        if (cancelThis) {
+            const size_t partial = std::min<size_t>(1024 * 1024, stop - static_cast<size_t>(offset));
+            if (partial && !write(reinterpret_cast<const unsigned char*>(data.data() + offset), partial))
+                return false;
+            script->stopRequested = true;
+            why = "cancelled";
+            return false;
+        }
         size_t end = stop;
         if (interrupted) {
             end = offset + (stop - offset) / 2;
@@ -128,7 +147,7 @@ torrent_callbacks callbacks()
 {
     torrent_callbacks cb = {};
     cb.user = nullptr;
-    cb.stopped = [](void*) { return 0; };
+    cb.stopped = [](void*) { return script->stopRequested.load() ? 1 : 0; };
     cb.progress = [](void*, const char* phase, uint64_t done, uint64_t total, unsigned) {
         script->phase = phase;
         script->done = done;
@@ -289,18 +308,20 @@ int main()
 
     // Resolved Real-Debrid packages are probed and handed to the native
     // downloader; a failed registration and archive files stay in the app.
-    for (int scenario = 0; scenario < 4; ++scenario) {
+    for (int scenario = 0; scenario < 5; ++scenario) {
         Script s;
         script = &s;
         s.interruptions = 0;
         s.queueOk = scenario != 1;
         const bool archive = scenario == 2;
         const bool urlOnlyName = scenario == 3;
-        const std::string fileName = archive ? "game.zip" : urlOnlyName ? "unknown" : "game.pkg";
-        const std::string listedName = scenario == 0 || urlOnlyName ? "unknown" : fileName;
+        const bool extensionless = scenario == 4;
+        const std::string fileName = archive ? "game.zip" : "game.pkg";
+        const std::string listedName = scenario == 0 || urlOnlyName || extensionless ? "unknown" : fileName;
         const std::string url = archive ? "https://dl.rd/game.zip" :
                                 scenario == 0 ? "https://dl.rd/download/opaque" :
                                 urlOnlyName ? "https://dl.rd/download/game.pkg?auth=temporary" :
+                                extensionless ? "https://dl.rd/d/OPAQUE" :
                                               "https://dl.rd/game.pkg";
         std::string package(1024, '\0');
         const std::string contentId = "UP9000-CUSA03220_00-GTSPORT000000000";
@@ -310,7 +331,7 @@ int main()
         }
         s.files[url] = package;
         s.responseHeaders["content-length"] = "1024";
-        if (!urlOnlyName)
+        if (!urlOnlyName && !extensionless)
             s.responseHeaders["content-disposition"] = "attachment; filename=\"" + fileName + "\"";
         bool selected = false;
         s.answer = [&](const Call& call, int& status) -> std::string {
@@ -340,18 +361,19 @@ int main()
         unlink((dir + "/" + fileName).c_str());
         torrent_callbacks cb = callbacks();
         const int result = debridRun(net, debridConfig("build/debrid-test"), meta, state, dir, &cb, "GT Sport");
-        if (scenario == 0 || urlOnlyName) {
+        if (scenario == 0 || urlOnlyName || extensionless) {
             assert(result == 3 && s.queuedUrl == url && s.queuedContentId == contentId);
             assert(s.queuedContentName == "GT Sport" && s.queuedSize == 1024 && s.rangeReads == 1);
             assert(access((dir + "/" + fileName).c_str(), F_OK) != 0);
             assert(s.phase == "Queued in PS4 Notifications -> Downloads");
             assert(std::any_of(s.logs.begin(), s.logs.end(), [&](const std::string& line) {
-                return line.find("filename='game.pkg' extension=.pkg packageSize=1024 Content-ID=" +
+                return line.find(std::string("filename='") + (extensionless ? "unknown" : "game.pkg") +
+                                "' extension=.pkg packageSize=1024 Content-ID=" +
                                 contentId) != std::string::npos;
             }));
         } else {
             assert(result == 0 && (archive ? s.queuedUrl.empty() : s.queuedUrl == url) &&
-                   s.rangeReads == (archive ? 0 : 1));
+                   s.rangeReads == 1);
             assert(readFile(dir + "/" + fileName) == package);
             if (scenario == 1) {
                 assert(std::any_of(s.logs.begin(), s.logs.end(), [](const std::string& line) {
@@ -394,15 +416,18 @@ int main()
         assert(readFile(dir + "/update.pkg") == std::string(64, 'a'));
     }
 
-    // A large file: parts over four connections, two of them interrupted; then
+    // A large file: parallel parts, two interrupted ranges, cancellation/resume; then
     // a server that ignores ranges (the file comes in one piece instead).
-    for (int ignore = 0; ignore < 2; ignore++) {
+    for (int mode = 0; mode < 3; mode++) {
+        const bool ignore = mode == 1;
+        const bool cancelAndResume = mode == 2;
         writeFile("build/debrid-test/settings.txt", "debrid=4\n");
         writeFile("build/debrid-test/debrid-keys.txt", "4=tb-key\n");
         Script s;
         script = &s;
-        s.interruptions = ignore ? 0 : 2;
+        s.interruptions = ignore || cancelAndResume ? 0 : 2;
         s.ignoreRange = ignore != 0;
+        s.cancelFirstRange = cancelAndResume;
         std::string big(70u * 1024 * 1024 + 123, '\0');
         for (size_t i = 0; i < big.size(); i++) big[i] = static_cast<char>((i * 7 + i / 4096) % 251);
         s.files["https://cdn.tb/big"] = big;
@@ -418,11 +443,41 @@ int main()
         };
         remove((dir + "/big.pkg").c_str());
         remove((dir + "/big.pkg.parts").c_str());
+        remove((dir + "/big.pkg.parts.resume").c_str());
         remove("build/debrid-test/state");
         torrent_callbacks cb = callbacks();
-        assert(debridRun(net, debridConfig("build/debrid-test"), meta, "build/debrid-test/state", dir, &cb) == 0);
+        int result = debridRun(net, debridConfig("build/debrid-test"), meta, "build/debrid-test/state", dir, &cb);
+        if (cancelAndResume) {
+            assert(result == 1);
+            const std::string progress = readFile(dir + "/big.pkg.parts.resume");
+            const size_t count = (big.size() + 32u * 1024 * 1024 - 1) / (32u * 1024 * 1024);
+            assert(progress.size() == 16 + count * 8 && progress.compare(0, 4, "NDP1") == 0);
+            const auto read64 = [&](size_t offset) {
+                uint64_t value = 0;
+                for (size_t i = 0; i < 8; ++i)
+                    value = (value << 8) | static_cast<unsigned char>(progress[offset + i]);
+                return value;
+            };
+            uint32_t savedCount = 0;
+            for (size_t i = 0; i < 4; ++i)
+                savedCount = (savedCount << 8) | static_cast<unsigned char>(progress[12 + i]);
+            assert(read64(4) == big.size() && savedCount == count);
+            bool hasPartialPart = false;
+            for (size_t i = 0; i < count; ++i) {
+                const uint64_t partSize = std::min<uint64_t>(32u * 1024 * 1024, big.size() - i * 32u * 1024 * 1024);
+                const uint64_t offset = read64(16 + i * 8);
+                hasPartialPart |= offset > 0 && offset < partSize;
+            }
+            assert(hasPartialPart);
+            s.stopRequested = false;
+            s.cancelFirstRange = false;
+            result = debridRun(net, debridConfig("build/debrid-test"), meta,
+                               "build/debrid-test/state", dir, &cb);
+        }
+        assert(result == 0);
         assert(readFile(dir + "/big.pkg") == big);
         assert(readFile(dir + "/big.pkg.parts").empty());
+        assert(readFile(dir + "/big.pkg.parts.resume").empty());
         assert(s.done == big.size());
         remove((dir + "/big.pkg").c_str());
     }

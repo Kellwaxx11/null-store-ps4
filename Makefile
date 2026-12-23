@@ -67,8 +67,7 @@ SERVICE_CONTENT_ID := IV0000-NULL00002_00-NULLSTORSERVICE0
 # another program authority on a console (make PAID=0x3800000000000011).
 PAID := 0x3100000000000002
 # 1 asks the PlayStation Store for the icons and names orbispatches.com does
-# not have (src/sony_art.h). Its crashes came from libSceHttp, which no
-# download uses any more (src/network_bypass.cpp).
+# not have (src/sony_art.h).
 SONY_ART ?= 1
 INSTALLER_AUTH_INFO := $(shell cat tools/installer-auth.hex)
 
@@ -108,9 +107,9 @@ TORRENT_SRC_HOST := $(filter-out src/torrent/platform_ps4.c,$(TORRENT_SRC))
 SETUP_SRC := src/service_installer.cpp src/installer.cpp src/installer_ps4.cpp src/packaged_worker_launch.cpp src/service_protocol.cpp src/network_ps4.cpp
 DAEMON_SRC := src/worker_entry.cpp src/service_main.cpp src/service_server.cpp src/network_ps4.cpp src/service_log.cpp src/core/Log.cpp
 DAEMON_SRC += src/installer_ps4.cpp
-# The PlayStation Store DNS-bypass client (src/network_bypass.cpp) and its
-# vendored transport: BearSSL TLS and the net/Socket helpers, from
-# third_party/ (see third_party/net/upstream.json and BUILDING.md).
+# The socket transport stays linked for catalog and Debrid API requests;
+# Debrid file transfers use libSceHttp/libSceSsl in src/network_ps4.cpp.
+# BearSSL and the net/Socket helpers are vendored under third_party/.
 BEARSSL_C := $(wildcard third_party/bearssl/src/*.c third_party/bearssl/src/*/*.c)
 BYPASS_NET_SRC := third_party/net/Socket.cpp third_party/net/Url.cpp third_party/net/TrustStore.cpp
 BYPASS_SRC := src/network_bypass.cpp

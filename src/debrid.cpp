@@ -672,8 +672,43 @@ uint64_t fileSize(const std::string& path)
 // ---- Downloading the files ----------------------------------------------------
 
 constexpr uint64_t kPart = 32ull * 1024 * 1024; // a large file comes in parts of this size...
-constexpr int kStreams = 4;                       // ...this many at a time
-constexpr size_t kDiskWriteBuffer = 2 * 1024 * 1024;
+constexpr int kStreams = 6;                       // ...this many at a time
+constexpr size_t kDiskWriteBuffer = 4 * 1024 * 1024;
+
+void appendBigEndian(std::string& data, uint64_t value, size_t bytes)
+{
+    for (size_t i = 0; i < bytes; ++i)
+        data.push_back(static_cast<char>(value >> ((bytes - i - 1) * 8)));
+}
+
+uint64_t readBigEndian(const std::string& data, size_t offset, size_t bytes)
+{
+    uint64_t value = 0;
+    for (size_t i = 0; i < bytes; ++i)
+        value = (value << 8) | static_cast<unsigned char>(data[offset + i]);
+    return value;
+}
+
+std::string encodePartProgress(uint64_t total, const std::vector<uint64_t>& offsets)
+{
+    std::string data("NDP1", 4);
+    appendBigEndian(data, total, 8);
+    appendBigEndian(data, offsets.size(), 4);
+    for (uint64_t offset : offsets) appendBigEndian(data, offset, 8);
+    return data;
+}
+
+bool decodePartProgress(const std::string& data, uint64_t total, size_t count,
+                        std::vector<uint64_t>& offsets)
+{
+    if (data.size() != 16 + count * 8 || data.compare(0, 4, "NDP1") != 0 ||
+        readBigEndian(data, 4, 8) != total || readBigEndian(data, 12, 4) != count)
+        return false;
+    offsets.resize(count);
+    for (size_t i = 0; i < count; ++i)
+        offsets[i] = readBigEndian(data, 16 + i * 8, 8);
+    return true;
+}
 
 bool writeAt(int fd, const unsigned char* data, size_t size, uint64_t offset)
 {
@@ -890,7 +925,6 @@ bool queueResolvedPackage(const DebridNet& net, const std::string& url, const Re
                                                                     dispositionFileName(disposition->second);
     const DirectFileType headerType = directFileType(headerName);
     const DirectFileType urlType = directFileType(urlName);
-    const DirectFileType listingType = directFileType(file.name);
     DirectFileType type = DirectFileType::Unknown;
     std::string packageFileName;
     if (headerType == DirectFileType::Package || headerType == DirectFileType::Archive) {
@@ -900,18 +934,18 @@ bool queueResolvedPackage(const DebridNet& net, const std::string& url, const Re
         type = urlType;
         packageFileName = urlName;
     } else {
-        type = listingType;
-        packageFileName = file.name;
+        packageFileName = fileNameOnly(file.name);
     }
     debridLog(net, "Real-Debrid HEAD: status=" + std::to_string(status) +
                        " content-disposition filename='" + logField(headerName) +
                        "' URL extension='" + fileExtension(urlName) +
                        "' listing extension='" + fileExtension(file.name) +
                        "' Content-Length=" + length->second);
-    if (type == DirectFileType::Archive)
-        return reject("resolved file is an archive; retaining NULL_store downloader/extractor");
-    if (type != DirectFileType::Package)
-        return reject("resolved filename does not identify a .pkg file");
+    if (packageSize < 512) {
+        return type == DirectFileType::Archive ?
+            reject("resolved file is an archive; retaining NULL_store downloader/extractor") :
+            reject("resolved file is too small to contain a PKG header");
+    }
 
     std::string header;
     const auto begin = [&stopped](uint64_t offset, uint64_t) { return offset == 0 && !stopped(); };
@@ -925,11 +959,22 @@ bool queueResolvedPackage(const DebridNet& net, const std::string& url, const Re
     debridLog(net, "Real-Debrid PKG range probe: bytes=" + std::to_string(header.size()) +
                        " transport-ok=" + std::to_string(rangeComplete ? 1 : 0) +
                        " reason='" + logField(why) + "'");
-    if (header.size() != 512 || stopped())
-        return reject("range probe did not provide all 512 header bytes" +
-                      (why.empty() ? std::string() : ": " + why));
-    if (header.compare(0, 4, std::string("\x7f" "CNT", 4)) != 0)
-        return reject("range probe does not contain PS4 PKG magic");
+    if (header.size() < 4 || stopped()) {
+        return type == DirectFileType::Archive ?
+            reject("resolved file is an archive; retaining NULL_store downloader/extractor") :
+            reject("range probe did not provide PKG magic" +
+                   (why.empty() ? std::string() : ": " + why));
+    }
+    const bool pkgMagic = header.compare(0, 4, std::string("\x7f" "CNT", 4)) == 0;
+    debridLog(net, std::string("Real-Debrid PKG magic: ") + (pkgMagic ? "matched" : "not matched"));
+    if (!pkgMagic) {
+        return type == DirectFileType::Archive ?
+            reject("resolved file is an archive; retaining NULL_store downloader/extractor") :
+            reject(type == DirectFileType::Package ? "PKG filename has no PS4 PKG magic" :
+                   "resolved file is not a PS4 PKG");
+    }
+    if (header.size() < 0x40 + 36 || stopped())
+        return reject("range probe did not provide the complete PKG Content-ID");
     const std::string contentId = header.substr(0x40, 36);
     if (!validContentId(contentId))
         return reject("PKG header Content-ID at offset 0x40 is invalid");
@@ -1132,14 +1177,49 @@ struct Transfer {
     {
         const size_t count = static_cast<size_t>((file.size + kPart - 1) / kPart);
         const std::string partsPath = path + ".parts";
+        const std::string progressPath = partsPath + ".resume";
         std::string parts = readFile(partsPath);
-        const uint64_t have = fileSize(path);
-        if (parts.size() != count) {
-            if (have == file.size && !exists(partsPath)) return 0; // complete before
-            if (have > file.size) remove(path.c_str());
-            // A file begun in one piece: the whole parts it holds count.
+        uint64_t have = fileSize(path);
+        const bool validParts = parts.size() == count &&
+            std::all_of(parts.begin(), parts.end(), [](char value) { return value == '0' || value == '1'; });
+        if (!validParts) {
+            if (have == file.size && !exists(partsPath) && !exists(progressPath)) return 0;
+            if (have > file.size) {
+                remove(path.c_str());
+                have = 0;
+            }
             parts.assign(count, '0');
-            for (size_t i = 0; i < count && (i + 1) * kPart <= have && have <= file.size; i++) parts[i] = '1';
+        }
+
+        std::vector<uint64_t> offsets(count, 0);
+        if (validParts) {
+            for (size_t i = 0; i < count; ++i) {
+                if (parts[i] == '1')
+                    offsets[i] = std::min<uint64_t>(kPart, file.size - i * kPart);
+            }
+        } else if (!exists(partsPath) && !exists(progressPath)) {
+            for (size_t i = 0; i < count && have > i * kPart; ++i)
+                offsets[i] = std::min<uint64_t>(kPart, std::min<uint64_t>(file.size, have) - i * kPart);
+        }
+        std::vector<uint64_t> savedOffsets;
+        if (decodePartProgress(readFile(progressPath), file.size, count, savedOffsets)) {
+            bool validProgress = true;
+            for (size_t i = 0; i < count; ++i) {
+                const uint64_t partSize = std::min<uint64_t>(kPart, file.size - i * kPart);
+                if (savedOffsets[i] > partSize) {
+                    validProgress = false;
+                    break;
+                }
+            }
+            if (validProgress) {
+                for (size_t i = 0; i < count; ++i) {
+                    offsets[i] = std::max(offsets[i], savedOffsets[i]);
+                }
+            }
+        }
+        for (size_t i = 0; i < count; ++i) {
+            const uint64_t partSize = std::min<uint64_t>(kPart, file.size - i * kPart);
+            if (offsets[i] == partSize) parts[i] = '1';
         }
         if (!exists(path)) {
             if (FILE* create = fopen(path.c_str(), "wb")) fclose(create);
@@ -1153,6 +1233,7 @@ struct Transfer {
         }
 
         Lock lock;
+        Lock fileWriteLock;
         std::vector<char> taken(count, 0);
         std::vector<int> failures(count, 0);
         std::vector<uint64_t> inFlight(kStreams, 0);
@@ -1168,13 +1249,6 @@ struct Transfer {
             std::vector<unsigned char> diskBuffer;
             diskBuffer.reserve(kDiskWriteBuffer);
             uint64_t diskOffset = 0;
-            const auto flush = [&]() {
-                if (diskBuffer.empty()) return true;
-                if (!writeAt(out, diskBuffer.data(), diskBuffer.size(), diskOffset)) return false;
-                diskOffset += diskBuffer.size();
-                diskBuffer.clear();
-                return true;
-            };
             for (;;) {
                 size_t part = count;
                 std::string address;
@@ -1187,7 +1261,8 @@ struct Transfer {
                     }
                     if (stop || failed || refused) break;
                     for (size_t i = 0; i < count && part == count; i++) {
-                        if (parts[i] != '1' && !taken[i]) part = i;
+                        if (offsets[i] < std::min<uint64_t>(kPart, file.size - i * kPart) && !taken[i])
+                            part = i;
                     }
                     if (part == count) break; // the rest is with the other connections
                     taken[part] = 1;
@@ -1196,7 +1271,26 @@ struct Transfer {
                 }
                 const uint64_t from = part * kPart;
                 const uint64_t to = std::min<uint64_t>(file.size, from + kPart);
-                uint64_t at = from;
+                uint64_t at = from + offsets[part];
+                {
+                    std::lock_guard<Lock> guard(lock);
+                    inFlight[slot] = 0;
+                }
+                const auto flush = [&]() {
+                    if (diskBuffer.empty()) return true;
+                    const size_t buffered = diskBuffer.size();
+                    const uint64_t flushedThrough = diskOffset + buffered;
+                    {
+                        std::lock_guard<Lock> writeGuard(fileWriteLock);
+                        if (!writeAt(out, diskBuffer.data(), buffered, diskOffset)) return false;
+                    }
+                    diskOffset = flushedThrough;
+                    diskBuffer.clear();
+                    std::lock_guard<Lock> guard(lock);
+                    offsets[part] = std::max(offsets[part], flushedThrough - from);
+                    inFlight[slot] = at > from + offsets[part] ? at - from - offsets[part] : 0;
+                    return true;
+                };
                 bool diskError = false;
                 while (at < to) {
                     const uint64_t before = at;
@@ -1228,7 +1322,7 @@ struct Transfer {
                         }
                         at += size;
                         std::lock_guard<Lock> guard(lock);
-                        inFlight[slot] = at - from;
+                        inFlight[slot] = at > from + offsets[part] ? at - from - offsets[part] : 0;
                         received += size;
                         return !stop;
                     };
@@ -1272,7 +1366,11 @@ struct Transfer {
                 }
                 if (at == to) {
                     parts[part] = '1';
-                    writeFile(partsPath, parts);
+                    offsets[part] = to - from;
+                    if (!writeFile(partsPath, parts)) {
+                        failed = true;
+                        why = "Could not save download resume state.";
+                    }
                 }
             }
             if (out >= 0) {
@@ -1307,10 +1405,9 @@ struct Transfer {
                 std::lock_guard<Lock> guard(lock);
                 size_t whole = 0;
                 for (size_t i = 0; i < count; i++) {
-                    if (parts[i] == '1') {
-                        arrived += std::min<uint64_t>(kPart, file.size - i * kPart);
+                    arrived += offsets[i];
+                    if (parts[i] == '1')
                         whole++;
-                    }
                 }
                 for (uint64_t bytes : inFlight) arrived += bytes;
                 moved = received;
@@ -1328,23 +1425,42 @@ struct Transfer {
             if (net.sleep) net.sleep(250);
         }
         workers.clear(); // joins
-        if (run.stopped()) return 1;
+        const auto saveProgress = [&]() {
+            return writeFile(progressPath, encodePartProgress(file.size, offsets)) &&
+                   writeFile(partsPath, parts);
+        };
+        if (run.stopped()) {
+            if (!saveProgress()) {
+                run.fail("Could not save download resume state.");
+                return -1;
+            }
+            return 1;
+        }
         if (complete) {
             remove(partsPath.c_str());
+            remove(progressPath.c_str());
             return 0;
         }
         if (refused) {
-            // Keep the parts that arrived in a row from the start and go on in one piece.
-            size_t prefix = 0;
-            while (prefix < count && parts[prefix] == '1') prefix++;
-            const uint64_t keep = std::min<uint64_t>(file.size, prefix * kPart);
+            uint64_t keep = 0;
+            for (size_t i = 0; i < count; ++i) {
+                const uint64_t partSize = std::min<uint64_t>(kPart, file.size - i * kPart);
+                keep += offsets[i];
+                if (offsets[i] != partSize) break;
+            }
             if (keep == 0) {
                 remove(path.c_str());
-            } else {
-                truncateTo(path, keep);
+            } else if (!truncateTo(path, keep)) {
+                run.fail("Could not truncate an unsupported range response for resume.");
+                return -1;
             }
             remove(partsPath.c_str());
+            remove(progressPath.c_str());
             return 2;
+        }
+        if (!saveProgress()) {
+            run.fail("Could not save download resume state.");
+            return -1;
         }
         run.fail(why.empty() ? "Could not download " + safeName(path) + " from " + service + "." : why);
         return -1;
