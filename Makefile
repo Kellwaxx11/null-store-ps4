@@ -111,7 +111,16 @@ DAEMON_SRC += src/installer_ps4.cpp
 # Debrid file transfers use libSceHttp/libSceSsl in src/network_ps4.cpp.
 # BearSSL and the net/Socket helpers are vendored under third_party/.
 BEARSSL_C := $(wildcard third_party/bearssl/src/*.c third_party/bearssl/src/*/*.c)
-ARCHIVE_C := $(filter-out third_party/libarchive/src/archive_write%.c third_party/libarchive/src/archive_read_extract%.c,$(wildcard third_party/libarchive/src/*.c))
+ARCHIVE_C := $(addprefix third_party/libarchive/src/, \
+              archive_acl.c archive_blake2s_ref.c archive_blake2sp_ref.c archive_check_magic.c \
+              archive_cryptor.c archive_digest.c archive_entry.c archive_entry_sparse.c archive_entry_stat.c \
+              archive_hmac.c archive_pack_dev.c archive_ppmd7.c \
+              archive_ppmd8.c archive_random.c archive_rb.c archive_read_add_passphrase.c \
+              archive_read.c archive_read_open_fd.c archive_read_open_filename.c \
+              archive_read_support_filter_none.c \
+              archive_read_support_format_7zip.c archive_read_support_format_rar.c \
+              archive_read_support_format_rar5.c archive_read_support_format_zip.c \
+              archive_string.c archive_string_sprintf.c archive_time.c archive_util.c archive_virtual.c)
 ZLIB_C := $(wildcard third_party/zlib/src/*.c)
 XZ_C := $(wildcard third_party/xz/src/common/*.c third_party/xz/src/liblzma/*/*.c)
 BYPASS_NET_SRC := third_party/net/Socket.cpp third_party/net/Url.cpp third_party/net/TrustStore.cpp
@@ -174,7 +183,7 @@ $(OBJ)/third_party/libwebp/%.o: PS4_CFLAGS += -w
 $(OBJ)/third_party/bearssl/%.o: PS4_CFLAGS += -w
 $(OBJ)/third_party/net/%.o: PS4_CXXFLAGS += -w
 $(OBJ)/src/archive_extractor.cpp.o: PS4_CXXFLAGS += -Ithird_party/libarchive/src
-$(OBJ)/third_party/libarchive/%.o: PS4_CFLAGS += -w -DHAVE_CONFIG_H -U__FreeBSD__ -Ithird_party/libarchive -Ithird_party/libarchive/src -Ithird_party/zlib/src -Ithird_party/xz/src/liblzma/api -Ithird_party/xz/src/liblzma
+$(OBJ)/third_party/libarchive/%.o: PS4_CFLAGS += -w -DHAVE_CONFIG_H -include third_party/libarchive/src/config.h -U__FreeBSD__ -Ithird_party/libarchive/src -Ithird_party/zlib/src -Ithird_party/xz/src/liblzma/api -Ithird_party/xz/src/liblzma
 $(OBJ)/third_party/zlib/%.o: PS4_CFLAGS += -w -Ithird_party/zlib/src
 $(OBJ)/third_party/xz/%.o: PS4_CFLAGS += -w -include third_party/xz/ps4_config.h -Ithird_party/xz/src/common -Ithird_party/xz/src/liblzma/common -Ithird_party/xz/src/liblzma/check -Ithird_party/xz/src/liblzma/lz -Ithird_party/xz/src/liblzma/rangecoder -Ithird_party/xz/src/liblzma/lzma -Ithird_party/xz/src/liblzma/delta -Ithird_party/xz/src/liblzma/simple -Ithird_party/xz/src/liblzma/api
 

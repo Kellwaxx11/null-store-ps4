@@ -163,7 +163,9 @@ archive_entry_clear(struct archive_entry *entry)
 	archive_mstring_clean(&entry->ae_uname);
 	archive_entry_copy_mac_metadata(entry, NULL, 0);
 	archive_acl_clear(&entry->acl);
+#ifdef HAVE_SYS_XATTR_H
 	archive_entry_xattr_clear(entry);
+#endif
 	archive_entry_sparse_clear(entry);
 	free(entry->stat);
 	entry->ae_symlink_type = AE_SYMLINK_TYPE_UNDEFINED;
@@ -175,7 +177,9 @@ struct archive_entry *
 archive_entry_clone(struct archive_entry *entry)
 {
 	struct archive_entry *entry2;
+#ifdef HAVE_SYS_XATTR_H
 	struct ae_xattr *xp;
+#endif
 	struct ae_sparse *sp;
 	size_t s;
 	const void *p;
@@ -227,12 +231,14 @@ archive_entry_clone(struct archive_entry *entry)
 	archive_entry_copy_mac_metadata(entry2, p, s);
 
 	/* Copy xattr data over. */
+#ifdef HAVE_SYS_XATTR_H
 	xp = entry->xattr_head;
 	while (xp != NULL) {
 		archive_entry_xattr_add_entry(entry2,
 		    xp->name, xp->value, xp->size);
 		xp = xp->next;
 	}
+#endif
 
 	/* Copy sparse data over. */
 	sp = entry->sparse_head;

@@ -237,7 +237,10 @@ struct Reader {
     bool open(const std::vector<std::string>& files)
     {
         if (!value || archive_read_support_filter_none(value) != ARCHIVE_OK ||
-            archive_read_support_format_all(value) != ARCHIVE_OK)
+            archive_read_support_format_rar(value) != ARCHIVE_OK ||
+            archive_read_support_format_rar5(value) != ARCHIVE_OK ||
+            archive_read_support_format_zip(value) != ARCHIVE_OK ||
+            archive_read_support_format_7zip(value) != ARCHIVE_OK)
             return false;
         std::vector<const char*> names;
         names.reserve(files.size() + 1);

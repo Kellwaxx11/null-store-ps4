@@ -3,6 +3,8 @@
 #include "queue_store.h"
 #include "worker_package.h"
 #include "download_paths.h"
+#include "install_cleanup.h"
+#include "torrent_settings.h"
 #include "install_log.h"
 #include "bgft_abi.h"
 #include <dirent.h>
@@ -78,7 +80,30 @@ static void orderPackages(std::vector<InstallPackage>&packages){
 std::vector<InstallPackage> scanPackages(const std::string&root,int job,const std::string&downloadDir,std::string&error,bool extractArchives){std::vector<InstallPackage>v;int entries=0;if(job<=0||!validDownloadDir(root,job,downloadDir)||!downloadDirectoryChain(downloadDir)){error="Select a valid completed download first";installLog("scan packages rejected: job=%d path=%s",job,downloadDir.c_str());return v;}std::string path=downloadDir;installLog("scan packages begin: job=%d path=%s",job,path.c_str());scanDir(path,job,v,error,0,entries);orderPackages(v);if(v.empty()&&error.empty())error=extractArchives?"No complete .pkg files found.":"No complete .pkg files found. Archives must be extracted first.";installLog("scan packages complete: job=%d entries=%d packages=%zu error=%s",job,entries,v.size(),error.c_str());return v;}
 std::vector<InstallPackage> scanPackages(const std::string&root,int job,std::string&error,bool extractArchives){return scanPackages(root,job,defaultDownloadDir(root,job),error,extractArchives);}
 static std::string cleanInstall(std::string s){for(char&c:s)if(c=='\t'||c=='\r'||c=='\n')c=' ';return s;}
-PackageInstaller::PackageInstaller(std::string p,InstallBackend b,bool allowWorker):root(p),backend(b),workerPackages(allowWorker){pthread_mutex_init(&mutex,0);pthread_cond_init(&changed,0);auto raw=loadQueue(root+"/installs.tsv");size_t p0=0;while(p0<raw.size()&&tasks.size()<256){auto end=raw.find('\n',p0);if(end==std::string::npos)break;auto line=raw.substr(p0,end-p0);p0=end+1;std::vector<std::string>f;size_t k=0;for(;;){auto e=line.find('\t',k);f.push_back(line.substr(k,e-k));if(e==std::string::npos)break;k=e+1;}if(f.size()!=9)continue;InstallPackage t;t.jobId=atoi(f[0].c_str());t.path=migratedDownloadPath(root,f[1]);t.name=f[2];t.contentId=f[3];t.bytes=strtoull(f[4].c_str(),0,10);t.taskId=atoi(f[5].c_str());int state=atoi(f[6].c_str());t.percent=std::max(-1,std::min(100,atoi(f[7].c_str())));t.note=f[8];bool safe=!downloadJobDirFromFile(root,t.jobId,t.path).empty();if(t.jobId<0)continue;if(t.jobId==0)safe=f[0]=="0"&&(t.path==workerPath(root)||t.path==root+"/bundled-download-worker.pkg")&&t.contentId==workerContentId;if(!safe||state<0||state>6||t.taskId<0)continue;t.titleId=t.contentId.size()==36?t.contentId.substr(7,9):"";t.state=InstallState(state);if(t.state==InstallState::Error&&t.note.find("System task registered, but its recovery record") == 0){t.state=InstallState::Installing;t.percent=-1;t.note="Installing";}tasks.push_back(t);}}
+PackageInstaller::PackageInstaller(std::string p,InstallBackend b,bool allowWorker,
+                                   std::function<bool(int,const std::string&,bool,std::string&)> cleanup)
+    :root(p),backend(b),workerPackages(allowWorker),cleanupInstalled(std::move(cleanup)){
+    pthread_mutex_init(&mutex,0);pthread_cond_init(&changed,0);
+    auto raw=loadQueue(root+"/installs.tsv");size_t p0=0;
+    while(p0<raw.size()&&tasks.size()<256){
+        auto end=raw.find('\n',p0);if(end==std::string::npos)break;
+        auto line=raw.substr(p0,end-p0);p0=end+1;std::vector<std::string>f;size_t k=0;
+        for(;;){auto e=line.find('\t',k);f.push_back(line.substr(k,e-k));if(e==std::string::npos)break;k=e+1;}
+        if(f.size()!=9)continue;
+        InstallPackage t;t.jobId=atoi(f[0].c_str());t.path=migratedDownloadPath(root,f[1]);t.name=f[2];
+        t.contentId=f[3];t.bytes=strtoull(f[4].c_str(),0,10);t.taskId=atoi(f[5].c_str());
+        int state=atoi(f[6].c_str());t.percent=std::max(-1,std::min(100,atoi(f[7].c_str())));t.note=f[8];
+        bool safe=!downloadJobDirFromFile(root,t.jobId,t.path).empty();
+        if(t.jobId<0)continue;
+        if(t.jobId==0)safe=f[0]=="0"&&(t.path==workerPath(root)||t.path==root+"/bundled-download-worker.pkg")&&t.contentId==workerContentId;
+        if(!safe||state<0||state>6||t.taskId<0)continue;
+        t.titleId=t.contentId.size()==36?t.contentId.substr(7,9):"";t.state=InstallState(state);
+        if(t.state==InstallState::Error&&t.note.find("System task registered, but its recovery record")==0){
+            t.state=InstallState::Installing;t.percent=-1;t.note="Installing";
+        }
+        tasks.push_back(t);
+    }
+}
 PackageInstaller::~PackageInstaller(){pthread_mutex_lock(&mutex);quitting=true;pthread_cond_broadcast(&changed);pthread_mutex_unlock(&mutex);if(started)pthread_join(worker,0);pthread_cond_destroy(&changed);pthread_mutex_destroy(&mutex);}
 bool PackageInstaller::start(){if(started)return true;started=pthread_create(&worker,0,entry,this)==0;return started;}
 void* PackageInstaller::entry(void*p){static_cast<PackageInstaller*>(p)->loop();return 0;}
@@ -289,11 +314,69 @@ void PackageInstaller::loop(){for(;;){pthread_mutex_lock(&mutex);if(quitting){pt
     }
     // Only IDs created by Portal are polled; never adopt a task by content ID.
     std::vector<InstallPackage>poll;for(auto&t:tasks)if((workerPackages||t.jobId>0)&&(t.state==InstallState::Registered||t.state==InstallState::Installing||t.state==InstallState::Unavailable))poll.push_back(t);pthread_mutex_unlock(&mutex);
-    for(auto&t:poll){std::string error;bool ok=true;if(t.state==InstallState::Registered)ok=backend.resumeTask?backend.resumeTask(t.taskId,error):backend.startTask&&backend.startTask(t.taskId,error);int percent=t.percent;bool complete=false;if(ok)ok=backend.pollTask&&backend.pollTask(t.taskId,percent,complete,error);pthread_mutex_lock(&mutex);for(auto&owned:tasks)if(owned.taskId==t.taskId){const bool batchTask=owned.batchRequest;InstallState state=!ok?(batchTask?InstallState::Error:InstallState::Unavailable):complete?InstallState::Complete:InstallState::Installing;int value=complete?100:std::max(-1,std::min(99,percent));std::string note=!ok?error:complete?"Installed":"Installing";bool changed=owned.state!=state||owned.percent!=value||owned.note!=note;owned.state=state;owned.percent=value;owned.note=note;if(changed){if (complete && ok && owned.verifiedWorkerInstall) workerInstallConfirmedThisSession = true;saveLocked();updateViewLocked();}
-        if(batchTask&&batchActive&&owned.jobId==batchJob){
-            if(!ok){batchPaused=true;batchWaitingTask=-1;batchFailedPath=owned.path;viewError=error.empty()?"System installation needs attention":error;installLog("Install all paused: job=%d package=%s error=%s",batchJob,owned.name.c_str(),viewError.c_str());++version;}
-            else if(batchWaitingTask==owned.taskId){batchWaitingTask=-1;installLog("Install all acknowledged: job=%d package=%s state=%s",batchJob,owned.name.c_str(),complete?"complete":"installing");queueNextBatchLocked();}
+    for(auto&t:poll){
+        std::string error;bool ok=true;
+        if(t.state==InstallState::Registered)
+            ok=backend.resumeTask?backend.resumeTask(t.taskId,error):backend.startTask&&backend.startTask(t.taskId,error);
+        int percent=t.percent;bool complete=false;
+        if(ok)ok=backend.pollTask&&backend.pollTask(t.taskId,percent,complete,error);
+        int cleanupJob=0;std::string cleanupPath;bool allowFolderRemoval=false;
+        pthread_mutex_lock(&mutex);
+        for(auto&owned:tasks)if(owned.taskId==t.taskId){
+            const bool batchTask=owned.batchRequest;
+            const InstallState state=!ok?(batchTask?InstallState::Error:InstallState::Unavailable):
+                                     complete?InstallState::Complete:InstallState::Installing;
+            const int value=complete?100:std::max(-1,std::min(99,percent));
+            const std::string note=!ok?error:complete?"Installed":"Installing";
+            const bool changed=owned.state!=state||owned.percent!=value||owned.note!=note;
+            owned.state=state;owned.percent=value;owned.note=note;
+            if(complete&&ok)owned.completedThisSession=true;
+            if(changed){
+                if(complete&&ok&&owned.verifiedWorkerInstall)workerInstallConfirmedThisSession=true;
+                saveLocked();updateViewLocked();
+            }
+            if(batchTask&&batchActive&&owned.jobId==batchJob){
+                if(!ok){
+                    batchPaused=true;batchWaitingTask=-1;batchFailedPath=owned.path;
+                    viewError=error.empty()?"System installation needs attention":error;
+                    installLog("Install all paused: job=%d package=%s error=%s",batchJob,owned.name.c_str(),viewError.c_str());++version;
+                }else if(batchWaitingTask==owned.taskId){
+                    batchWaitingTask=-1;installLog("Install all acknowledged: job=%d package=%s state=%s",batchJob,owned.name.c_str(),complete?"complete":"installing");queueNextBatchLocked();
+                }
+            }
+            if(complete&&ok&&owned.jobId>0&&ns::loadTorrentSettings(root).choice[ns::TORRENT_INSTALL_CLEANUP]==1){
+                cleanupJob=owned.jobId;cleanupPath=owned.path;
+                bool activeInstall=false,preexistingComplete=false;
+                for(const auto&other:tasks){
+                    if(other.jobId!=cleanupJob||other.taskId==owned.taskId)continue;
+                    if(other.state==InstallState::Registered||other.state==InstallState::Installing||
+                       other.state==InstallState::Registering)activeInstall=true;
+                    if(other.state==InstallState::Complete&&!other.completedThisSession)preexistingComplete=true;
+                }
+                for(const auto&request:requests)if(request.jobId==cleanupJob)activeInstall=true;
+                if(!busyPath.empty()&&downloadJobDirFromFile(root,cleanupJob,busyPath)==
+                   downloadJobDirFromFile(root,cleanupJob,cleanupPath))activeInstall=true;
+                allowFolderRemoval=!activeInstall&&!preexistingComplete;
+            }
+            break;
         }
-        break;}pthread_mutex_unlock(&mutex);}
+        pthread_mutex_unlock(&mutex);
+        if(cleanupJob){
+            std::string cleanupError;
+            const bool cleaned=cleanupInstalled&&cleanupInstalled(cleanupJob,cleanupPath,allowFolderRemoval,cleanupError);
+            installLog("Post-install cleanup %s: job=%d package=%s folder_removal=%d%s%s",
+                       cleaned?"accepted":"failed",cleanupJob,t.name.c_str(),allowFolderRemoval?1:0,
+                       cleaned?"":" reason=",cleaned?"":cleanupError.c_str());
+            if(!cleaned){
+                if(cleanupError.empty())cleanupError="Post-install cleanup is unavailable.";
+                pthread_mutex_lock(&mutex);
+                for(auto&owned:tasks)if(owned.taskId==t.taskId){
+                    owned.note="Installed; cleanup failed: "+cleanupError;
+                    saveLocked();updateViewLocked();break;
+                }
+                pthread_mutex_unlock(&mutex);
+            }
+        }
+    }
     pthread_mutex_lock(&mutex);if(journalDirty)saveLocked();if(!quitting&&!scanPending&&!removingWorker&&!checkWorkerPending&&requests.empty()){struct timespec until;clock_gettime(CLOCK_REALTIME,&until);until.tv_sec+=1;pthread_cond_timedwait(&changed,&mutex,&until);}pthread_mutex_unlock(&mutex);
 }}

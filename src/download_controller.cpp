@@ -60,6 +60,15 @@ void DownloadController::toggle(int id) {
 }
 void DownloadController::cancel(int id){pthread_mutex_lock(&mutex);if(local)local->cancel(id);else remote.cancel(id);pthread_mutex_unlock(&mutex);}
 void DownloadController::remove(int id,bool deleteFiles){pthread_mutex_lock(&mutex);if(local)local->remove(id,deleteFiles);else remote.remove(id,deleteFiles);pthread_mutex_unlock(&mutex);}
+bool DownloadController::cleanupInstalledPackage(int id,const std::string&path,bool allowFolderRemoval,std::string&error){
+    pthread_mutex_lock(&mutex);
+    bool ok=false;
+    if(local)ok=local->cleanupInstalledPackage(id,path,allowFolderRemoval,error);
+    else if(remote.isConnected())ok=remote.cleanupInstalledPackage(id,path,allowFolderRemoval,error);
+    else error="The download owner is unavailable; cleanup could not be completed.";
+    pthread_mutex_unlock(&mutex);
+    return ok;
+}
 bool DownloadController::snapshot(uint64_t&stamp,std::vector<DownloadRow>&out){pthread_mutex_lock(&mutex);std::vector<DownloadRow>next;bool changed=local?local->snapshot(localVersion,next):remote.snapshot(remoteVersion,next);if(changed){std::set<int>listed;for(const auto&job:next){listed.insert(job.id);if(job.phase=="Queued in PS4 Notifications -> Downloads"&&systemDownloadNotices.insert(job.id).second)notice="Package download queued in PS4 Notifications -> Downloads.";}for(auto it=systemDownloadNotices.begin();it!=systemDownloadNotices.end();)if(!listed.count(*it))it=systemDownloadNotices.erase(it);else++it;visibleJobs.swap(next);++version;}bool result=changed||stamp!=version;if(result)out=visibleJobs;stamp=version;pthread_mutex_unlock(&mutex);return result;}
 bool DownloadController::takeNotice(std::string&out){pthread_mutex_lock(&mutex);bool found=!notice.empty();if(found){out=notice;notice.clear();}pthread_mutex_unlock(&mutex);return found||remote.takeNotice(out);}
 std::string DownloadController::connectionStatus(){pthread_mutex_lock(&mutex);auto status=switching?"Setting up optional background service; download progress is saved.":local?"In-app downloads | Keep NULL_store open. L3: optional background service.":!localError.empty()?localError:remote.connectionStatus();pthread_mutex_unlock(&mutex);return status;}

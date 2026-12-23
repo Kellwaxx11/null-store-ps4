@@ -137,10 +137,17 @@ int main(){
     ui.action(DOWN);assert(ui.torrentSelected==TORRENT_EXTRACT_ARCHIVES);
     assert(ui.torrent.label(TORRENT_EXTRACT_ARCHIVES)=="Off");
     ui.action(CONFIRM);assert(ui.torrent.label(TORRENT_EXTRACT_ARCHIVES)=="Extract");
-    {StoreState again("assets","build/test-data");assert(again.torrent.activeDownloads()==2&&again.torrent.choice[TORRENT_UPLOAD]==1&&again.torrent.choice[TORRENT_SEED]==1&&again.torrent.choice[TORRENT_DHT]==0&&again.torrent.choice[TORRENT_DIRECT_STREAMS]==1&&again.torrent.choice[TORRENT_EXTRACT_ARCHIVES]==1);}
+    ui.action(DOWN);assert(ui.torrentSelected==TORRENT_PACKAGE_SOURCE);
+    assert(ui.torrent.label(TORRENT_PACKAGE_SOURCE)=="NULL_store downloader");
+    ui.action(CONFIRM);assert(ui.torrent.label(TORRENT_PACKAGE_SOURCE)=="PS4 system downloader (SceBgft)");
+    ui.action(DOWN);assert(ui.torrentSelected==TORRENT_INSTALL_CLEANUP);
+    assert(ui.torrent.label(TORRENT_INSTALL_CLEANUP)=="Keep files");
+    ui.action(CONFIRM);assert(ui.torrent.label(TORRENT_INSTALL_CLEANUP)=="Delete package and download folder");
+    {StoreState again("assets","build/test-data");assert(again.torrent.activeDownloads()==2&&again.torrent.choice[TORRENT_UPLOAD]==1&&again.torrent.choice[TORRENT_SEED]==1&&again.torrent.choice[TORRENT_DHT]==0&&again.torrent.choice[TORRENT_DIRECT_STREAMS]==1&&again.torrent.choice[TORRENT_EXTRACT_ARCHIVES]==1&&again.torrent.choice[TORRENT_PACKAGE_SOURCE]==1&&again.torrent.choice[TORRENT_INSTALL_CLEANUP]==1);}
     ui.action(BACK);assert(!ui.torrentSettings&&ui.settings);ui.torrent=TorrentSettings();saveTorrentSettings("build/test-data",ui.torrent);
     // Parsing: defaults, unknown names and out-of-range indexes fall back, and the engine gets real values.
     {TorrentSettings t=parseTorrentSettings("");for(int i=0;i<TORRENT_COUNT;++i)assert(t.choice[i]==(i==TORRENT_ACTIVE?2:0));
+     assert(t.choice[TORRENT_PACKAGE_SOURCE]==0&&t.choice[TORRENT_INSTALL_CLEANUP]==0);
      for(const char*bad:{"active=0\n","active=100\n","active=abc\n","active=-3\n"})assert(parseTorrentSettings(bad).activeDownloads()==2);
      assert(parseTorrentSettings("active=2\n").choice[TORRENT_EXTRACT_ARCHIVES]==0);
      assert(parseTorrentSettings("active=37\n").activeDownloads()==37&&parseTorrentSettings("active=99\n").activeDownloads()==99&&parseTorrentSettings("active=1\n").activeDownloads()==1);
@@ -151,6 +158,9 @@ int main(){
      torrent_options o=torrentOptions(TorrentSettings());assert(o.upload==1&&o.up_limit==0&&o.down_limit==0&&o.max_conn==60&&o.dht==1&&o.port_forward==1&&o.encryption==0&&o.seed_mode==0&&o.direct_streams==6);
      t=parseTorrentSettings("active=2\nupload=1\n");o=torrentOptions(t);assert(t.choice[TORRENT_DIRECT_STREAMS]==0&&o.direct_streams==6);
      t=TorrentSettings();t.choice[TORRENT_DIRECT_STREAMS]=3;o=torrentOptions(t);assert(o.direct_streams==16&&t.label(TORRENT_DIRECT_STREAMS)=="16");
+     t=parseTorrentSettings("package-source=1\ninstall-cleanup=1\nunknown-setting=1\n");assert(t.choice[TORRENT_PACKAGE_SOURCE]==1&&t.choice[TORRENT_INSTALL_CLEANUP]==1);
+     assert(parseTorrentSettings("package-source=2\ninstall-cleanup=-1\n").choice[TORRENT_PACKAGE_SOURCE]==0&&parseTorrentSettings("package-source=2\ninstall-cleanup=-1\n").choice[TORRENT_INSTALL_CLEANUP]==0);
+     assert(parseTorrentSettings(torrentSettingsText(t)).choice[TORRENT_PACKAGE_SOURCE]==1&&parseTorrentSettings(torrentSettingsText(t)).choice[TORRENT_INSTALL_CLEANUP]==1);
      assert(o.no_peers_minutes==10&&o.stall_minutes==30);t=TorrentSettings();t.choice[TORRENT_NO_PEERS]=1;t.choice[TORRENT_STALL]=3;o=torrentOptions(t);assert(o.no_peers_minutes==5&&o.stall_minutes==120);assert(parseTorrentSettings(torrentSettingsText(t)).choice[TORRENT_STALL]==3);
      t=TorrentSettings();t.choice[TORRENT_SEED]=1;o=torrentOptions(t);assert(o.seed_mode==1&&o.seed_value==100);
      t.choice[TORRENT_SEED]=4;t.choice[TORRENT_UP_LIMIT]=3;t.choice[TORRENT_CONNECTIONS]=2;o=torrentOptions(t);assert(o.seed_mode==2&&o.seed_value==120&&o.up_limit==1024*1024&&o.max_conn==20);

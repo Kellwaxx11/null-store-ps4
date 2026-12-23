@@ -916,68 +916,95 @@ std::string packageDisplayName(const std::string& title, const std::string& file
     return name;
 }
 
+struct ResolvedHead {
+    bool ok = false;
+    int status = 0;
+    uint64_t packageSize = 0;
+    std::string urlName, headerName, reason;
+};
+
+ResolvedHead probeResolvedHead(const DebridNet& net, const std::string& url)
+{
+    ResolvedHead probe;
+    probe.urlName = urlFileName(url);
+    if (url.compare(0, 8, "https://") != 0) {
+        probe.reason = "resolved link is not HTTPS";
+        return probe;
+    }
+    if (!net.head) {
+        probe.reason = "HEAD probe callback is unavailable";
+        return probe;
+    }
+    std::map<std::string, std::string> headers;
+    std::string why;
+    if (!net.head(url, headers, probe.status, why) ||
+        probe.status < 200 || probe.status >= 300) {
+        if (why.empty()) why = "HTTP status " + std::to_string(probe.status);
+        probe.reason = "HEAD probe failed: " + why;
+    } else {
+        probe.ok = true;
+        const auto length = headers.find("content-length");
+        if (length != headers.end() &&
+            std::all_of(length->second.begin(), length->second.end(), [](unsigned char c) {
+                return c >= '0' && c <= '9';
+            })) {
+            errno = 0;
+            char* end = nullptr;
+            const unsigned long long parsedSize = strtoull(length->second.c_str(), &end, 10);
+            if (!length->second.empty() && errno != ERANGE && end != length->second.c_str() &&
+                !*end && parsedSize > 0) {
+                probe.packageSize = static_cast<uint64_t>(parsedSize);
+            }
+        }
+        const auto disposition = headers.find("content-disposition");
+        if (disposition != headers.end()) probe.headerName = dispositionFileName(disposition->second);
+    }
+    debridLog(net, "Real-Debrid HEAD: status=" + std::to_string(probe.status) +
+                       " content-disposition filename='" + logField(probe.headerName) +
+                       "' URL extension='" + fileExtension(probe.urlName) +
+                       "' Content-Length=" + std::to_string(probe.packageSize) +
+                       (probe.reason.empty() ? std::string() : " reason='" + logField(probe.reason) + "'"));
+    return probe;
+}
+
 bool queueResolvedPackage(const DebridNet& net, const std::string& url, const RemoteFile& file,
-                          const std::string& title, uint64_t& packageSize, std::string& fallbackReason,
-                          const std::function<bool()>& stopped)
+                          const std::string& title, const ResolvedHead& probe, uint64_t& packageSize,
+                          std::string& fallbackReason, const std::function<bool()>& stopped)
 {
     const auto reject = [&fallbackReason](const std::string& reason) {
         fallbackReason = reason;
         return false;
     };
-    const std::string urlName = urlFileName(url);
+    packageSize = probe.packageSize;
     debridLog(net, "Real-Debrid filename candidate: listing='" + logField(file.name) + "'");
     if (url.compare(0, 8, "https://") != 0)
         return reject("resolved link is not HTTPS");
     if (!net.head || !net.queuePackage || !net.download)
         return reject("PS4 direct-package probe or BGFT callback is unavailable");
 
-    std::map<std::string, std::string> headers;
-    int status = 0;
-    std::string why;
-    if (!net.head(url, headers, status, why) || status < 200 || status >= 300) {
-        if (why.empty()) why = "HTTP status " + std::to_string(status);
-        return reject("HEAD probe failed: " + why);
-    }
-    const auto length = headers.find("content-length");
-    if (length == headers.end() || length->second.empty())
-        return reject("HEAD response did not include Content-Length");
-    if (!std::all_of(length->second.begin(), length->second.end(), [](unsigned char c) {
-            return c >= '0' && c <= '9';
-        }))
-        return reject("HEAD Content-Length is not a decimal byte count");
-    errno = 0;
-    char* end = nullptr;
-    const unsigned long long parsedSize = strtoull(length->second.c_str(), &end, 10);
-    if (errno == ERANGE || end == length->second.c_str() || *end || parsedSize < 512)
-        return reject("HEAD Content-Length is invalid or smaller than the 512-byte PKG header");
-    packageSize = static_cast<uint64_t>(parsedSize);
-
-    const auto disposition = headers.find("content-disposition");
-    const std::string headerName = disposition == headers.end() ? std::string() :
-                                                                    dispositionFileName(disposition->second);
-    const DirectFileType headerType = directFileType(headerName);
-    const DirectFileType urlType = directFileType(urlName);
+    const DirectFileType headerType = directFileType(probe.headerName);
+    const DirectFileType urlType = directFileType(probe.urlName);
+    const DirectFileType listingType = directFileType(file.name);
     DirectFileType type = DirectFileType::Unknown;
     std::string packageFileName;
     if (headerType == DirectFileType::Package || headerType == DirectFileType::Archive) {
         type = headerType;
-        packageFileName = headerName;
+        packageFileName = probe.headerName;
     } else if (urlType == DirectFileType::Package || urlType == DirectFileType::Archive) {
         type = urlType;
-        packageFileName = urlName;
+        packageFileName = probe.urlName;
+    } else if (listingType == DirectFileType::Package || listingType == DirectFileType::Archive) {
+        type = listingType;
+        packageFileName = file.name;
     } else {
-        packageFileName = fileNameOnly(file.name);
+        packageFileName = !probe.headerName.empty() ? probe.headerName :
+                          !probe.urlName.empty() ? probe.urlName : fileNameOnly(file.name);
     }
-    debridLog(net, "Real-Debrid HEAD: status=" + std::to_string(status) +
-                       " content-disposition filename='" + logField(headerName) +
-                       "' URL extension='" + fileExtension(urlName) +
-                       "' listing extension='" + fileExtension(file.name) +
-                       "' Content-Length=" + length->second);
-    if (packageSize < 512) {
-        return type == DirectFileType::Archive ?
-            reject("resolved file is an archive; retaining NULL_store downloader/extractor") :
-            reject("resolved file is too small to contain a PKG header");
-    }
+    if (type == DirectFileType::Archive)
+        return reject("resolved file is an archive; retaining NULL_store downloader/extractor");
+    if (!probe.ok) return reject(probe.reason.empty() ? "HEAD probe failed" : probe.reason);
+    if (packageSize < 512)
+        return reject("HEAD Content-Length is invalid or smaller than the 512-byte PKG header");
 
     std::string header;
     const auto begin = [&stopped](uint64_t offset, uint64_t) { return offset == 0 && !stopped(); };
@@ -986,23 +1013,19 @@ bool queueResolvedPackage(const DebridNet& net, const std::string& url, const Re
         header.append(reinterpret_cast<const char*>(data), keep);
         return keep == size && !stopped();
     };
-    why.clear();
+    std::string why;
     const bool rangeComplete = net.download(url, 0, 512, begin, write, stopped, why);
     debridLog(net, "Real-Debrid PKG range probe: bytes=" + std::to_string(header.size()) +
                        " transport-ok=" + std::to_string(rangeComplete ? 1 : 0) +
                        " reason='" + logField(why) + "'");
     if (header.size() < 4 || stopped()) {
-        return type == DirectFileType::Archive ?
-            reject("resolved file is an archive; retaining NULL_store downloader/extractor") :
-            reject("range probe did not provide PKG magic" +
-                   (why.empty() ? std::string() : ": " + why));
+        return reject("range probe did not provide PKG magic" +
+                      (why.empty() ? std::string() : ": " + why));
     }
     const bool pkgMagic = header.compare(0, 4, std::string("\x7f" "CNT", 4)) == 0;
     debridLog(net, std::string("Real-Debrid PKG magic: ") + (pkgMagic ? "matched" : "not matched"));
     if (!pkgMagic) {
-        return type == DirectFileType::Archive ?
-            reject("resolved file is an archive; retaining NULL_store downloader/extractor") :
-            reject(type == DirectFileType::Package ? "PKG filename has no PS4 PKG magic" :
+        return reject(type == DirectFileType::Package ? "PKG filename has no PS4 PKG magic" :
                    "resolved file is not a PS4 PKG");
     }
     if (header.size() < 0x40 + 36 || stopped())
@@ -1434,7 +1457,7 @@ struct Transfer {
                     const double megabytesPerSecond =
                         static_cast<double>(to - from - startingOffset) / (1024.0 * 1024.0) / elapsed;
                     char message[128];
-                    snprintf(message, sizeof message, "stream %d part %zu %.2f MB/s",
+                    snprintf(message, sizeof message, "Debrid: stream %d part %zu %.2f MB/s",
                              slot + 1, part + 1, megabytesPerSecond);
                     debridLog(net, message);
                 }
@@ -1491,7 +1514,7 @@ struct Transfer {
                 const double megabytesPerSecond =
                     static_cast<double>(moved - lastTotalBytes) / (1024.0 * 1024.0) / elapsed;
                 char message[96];
-                snprintf(message, sizeof message, "total %.2f MB/s", megabytesPerSecond);
+                snprintf(message, sizeof message, "Debrid: total %.2f MB/s", megabytesPerSecond);
                 debridLog(net, message);
                 lastTotalBytes = moved;
                 lastTotalAt = now;
@@ -1684,6 +1707,8 @@ int debridRun(const DebridNet& net, const DebridConfig& config, const std::strin
     const int requestedStreams = directStreams > 0
                                      ? static_cast<int>(std::min<uint32_t>(directStreams, kMaxStreams))
                                      : kDefaultStreams;
+    const uint32_t packageSource =
+        callbacks && callbacks->options ? callbacks->options->package_source : 0;
     Transfer transfer{ net, client, run, id, service, callbacks, requestedStreams };
     bool queuedPackage = false;
     for (size_t index = 0; index < remote.files.size(); index++) {
@@ -1697,25 +1722,42 @@ int debridRun(const DebridNet& net, const DebridConfig& config, const std::strin
             std::string fallbackReason;
             const auto stopped = [&run] { return run.stopped(); };
             const bool resolved = client.link(id, file, url, linkError);
-            if (resolved && queueResolvedPackage(net, url, file, contentName, packageSize, fallbackReason, stopped)) {
-                queuedPackage = true;
-                done += packageSize;
-                total = std::max(total, done);
-                run.report("Queued in PS4 Notifications -> Downloads", done, total, true);
-                continue;
-            }
-            if (!resolved) fallbackReason = "Real-Debrid link resolution failed: " + linkError;
-            debridLog(net, "Real-Debrid fallback to NULL_store internal HTTPS downloader: " +
-                               (fallbackReason.empty() ? "direct package handoff was not selected" : fallbackReason));
             if (resolved) {
+                const ResolvedHead head = probeResolvedHead(net, url);
+                packageSize = head.packageSize;
                 if (!downloadFile.size && packageSize) {
                     downloadFile.size = packageSize;
                     total += packageSize;
                 }
                 if (downloadFile.name.empty()) {
-                    downloadFile.name = urlFileName(url);
-                    inferredNameFromResolvedUrl = !downloadFile.name.empty();
+                    if (!head.urlName.empty()) {
+                        downloadFile.name = head.urlName;
+                        inferredNameFromResolvedUrl = true;
+                    } else if (!head.headerName.empty()) {
+                        downloadFile.name = head.headerName;
+                    }
                 }
+                if (packageSource == 1 &&
+                    queueResolvedPackage(net, url, file, contentName, head, packageSize,
+                                         fallbackReason, stopped)) {
+                    queuedPackage = true;
+                    done += packageSize;
+                    total = std::max(total, done);
+                    run.report("Queued in PS4 Notifications -> Downloads", done, total, true);
+                    continue;
+                }
+                if (packageSource == 0) {
+                    debridLog(net, "Debrid: downloading with the NULL_store downloader");
+                } else {
+                    if (fallbackReason.empty())
+                        fallbackReason = "direct package handoff was not selected";
+                    debridLog(net, "Real-Debrid fallback to NULL_store internal HTTPS downloader: " +
+                                       fallbackReason);
+                }
+            } else {
+                fallbackReason = "Real-Debrid link resolution failed: " + linkError;
+                debridLog(net, "Real-Debrid fallback to NULL_store internal HTTPS downloader: " +
+                                   fallbackReason);
             }
         }
         std::string path = downloadFile.name.empty() ? std::string() :
@@ -1732,7 +1774,7 @@ int debridRun(const DebridNet& net, const DebridConfig& config, const std::strin
         const bool parallel = !path.empty() && downloadFile.size >= 2 * kPart;
         const size_t parts = parallel ?
             static_cast<size_t>((downloadFile.size + kPart - 1) / kPart) : 1;
-        debridLog(net, "download mode=" + std::string(parallel ? "parallel" : "sequential") +
+        debridLog(net, "Debrid: download mode=" + std::string(parallel ? "parallel" : "sequential") +
                            " size=" + std::to_string(downloadFile.size) +
                            " parts=" + std::to_string(parts));
         int result = 2;

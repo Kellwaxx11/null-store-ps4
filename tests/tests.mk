@@ -45,7 +45,9 @@ build/queue_driver: tests/queue_driver.cpp src/download_manager.cpp src/download
 	$(HOST_CXX) -DPORTAL_HOST -std=c++17 -O1 -g -fsanitize=address,undefined tests/queue_driver.cpp src/download_manager.cpp src/debrid.cpp build/libtorrent_host.a -lpthread -o $@
 build/test_installer: tests/test_installer.cpp src/installer.cpp src/installer.h src/queue_store.h src/path_info.h src/install_log.h src/bgft_abi.h
 	$(HOST_CXX) -DPORTAL_HOST -std=c++17 -O1 -g -fsanitize=address,undefined tests/test_installer.cpp src/installer.cpp -lpthread -o $@
-test: build/controller-driver build/test_service_permissions build/test_sources build/test_sources_server build/test_qr build/torrent_driver build/test_torrent_unit build/test_torrent_socket build/test_download_manager build/queue_driver build/test_installer build/portal-service-host build/service-client-driver build/test_catalog
+build/test_install_cleanup: tests/test_install_cleanup.cpp src/install_cleanup.h src/download_paths.h src/path_info.h
+	$(HOST_CXX) -DPORTAL_HOST -std=c++17 -O1 -g -fsanitize=address,undefined $< -o $@
+test: build/controller-driver build/test_service_permissions build/test_sources build/test_sources_server build/test_qr build/torrent_driver build/test_torrent_unit build/test_torrent_socket build/test_download_manager build/queue_driver build/test_installer build/test_install_cleanup build/portal-service-host build/service-client-driver build/test_catalog
 	$(PYTHON) -m unittest discover -s tests -v
 	./build/test_service_permissions
 	./build/test_sources
@@ -55,6 +57,7 @@ test: build/controller-driver build/test_service_permissions build/test_sources 
 	./build/test_torrent_socket
 	./build/test_download_manager
 	./build/test_installer
+	./build/test_install_cleanup
 	./build/test_catalog
 build/portal-service-host: src/service_main.cpp src/service_server.cpp src/service_protocol.cpp src/download_manager.cpp src/providers.h src/catalog.h src/download_model.h src/service_protocol.h src/service_server.h src/download_manager.h src/queue_store.h build/libtorrent_host.a
 	$(HOST_CXX) -DPORTAL_HOST -std=c++17 -O1 -g -fsanitize=address,undefined src/service_main.cpp src/service_server.cpp src/service_protocol.cpp src/download_manager.cpp src/debrid.cpp build/libtorrent_host.a -lpthread -o $@

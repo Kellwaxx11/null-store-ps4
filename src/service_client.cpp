@@ -20,6 +20,19 @@ bool ServiceClient::enqueue(const Game&g,const TorrentLink&link,const std::strin
         Writer w;w.u32(custom?ENQUEUE_FOLDER:ENQUEUE);game(w,g);w.string(link.title);w.string(link.url);w.string(metadata);if(custom)w.string(base);push(w);why="Sending cached torrent to background service...";}else why="Service is not connected. Press L3 in Downloads to start it.";pthread_mutex_unlock(&mutex);return ok;}
 void ServiceClient::toggle(int id){pthread_mutex_lock(&mutex);if(connected){for(auto&j:jobs)if(j.id==id){Writer w;w.u32(j.state==DownloadState::Active||j.state==DownloadState::Queued?PAUSE:RESUME);w.u32(id);push(w);break;}}if(!connected)notice="Service is not connected. Press L3 in Downloads.";pthread_mutex_unlock(&mutex);}
 void ServiceClient::remove(int id,bool deleteFiles){pthread_mutex_lock(&mutex);Writer w;w.u32(deleteFiles?REMOVE_DELETE:REMOVE);w.u32(id);push(w);pthread_mutex_unlock(&mutex);}
+bool ServiceClient::cleanupInstalledPackage(int id,const std::string&path,bool allowFolderRemoval,std::string&error){
+    pthread_mutex_lock(&mutex);
+    const bool ready=connected&&queueReady;
+    pthread_mutex_unlock(&mutex);
+    if(!ready){error="Background service is not connected.";return false;}
+    Writer w;w.u32(CLEANUP_INSTALLED);w.u32(id);w.string(path);w.u32(allowFolderRemoval?1:0);
+    std::string reply;
+    if(!call(w,reply,error))return false;
+    try{
+        Reader r(reply);const bool ok=r.u32()!=0;error=r.string();r.end();
+        return ok;
+    }catch(const std::exception&e){error=e.what();return false;}
+}
 void ServiceClient::cancel(int id){pthread_mutex_lock(&mutex);if(connected){Writer w;w.u32(CANCEL);w.u32(id);push(w);}else notice="Service is not connected. Press L3 in Downloads.";pthread_mutex_unlock(&mutex);}
 bool ServiceClient::snapshot(uint64_t&stamp,std::vector<DownloadRow>&out){pthread_mutex_lock(&mutex);bool changed=queueReady&&stamp!=version;if(changed){stamp=version;out=jobs;}pthread_mutex_unlock(&mutex);return changed;}
 bool ServiceClient::takeNotice(std::string&out){pthread_mutex_lock(&mutex);bool ready=!notice.empty();if(ready){out=notice;notice.clear();}pthread_mutex_unlock(&mutex);return ready;}

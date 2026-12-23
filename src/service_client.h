@@ -8,6 +8,6 @@ class ServiceClient {
     bool setupRequested=false,stopRequested=false,quietStop=false,setupBusy=false,launchBusy=false;
     static void* entry(void*);void loop();bool call(const PortalIPC::Writer&,std::string&,std::string&);void push(const PortalIPC::Writer&);
 public:
-    ServiceClient(std::string);~ServiceClient();bool start();void discover(const Game&);bool takeSources(std::vector<TorrentLink>&,std::string&,std::string&);bool enqueue(const Game&,const TorrentLink&,const std::string&metadata,std::string&why);void toggle(int);void cancel(int);void remove(int,bool deleteFiles=false);bool snapshot(uint64_t&,std::vector<DownloadRow>&);bool takeNotice(std::string&);std::string connectionStatus();void setup();void stopService(bool quiet=false);bool isConnected();bool setupInProgress();
+    ServiceClient(std::string);~ServiceClient();bool start();void discover(const Game&);bool takeSources(std::vector<TorrentLink>&,std::string&,std::string&);bool enqueue(const Game&,const TorrentLink&,const std::string&metadata,std::string&why);void toggle(int);void cancel(int);void remove(int,bool deleteFiles=false);bool cleanupInstalledPackage(int,const std::string&,bool,std::string&);bool snapshot(uint64_t&,std::vector<DownloadRow>&);bool takeNotice(std::string&);std::string connectionStatus();void setup();void stopService(bool quiet=false);bool isConnected();bool setupInProgress();
     void workerStatus(bool& running, bool& current);
 };

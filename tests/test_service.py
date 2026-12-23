@@ -3,7 +3,7 @@ import os, socket, struct, subprocess, tempfile, time, unittest
 from pathlib import Path
 import test_torrent_transfer as transfer_fixture
 ROOT=transfer_fixture.ROOT
-PROTOCOL_VERSION=9
+PROTOCOL_VERSION=10
 
 def u32(n):return struct.pack('>I',n)
 def string(s):

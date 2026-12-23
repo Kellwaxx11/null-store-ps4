@@ -2,8 +2,9 @@
 #include "catalog.h"
 #include <stdint.h>
 #include <pthread.h>
+#include <functional>
 enum class InstallState {Ready,Registering,Registered,Installing,Complete,Error,Unavailable};
-struct InstallPackage {int jobId=0,taskId=-1;std::string path,name,contentId,titleId,note;uint64_t bytes=0;uint32_t contentType=0,contentFlags=0;bool patch=false,verifiedWorkerInstall=false,batchRequest=false;InstallState state=InstallState::Ready;int percent=-1;};
+struct InstallPackage {int jobId=0,taskId=-1;std::string path,name,contentId,titleId,note;uint64_t bytes=0;uint32_t contentType=0,contentFlags=0;bool patch=false,verifiedWorkerInstall=false,batchRequest=false,completedThisSession=false;InstallState state=InstallState::Ready;int percent=-1;};
 inline std::string installStatusText(const InstallPackage& package){
     if(package.state==InstallState::Complete)return "Installed";
     if(package.state!=InstallState::Installing)return package.note;
@@ -30,7 +31,7 @@ std::vector<InstallPackage> scanPackages(const std::string&,int,std::string&,boo
 std::vector<InstallPackage> scanPackages(const std::string&,int,const std::string&,std::string&,bool extractArchives=false);
 inline std::string storageInstallPath(const std::string&p){return p.compare(0,6,"/data/")==0?"/user"+p:p;}
 class PackageInstaller {
-    std::string root;InstallBackend backend;bool workerPackages;pthread_mutex_t mutex;pthread_cond_t changed;pthread_t worker;bool started=false,quitting=false,scanPending=false;int scanJob=0,viewJob=0;std::string scanDir,viewError;bool loading=false;uint64_t version=1;std::vector<InstallPackage>view,tasks;
+    std::string root;InstallBackend backend;bool workerPackages;std::function<bool(int,const std::string&,bool,std::string&)> cleanupInstalled;pthread_mutex_t mutex;pthread_cond_t changed;pthread_t worker;bool started=false,quitting=false,scanPending=false;int scanJob=0,viewJob=0;std::string scanDir,viewError;bool loading=false;uint64_t version=1;std::vector<InstallPackage>view,tasks;
     std::vector<InstallPackage> requests;std::string busyPath;bool journalDirty=false;int journalError=0;
     std::vector<std::string> batchPaths;size_t batchNext=0,batchPosition=0,batchTotal=0;int batchJob=0,batchWaitingTask=-1;bool batchActive=false,batchPaused=false,batchFinished=false,batchCancelled=false,scanArchivesEnabled=false;std::string batchFailedPath;
     bool removingWorker=false, removalReady=false;
@@ -44,7 +45,8 @@ public:
     bool canRemoveWorker(std::string& error);
     void removeWorker();
     bool takeWorkerRemoval(std::string& error);
-    PackageInstaller(std::string,InstallBackend,bool workerPackages=true);~PackageInstaller();bool start();
+    PackageInstaller(std::string,InstallBackend,bool workerPackages=true,
+                     std::function<bool(int,const std::string&,bool,std::string&)> cleanupInstalled={});~PackageInstaller();bool start();
     void scan(int);void scan(int,const std::string&,bool extractArchives=false);void submit(const std::string&);void submitAll(int);void continueInstallAll();void cancelRemaining();bool snapshot(uint64_t&,std::vector<InstallPackage>&,bool&,std::string&,InstallBatchProgress* = nullptr);
 };
 InstallBackend ps4InstallBackend();

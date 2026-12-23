@@ -10,6 +10,6 @@ class DownloadController {
     std::vector<DownloadRow>visibleJobs;std::set<int>systemDownloadNotices;std::string localError;
 public:
     DownloadController(std::string,DownloadFetch);~DownloadController();bool start();void discover(const Game&);bool takeSources(std::vector<TorrentLink>&,std::string&,std::string&);bool enqueue(const Game&,const TorrentLink&,std::string&);void toggle(int);void cancel(int);void remove(int,bool deleteFiles=false);bool snapshot(uint64_t&,std::vector<DownloadRow>&);bool takeNotice(std::string&);std::string connectionStatus();void setup();void stopService();bool stopForRemoval(std::string&);bool ownsQueue();
-    bool startingWorker();
+    bool startingWorker();bool cleanupInstalledPackage(int,const std::string&,bool,std::string&);
     void workerStatus(bool& running, bool& current) { remote.workerStatus(running, current); }
 };

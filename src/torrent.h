@@ -19,6 +19,7 @@ typedef struct {
     uint32_t no_peers_minutes; /* give up when no peer is known after this long, 0 is 10 */
     uint32_t stall_minutes;    /* give up when peers are known but send no data for this long, 0 is 30 */
     uint32_t direct_streams;   /* parallel HTTP(S) byte-range connections */
+    uint32_t package_source;   /* 0: NULL_store downloader, 1: PS4 system downloader */
 } torrent_options;
 /* Concurrent calls keep independent torrent/network state. HTTP results must be malloc-owned. */
 typedef struct {

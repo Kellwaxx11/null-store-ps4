@@ -183,7 +183,11 @@ bool Application::init()
 
     pad_.init();
 
-    installer_ = std::make_unique<PackageInstaller>(data_, ps4InstallBackend());
+    installer_ = std::make_unique<PackageInstaller>(
+        data_, ps4InstallBackend(), true,
+        [this](int jobId, const std::string& path, bool allowFolderRemoval, std::string& error) {
+            return downloads_->cleanupInstalledPackage(jobId, path, allowFolderRemoval, error);
+        });
     archiveExtractor_ = std::make_unique<ArchiveExtractor>(data_);
     archiveExtractorReady_ = archiveExtractor_->start();
     if (!archiveExtractorReady_) {

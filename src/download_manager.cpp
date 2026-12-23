@@ -2,9 +2,11 @@
 #include "queue_store.h"
 #include "download_paths.h"
 #include "path_info.h"
+#include "install_cleanup.h"
 #include "debrid.h"
 #include "installer.h"
 #include "torrent_settings.h"
+#include "install_log.h"
 #ifndef PORTAL_HOST
 #include "network_ps4.h"
 #include "network_bypass.h"
@@ -16,6 +18,7 @@
 #include <dirent.h>
 #include <cstdlib>
 #include <cstring>
+#include <cctype>
 #include <limits>
 // Debrid API requests use the socket client; file HEAD/ranges use native SceHttp.
 static const DebridNet* debridNetwork(){
@@ -37,6 +40,8 @@ static double secondsNow(){struct timeval tv;gettimeofday(&tv,0);return tv.tv_se
 static std::string field(std::string s){for(char&c:s)if(c=='\t'||c=='\r'||c=='\n')c=' ';return s;}
 static bool removeTree(const std::string&path){struct stat st;if(portalPathInfo(path.c_str(),&st)){if(errno==ENOENT)return true;if(errno==ELOOP)return unlink(path.c_str())==0;return false;}if(S_ISDIR(st.st_mode)){DIR*d=opendir(path.c_str());if(!d)return false;bool ok=true;int failure=0;for(dirent*e=readdir(d);e;e=readdir(d)){if(!strcmp(e->d_name,".")||!strcmp(e->d_name,".."))continue;if(!removeTree(path+"/"+e->d_name)){ok=false;failure=errno;break;}}closedir(d);if(!ok){errno=failure?failure:EIO;return false;}return rmdir(path.c_str())==0;}return unlink(path.c_str())==0;}
 static bool removeDownloadFiles(const std::string&root,int id,const std::string&downloadDir){if(!validDownloadDir(root,id,downloadDir)){errno=EINVAL;return false;}std::string meta=root+"/torrents/"+std::to_string(id)+".torrent";if(!downloadDirectoryChain(downloadDir.substr(0,downloadDir.rfind('/')),true))return false;if(!removeTree(downloadDir))return false;const char*suffixes[]={".resume.tmp",".resume",".debrid",".debrid.tmp",""};for(const char*suffix:suffixes)if(unlink((meta+suffix).c_str())&&errno!=ENOENT)return false;return true;}
+static bool removeInstalledDownloadFolder(const std::string&root,int id,const std::string&downloadDir){if(!validDownloadDir(root,id,downloadDir)||!downloadDirectoryChain(downloadDir)){errno=EINVAL;return false;}return removeTree(downloadDir);}
+static bool hasPackageFiles(const std::string&directory,bool&found,int depth=0,int*entries=nullptr){int localEntries=0;if(!entries)entries=&localEntries;if(depth>32||*entries>8192){errno=EOVERFLOW;return false;}DIR*d=opendir(directory.c_str());if(!d)return false;bool ok=true;int failure=0;for(dirent*e=readdir(d);e;e=readdir(d)){if(!strcmp(e->d_name,".")||!strcmp(e->d_name,".."))continue;if(++*entries>8192){ok=false;failure=EOVERFLOW;break;}const std::string path=directory+"/"+e->d_name;struct stat info={};if(portalPathInfo(path.c_str(),&info)){if(errno==ELOOP||errno==ENOENT)continue;ok=false;failure=errno;break;}if(S_ISDIR(info.st_mode)){if(!hasPackageFiles(path,found,depth+1,entries)){ok=false;failure=errno;break;}}else if(S_ISREG(info.st_mode)){std::string name=e->d_name;for(char&c:name)c=static_cast<char>(tolower(static_cast<unsigned char>(c)));if(name.size()>=4&&name.compare(name.size()-4,4,".pkg")==0)found=true;}}closedir(d);if(!ok)errno=failure?failure:EIO;return ok;}
 DownloadManager::DownloadManager(std::string p,DownloadFetch f):root(p),fetch(f){pthread_mutex_init(&mutex,0);pthread_cond_init(&changed,0);mkdir(root.c_str(),0777);mkdir((root+"/torrents").c_str(),0777);mkdir((root+"/downloads").c_str(),0777);
     int permissionError=repairSharedDownloadQueue(root);
     bool recovered=false;auto s=loadQueue(root+"/downloads.tsv",&recovered,&loadError);
@@ -45,7 +50,38 @@ DownloadManager::DownloadManager(std::string p,DownloadFetch f):root(p),fetch(f)
 #else
     (void)permissionError;
 #endif
-    size_t p0=0;while(p0<s.size()&&jobs.size()<512){auto end=s.find('\n',p0);if(end==std::string::npos)end=s.size();auto line=s.substr(p0,end-p0);p0=end+1;std::vector<std::string>v;size_t k=0;for(;;){auto e=line.find('\t',k);v.push_back(line.substr(k,e-k));if(e==std::string::npos)break;k=e+1;}if(v.size()<8||v.size()>13)continue;DownloadRow j;j.id=atoi(v[0].c_str());j.gameId=atoi(v[1].c_str());j.title=v[2];j.url=v[3];int state=atoi(v[4].c_str());if(j.id<=0||j.id>1000000||j.gameId<=0||(j.url.compare(0,8,"https://")!=0 || urlHost(j.url).empty() || j.url.find_first_of("\r\n\t ") != std::string::npos)||state<0||state>7)continue;bool duplicate=false;for(auto&other:jobs)if(other.id==j.id)duplicate=true;if(duplicate)continue;j.state=state==int(DownloadState::Active)||state==int(DownloadState::Queued)?DownloadState::Queued:state==int(DownloadState::Pausing)?DownloadState::Paused:DownloadState(state);j.done=strtoull(v[5].c_str(),0,10);j.total=strtoull(v[6].c_str(),0,10);if(j.done>j.total)j.done=0;j.error=v[7];j.page=v.size()>=9&&sourceURL(v[8])?v[8]:"";j.infoHash=v.size()>=10?v[9]:"";j.removed=v.size()>=11&&v[10]=="1";j.deleteFiles=v.size()>=12&&v[11]=="1";auto savedDir=v.size()>=13?migratedDownloadPath(root,v[12]):std::string();j.outputDir=validDownloadDir(root,j.id,savedDir)?savedDir:defaultDownloadDir(root,j.id);if(j.deleteFiles){j.state=DownloadState::Cancelled;j.phase="Delete pending; waiting for worker";}else if(j.removed&&j.state!=DownloadState::Complete)j.state=DownloadState::Cancelled;if(j.phase.empty())j.phase=j.state==DownloadState::Queued?"Resuming saved download; checking existing pieces":j.state==DownloadState::Paused?"Paused by you. Press X to resume.":stateName(j.state);if(recovered)j.error="Recovered saved queue from backup";jobs.push_back(j);nextId=std::max(nextId,j.id+1);}
+    size_t p0=0;
+    while(p0<s.size()&&jobs.size()<512){
+        auto end=s.find('\n',p0);if(end==std::string::npos)end=s.size();
+        auto line=s.substr(p0,end-p0);p0=end+1;
+        std::vector<std::string>v;size_t k=0;
+        for(;;){auto e=line.find('\t',k);v.push_back(line.substr(k,e-k));if(e==std::string::npos)break;k=e+1;}
+        if(v.size()<8||v.size()>14)continue;
+        DownloadRow j;j.id=atoi(v[0].c_str());j.gameId=atoi(v[1].c_str());j.title=v[2];j.url=v[3];
+        int state=atoi(v[4].c_str());
+        if(j.id<=0||j.id>1000000||j.gameId<=0||
+           (j.url.compare(0,8,"https://")!=0||urlHost(j.url).empty()||
+            j.url.find_first_of("\r\n\t ")!=std::string::npos)||state<0||state>7)continue;
+        bool duplicate=false;for(auto&other:jobs)if(other.id==j.id)duplicate=true;
+        if(duplicate)continue;
+        j.state=state==int(DownloadState::Active)||state==int(DownloadState::Queued)?DownloadState::Queued:
+                state==int(DownloadState::Pausing)?DownloadState::Paused:DownloadState(state);
+        j.done=strtoull(v[5].c_str(),0,10);j.total=strtoull(v[6].c_str(),0,10);if(j.done>j.total)j.done=0;
+        j.error=v[7];j.page=v.size()>=9&&sourceURL(v[8])?v[8]:"";
+        j.infoHash=v.size()>=10?v[9]:"";j.removed=v.size()>=11&&v[10]=="1";
+        j.deleteFiles=v.size()>=12&&v[11]=="1";
+        auto savedDir=v.size()>=13?migratedDownloadPath(root,v[12]):std::string();
+        j.outputDir=validDownloadDir(root,j.id,savedDir)?savedDir:defaultDownloadDir(root,j.id);
+        j.deleteAfterInstall=j.deleteFiles&&v.size()>=14&&v[13]=="1";
+        if(j.deleteFiles){j.state=DownloadState::Cancelled;j.phase=j.deleteAfterInstall?
+                "Installed; waiting to remove download folder":"Delete pending; waiting for worker";}
+        else if(j.removed&&j.state!=DownloadState::Complete)j.state=DownloadState::Cancelled;
+        if(j.phase.empty())j.phase=j.state==DownloadState::Queued?
+                "Resuming saved download; checking existing pieces":
+                j.state==DownloadState::Paused?"Paused by you. Press X to resume.":stateName(j.state);
+        if(recovered)j.error="Recovered saved queue from backup";
+        jobs.push_back(j);nextId=std::max(nextId,j.id+1);
+    }
 }
 DownloadManager::~DownloadManager(){pthread_mutex_lock(&mutex);quitting=true;pthread_cond_broadcast(&changed);pthread_mutex_unlock(&mutex);if(started){for(int i=0;i<workerCount;i++)pthread_join(workers[i],0);pthread_join(sourceWorker,0);}if(saveStarted){pthread_mutex_lock(&mutex);saveStopping=true;pthread_cond_broadcast(&changed);pthread_mutex_unlock(&mutex);pthread_join(saveWorker,0);}pthread_cond_destroy(&changed);pthread_mutex_destroy(&mutex);}
 bool DownloadManager::start(){if(!loadError.empty())return false;if(started)return true;quitting=false;saveStopping=false;if(pthread_create(&saveWorker,0,saveEntry,this))return false;saveStarted=true;
@@ -61,7 +97,7 @@ void DownloadManager::refreshLimitLocked(){double now=secondsNow();if(quitting||
 void* DownloadManager::entry(void*p){WorkerContext*w=static_cast<WorkerContext*>(p);w->manager->loop(w);return 0;}
 void* DownloadManager::saveEntry(void*p){static_cast<DownloadManager*>(p)->saveLoop();return 0;}
 DownloadRow* DownloadManager::findLocked(int id){for(auto&j:jobs)if(j.id==id)return &j;return 0;}
-void DownloadManager::saveLocked(){if(!loadError.empty())return;std::string s;for(auto&j:jobs)s+=std::to_string(j.id)+"\t"+std::to_string(j.gameId)+"\t"+field(j.title)+"\t"+field(j.url)+"\t"+std::to_string(int(j.state))+"\t"+std::to_string(j.done)+"\t"+std::to_string(j.total)+"\t"+field(j.error)+"\t"+field(j.page)+"\t"+field(j.infoHash)+"\t"+(j.removed?"1":"0")+"\t"+(j.deleteFiles?"1":"0")+"\t"+field(j.outputDir)+"\n";if(!saveStarted){if(!saveQueue(root+"/downloads.tsv",s,0644))for(auto&j:jobs)if(!j.removed)j.error="Queue could not be saved to disk";return;}pendingSave.swap(s);saveDirty=true;pthread_cond_broadcast(&changed);}
+void DownloadManager::saveLocked(){if(!loadError.empty())return;std::string s;for(auto&j:jobs)s+=std::to_string(j.id)+"\t"+std::to_string(j.gameId)+"\t"+field(j.title)+"\t"+field(j.url)+"\t"+std::to_string(int(j.state))+"\t"+std::to_string(j.done)+"\t"+std::to_string(j.total)+"\t"+field(j.error)+"\t"+field(j.page)+"\t"+field(j.infoHash)+"\t"+(j.removed?"1":"0")+"\t"+(j.deleteFiles?"1":"0")+"\t"+field(j.outputDir)+"\t"+(j.deleteAfterInstall?"1":"0")+"\n";if(!saveStarted){if(!saveQueue(root+"/downloads.tsv",s,0644))for(auto&j:jobs)if(!j.removed)j.error="Queue could not be saved to disk";return;}pendingSave.swap(s);saveDirty=true;pthread_cond_broadcast(&changed);}
 void DownloadManager::saveLoop(){for(;;){pthread_mutex_lock(&mutex);while(!saveDirty&&!saveStopping)pthread_cond_wait(&changed,&mutex);if(!saveDirty&&saveStopping){pthread_mutex_unlock(&mutex);return;}std::string payload=pendingSave;saveDirty=false;pthread_mutex_unlock(&mutex);if(!saveQueue(root+"/downloads.tsv",payload,0644)){pthread_mutex_lock(&mutex);for(auto&j:jobs)if(!j.removed)j.error="Queue could not be saved to disk";++version;pthread_mutex_unlock(&mutex);}}}
 void DownloadManager::discover(const Game&g){pthread_mutex_lock(&mutex);sourceGame=g;discovery=true;sourceReady=false;links.clear();sourceError.clear();pthread_cond_broadcast(&changed);pthread_mutex_unlock(&mutex);}
 bool DownloadManager::takeSources(std::vector<TorrentLink>&v,std::string&title,std::string&error){pthread_mutex_lock(&mutex);bool result=sourceReady;if(result){v=links;title=sourceGame.title;error=sourceError;sourceReady=false;}pthread_mutex_unlock(&mutex);return result;}
@@ -100,6 +136,7 @@ bool DownloadManager::enqueue(const Game& game, const TorrentLink& link, std::st
         } else {
             if (existing) {
                 existing->removed = false;
+                existing->deleteAfterInstall = false;
                 if (existing->state != DownloadState::Complete) {
                     existing->state = DownloadState::Queued;
                     existing->phase = "Queued for resume";
@@ -134,7 +171,54 @@ bool DownloadManager::enqueue(const Game& game, const TorrentLink& link, std::st
     pthread_mutex_unlock(&mutex);
     return ok;
 }
-void DownloadManager::remove(int id,bool deleteFiles){pthread_mutex_lock(&mutex);auto*j=findLocked(id);if(j){if(deleteFiles){if(j->deleteFiles){pthread_mutex_unlock(&mutex);return;}j->deleteFiles=true;j->error.clear();bool active=false;for(int i=0;i<workerCount;i++)if(workerContexts[i].jobId==id)active=true;if(active){j->state=DownloadState::Pausing;j->phase="Stopping before deleting downloaded files";}else{j->state=DownloadState::Cancelled;j->phase="Waiting to delete downloaded files";}}else{j->removed=true;j->deleteFiles=false;if(j->state!=DownloadState::Complete)j->state=DownloadState::Cancelled;j->phase="Removed from Downloads; files kept";}j->rate=0;++version;saveLocked();pthread_cond_broadcast(&changed);}pthread_mutex_unlock(&mutex);}
+void DownloadManager::remove(int id,bool deleteFiles){pthread_mutex_lock(&mutex);auto*j=findLocked(id);if(j){if(deleteFiles){if(j->deleteFiles){pthread_mutex_unlock(&mutex);return;}j->deleteFiles=true;j->deleteAfterInstall=false;j->error.clear();bool active=false;for(int i=0;i<workerCount;i++)if(workerContexts[i].jobId==id)active=true;if(active){j->state=DownloadState::Pausing;j->phase="Stopping before deleting downloaded files";}else{j->state=DownloadState::Cancelled;j->phase="Waiting to delete downloaded files";}}else{j->removed=true;j->deleteFiles=false;j->deleteAfterInstall=false;if(j->state!=DownloadState::Complete)j->state=DownloadState::Cancelled;j->phase="Removed from Downloads; files kept";}j->rate=0;++version;saveLocked();pthread_cond_broadcast(&changed);}pthread_mutex_unlock(&mutex);}
+bool DownloadManager::cleanupInstalledPackage(int id,const std::string&packagePath,bool allowFolderRemoval,std::string&error){
+    pthread_mutex_lock(&mutex);
+    auto*j=findLocked(id);
+    if(!j||id<=0){error="Download job is no longer available.";pthread_mutex_unlock(&mutex);return false;}
+    if(!validInstallCleanupPath(root,id,j->outputDir,packagePath)){
+        const int code=errno;
+        error="Installed package path is missing or unsafe (error "+std::to_string(code)+").";
+        j->phase="Install cleanup failed";j->error=error;
+        installLog("Post-install cleanup rejected: job=%d errno=%d",id,code);
+        ++version;saveLocked();pthread_mutex_unlock(&mutex);return false;
+    }
+    installLog("Post-install package deletion begin: job=%d",id);
+    if(unlink(packagePath.c_str())!=0){
+        const int code=errno;
+        error="Could not delete installed package (error "+std::to_string(code)+").";
+        j->phase="Install cleanup failed";j->error=error;
+        installLog("Post-install package deletion failed: job=%d errno=%d",id,code);
+        ++version;saveLocked();pthread_mutex_unlock(&mutex);return false;
+    }
+    installLog("Post-install package deleted: job=%d",id);
+    bool packagesRemain=false;
+    if(!hasPackageFiles(j->outputDir,packagesRemain)){
+        const int code=errno;
+        error="Could not safely inspect the remaining download files (error "+std::to_string(code)+").";
+        j->phase="Install cleanup failed";j->error=error;
+        installLog("Post-install folder inspection failed: job=%d errno=%d",id,code);
+        ++version;saveLocked();pthread_mutex_unlock(&mutex);return false;
+    }
+    j->error.clear();
+    j->phase="Installed; package deleted";
+    if(allowFolderRemoval&&!packagesRemain&&j->state==DownloadState::Complete){
+        bool active=false;
+        for(int i=0;i<workerCount;i++)if(workerContexts[i].jobId==id)active=true;
+        j->deleteFiles=true;j->deleteAfterInstall=true;j->rate=0;j->peers=0;
+        if(active){j->state=DownloadState::Pausing;j->phase="Stopping before deleting installed files";}
+        else{j->state=DownloadState::Cancelled;j->phase="Waiting to delete installed files";}
+        installLog("Post-install folder deletion queued: job=%d",id);
+        pthread_cond_broadcast(&changed);
+    }else if(packagesRemain){
+        installLog("Post-install folder retained: job=%d reason=other package files remain",id);
+    }else if(!allowFolderRemoval){
+        installLog("Post-install folder retained: job=%d reason=other or pre-existing install task",id);
+    }else{
+        installLog("Post-install folder retained: job=%d reason=download is not complete",id);
+    }
+    ++version;saveLocked();pthread_mutex_unlock(&mutex);error.clear();return true;
+}
 void DownloadManager::toggle(int id){pthread_mutex_lock(&mutex);auto*j=findLocked(id);if(j){if(j->state==DownloadState::Active){j->state=DownloadState::Pausing;j->phase="Pausing; keeping downloaded pieces";}else if(j->state==DownloadState::Queued){j->state=DownloadState::Paused;j->phase="Paused";}else if(j->state==DownloadState::Paused||j->state==DownloadState::Failed||j->state==DownloadState::Cancelled){j->state=DownloadState::Queued;j->phase="Queued for resume";j->error.clear();j->queueOrder=0;j->stalls=0;}++version;saveLocked();pthread_cond_broadcast(&changed);}pthread_mutex_unlock(&mutex);}
 void DownloadManager::setPaused(int id,bool pause){pthread_mutex_lock(&mutex);auto*j=findLocked(id);if(j){if(pause&&j->state==DownloadState::Active){j->state=DownloadState::Pausing;j->phase="Pausing; keeping downloaded pieces";}else if(pause&&j->state==DownloadState::Queued){j->state=DownloadState::Paused;j->phase="Paused";}else if(!pause&&(j->state==DownloadState::Paused||j->state==DownloadState::Failed||j->state==DownloadState::Cancelled)){j->state=DownloadState::Queued;j->phase="Queued for resume";j->error.clear();j->queueOrder=0;j->stalls=0;}++version;saveLocked();pthread_cond_broadcast(&changed);}pthread_mutex_unlock(&mutex);}
 void DownloadManager::cancel(int id){pthread_mutex_lock(&mutex);auto*j=findLocked(id);if(j&&j->state!=DownloadState::Complete){j->state=DownloadState::Cancelled;j->phase="Cancelled; files kept on disk";j->rate=0;++version;saveLocked();pthread_cond_broadcast(&changed);}pthread_mutex_unlock(&mutex);}
@@ -162,8 +246,8 @@ bool ok=source&&fetch(g.url,s,4*1024*1024,table->origin(source)+"/");auto found=
 portalNetworkTrace("game-page fetched game=%d source=%d ok=%d bytes=%zu links=%zu result=%s",g.id,source,ok?1:0,s.size(),found.size(),result.c_str());
 #endif
 pthread_mutex_lock(&mutex);if(sourceGame.id==g.id&&!discovery){links=found;sourceError=result=="ok"?"":result;sourceReady=true;}pthread_mutex_unlock(&mutex);}}
-void DownloadManager::loop(WorkerContext*worker){for(;;){pthread_mutex_lock(&mutex);int id=0,deleteId=0;while(!quitting){refreshLimitLocked();for(auto&j:jobs)if(j.deleteFiles&&j.state!=DownloadState::Active&&j.state!=DownloadState::Pausing){bool reserved=false;for(int i=0;i<workerCount;i++)if(workerContexts[i].deleteJobId==j.id)reserved=true;if(!reserved){deleteId=j.id;j.phase="Deleting downloaded files";worker->deleteJobId=deleteId;++version;saveLocked();break;}}if(deleteId)break;{const DownloadRow*pick=0;if(worker->index<activeLimit)for(auto&j:jobs)if(j.state==DownloadState::Queued&&(!pick||j.queueOrder<pick->queueOrder))pick=&j;if(pick)id=pick->id;}if(id)break;{struct timespec until;clock_gettime(CLOCK_REALTIME,&until);until.tv_sec+=2;pthread_cond_timedwait(&changed,&mutex,&until);}}if(quitting){pthread_mutex_unlock(&mutex);return;}
-    if(deleteId){auto*pending=findLocked(deleteId);std::string deleteDir=pending?pending->outputDir:defaultDownloadDir(root,deleteId);pthread_mutex_unlock(&mutex);bool ok=removeDownloadFiles(root,deleteId,deleteDir);int code=errno;pthread_mutex_lock(&mutex);auto*j=findLocked(deleteId);if(j){j->deleteFiles=false;j->rate=0;j->peers=0;if(ok){j->removed=true;j->state=DownloadState::Cancelled;j->phase="Removed; downloaded files deleted";j->error.clear();j->infoHash.clear();j->done=j->total=0;}else{j->state=DownloadState::Failed;j->phase="File deletion failed";j->error="Could not delete downloaded files: "+std::string(strerror(code));}++version;saveLocked();}worker->deleteJobId=0;pthread_cond_broadcast(&changed);pthread_mutex_unlock(&mutex);continue;}
+void DownloadManager::loop(WorkerContext*worker){for(;;){pthread_mutex_lock(&mutex);int id=0,deleteId=0;while(!quitting){refreshLimitLocked();for(auto&j:jobs)if(j.deleteFiles&&j.state!=DownloadState::Active&&j.state!=DownloadState::Pausing){bool reserved=false;for(int i=0;i<workerCount;i++)if(workerContexts[i].deleteJobId==j.id)reserved=true;if(!reserved){deleteId=j.id;j.phase=j.deleteAfterInstall?"Deleting installed download folder":"Deleting downloaded files";worker->deleteJobId=deleteId;++version;saveLocked();break;}}if(deleteId)break;{const DownloadRow*pick=0;if(worker->index<activeLimit)for(auto&j:jobs)if(j.state==DownloadState::Queued&&(!pick||j.queueOrder<pick->queueOrder))pick=&j;if(pick)id=pick->id;}if(id)break;{struct timespec until;clock_gettime(CLOCK_REALTIME,&until);until.tv_sec+=2;pthread_cond_timedwait(&changed,&mutex,&until);}}if(quitting){pthread_mutex_unlock(&mutex);return;}
+    if(deleteId){auto*pending=findLocked(deleteId);std::string deleteDir=pending?pending->outputDir:defaultDownloadDir(root,deleteId);bool installedCleanup=pending&&pending->deleteAfterInstall;pthread_mutex_unlock(&mutex);bool ok=installedCleanup?removeInstalledDownloadFolder(root,deleteId,deleteDir):removeDownloadFiles(root,deleteId,deleteDir);int code=errno;pthread_mutex_lock(&mutex);auto*j=findLocked(deleteId);if(j){j->deleteFiles=false;j->deleteAfterInstall=false;j->rate=0;j->peers=0;if(ok){j->removed=true;j->state=DownloadState::Cancelled;j->phase=installedCleanup?"Installed, files deleted":"Removed; downloaded files deleted";j->error.clear();j->infoHash.clear();j->done=j->total=0;installLog("Post-install folder deleted: job=%d",deleteId);}else if(installedCleanup){j->state=DownloadState::Complete;j->phase="Install cleanup failed";j->error="Could not delete the download folder (error "+std::to_string(code)+").";installLog("Post-install folder deletion failed: job=%d errno=%d",deleteId,code);}else{j->state=DownloadState::Failed;j->phase="File deletion failed";j->error="Could not delete downloaded files: "+std::string(strerror(code));}++version;saveLocked();}worker->deleteJobId=0;pthread_cond_broadcast(&changed);pthread_mutex_unlock(&mutex);continue;}
     auto*j=findLocked(id);DownloadRow job=*j;j->state=DownloadState::Active;j->phase="Fetching torrent file";j->error.clear();j->rate=0;worker->jobId=id;worker->seeding=false;worker->overLimit=false;worker->rateTime=secondsNow();worker->rateBytes=0;worker->rateValue=0;++version;saveLocked();pthread_mutex_unlock(&mutex);
     std::string path=root+"/torrents/"+std::to_string(id)+".torrent",dest=validDownloadDir(root,id,job.outputDir)?job.outputDir:defaultDownloadDir(root,id);auto parent=dest.substr(0,dest.rfind('/'));
     const auto base=parent.substr(0,parent.rfind('/'));
@@ -242,6 +326,15 @@ void DownloadManager::loop(WorkerContext*worker){for(;;){pthread_mutex_lock(&mut
             std::string contentName=job.title;const size_t release=contentName.rfind(" / ");if(release!=std::string::npos)contentName.resize(release);
             result=debridRun(*net,debrid,meta,path+".debrid",dest,&cb,contentName);}
         else result=torrent_run(path.c_str(),dest.c_str(),&cb);}
-    pthread_mutex_lock(&mutex);j=findLocked(id);bool cleanup=j&&j->deleteFiles;if(cleanup){j->state=DownloadState::Cancelled;j->phase="Deleting downloaded files";j->rate=0;j->peers=0;worker->jobId=0;worker->deleteJobId=id;saveLocked();++version;pthread_mutex_unlock(&mutex);bool ok=removeDownloadFiles(root,id,job.outputDir);int code=errno;pthread_mutex_lock(&mutex);j=findLocked(id);if(j){j->deleteFiles=false;if(ok){j->removed=true;j->state=DownloadState::Cancelled;j->phase="Removed; downloaded files deleted";j->error.clear();j->infoHash.clear();j->done=j->total=0;}else{j->state=DownloadState::Failed;j->phase="File deletion failed";j->error="Could not delete downloaded files: "+std::string(strerror(code));}saveLocked();++version;}worker->deleteJobId=0;pthread_cond_broadcast(&changed);pthread_mutex_unlock(&mutex);continue;}
+    pthread_mutex_lock(&mutex);j=findLocked(id);bool cleanup=j&&j->deleteFiles;
+    if(cleanup){
+        const bool installedCleanup=j->deleteAfterInstall;
+        j->state=DownloadState::Cancelled;j->phase=installedCleanup?"Deleting installed download folder":"Deleting downloaded files";
+        j->rate=0;j->peers=0;worker->jobId=0;worker->deleteJobId=id;saveLocked();++version;pthread_mutex_unlock(&mutex);
+        bool ok=installedCleanup?removeInstalledDownloadFolder(root,id,job.outputDir):removeDownloadFiles(root,id,job.outputDir);int code=errno;
+        pthread_mutex_lock(&mutex);j=findLocked(id);
+        if(j){j->deleteFiles=false;j->deleteAfterInstall=false;if(ok){j->removed=true;j->state=DownloadState::Cancelled;j->phase=installedCleanup?"Installed, files deleted":"Removed; downloaded files deleted";j->error.clear();j->infoHash.clear();j->done=j->total=0;if(installedCleanup)installLog("Post-install folder deleted: job=%d",id);}else if(installedCleanup){j->state=DownloadState::Complete;j->phase="Install cleanup failed";j->error="Could not delete the download folder (error "+std::to_string(code)+").";installLog("Post-install folder deletion failed: job=%d errno=%d",id,code);}else{j->state=DownloadState::Failed;j->phase="File deletion failed";j->error="Could not delete downloaded files: "+std::string(strerror(code));}saveLocked();++version;}
+        worker->deleteJobId=0;pthread_cond_broadcast(&changed);pthread_mutex_unlock(&mutex);continue;
+    }
     if(j){if(result==3){j->state=DownloadState::System;j->phase="Queued in PS4 Notifications -> Downloads";j->stalls=0;j->queueOrder=0;}else if(worker->seeding&&j->state==DownloadState::Complete)j->phase=stateName(j->state);else if(j->state==DownloadState::Pausing){j->state=DownloadState::Paused;j->phase="Paused";}else if(j->state==DownloadState::Active){const bool stalled=result==2&&!quitting&&!isDiagnosticTorrent(j->url),limited=worker->overLimit&&!quitting;j->state=quitting||stalled||limited?DownloadState::Queued:result==0?DownloadState::Complete:result==1?DownloadState::Paused:DownloadState::Failed;j->phase=isDiagnosticTorrent(j->url)&&j->done?"Connection test passed: received a verified piece from a peer":stateName(j->state);if(limited)j->phase="Waiting: the active download limit was lowered";else if(stalled){j->queueOrder=nextQueueOrder++;++j->stalls;j->phase="No seeders; moved to the back of the queue (attempt "+std::to_string(j->stalls)+")";}else if(result==2)j->state=DownloadState::Failed;if(j->state==DownloadState::Complete)j->stalls=0,j->queueOrder=0;}j->rate=0;j->peers=0;saveLocked();++version;}worker->jobId=0;worker->overLimit=false;pthread_cond_broadcast(&changed);pthread_mutex_unlock(&mutex);
 }}

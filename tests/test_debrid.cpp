@@ -35,7 +35,7 @@ struct Script {
     std::map<std::string, std::string> responseHeaders;
     std::function<std::string(const Call&, int&)> answer;
     bool headOk = true, queueOk = true;
-    int headStatus = 200, rangeReads = 0;
+    int headStatus = 200, headReads = 0, rangeReads = 0;
     std::string queuedUrl, queuedContentId, queuedContentName;
     uint64_t queuedSize = 0;
     std::vector<std::string> logs;
@@ -68,6 +68,7 @@ DebridNet network()
     };
     net.head = [](const std::string& url, std::map<std::string, std::string>& headers, int& status, std::string& why) {
         std::lock_guard<std::mutex> guard(script->lock);
+        ++script->headReads;
         script->calls.push_back({"HEAD", url, "", {}});
         headers = script->responseHeaders;
         status = script->headStatus;
@@ -319,7 +320,7 @@ int main()
 
     // Resolved Real-Debrid packages are probed and handed to the native
     // downloader; a failed registration and archive files stay in the app.
-    for (int scenario = 0; scenario < 5; ++scenario) {
+    for (int scenario = 0; scenario < 6; ++scenario) {
         Script s;
         script = &s;
         s.interruptions = 0;
@@ -327,6 +328,7 @@ int main()
         const bool archive = scenario == 2;
         const bool urlOnlyName = scenario == 3;
         const bool extensionless = scenario == 4;
+        const bool internalOnly = scenario == 5;
         const std::string fileName = archive ? "game.zip" : "game.pkg";
         const std::string listedName = scenario == 0 || urlOnlyName || extensionless ? "unknown" : fileName;
         const std::string url = archive ? "https://dl.rd/game.zip" :
@@ -371,20 +373,24 @@ int main()
         unlink(state.c_str());
         unlink((dir + "/" + fileName).c_str());
         torrent_callbacks cb = callbacks();
+        torrent_options options = {};
+        options.package_source = internalOnly ? 0 : 1;
+        cb.options = &options;
         const int result = debridRun(net, debridConfig("build/debrid-test"), meta, state, dir, &cb, "GT Sport");
         if (scenario == 0 || urlOnlyName || extensionless) {
             assert(result == 3 && s.queuedUrl == url && s.queuedContentId == contentId);
             assert(s.queuedContentName == "GT Sport" && s.queuedSize == 1024 && s.rangeReads == 1);
+            assert(s.headReads == 1);
             assert(access((dir + "/" + fileName).c_str(), F_OK) != 0);
             assert(s.phase == "Queued in PS4 Notifications -> Downloads");
             assert(std::any_of(s.logs.begin(), s.logs.end(), [&](const std::string& line) {
-                return line.find(std::string("filename='") + (extensionless ? "unknown" : "game.pkg") +
-                                "' extension=.pkg packageSize=1024 Content-ID=" +
+                return line.find("Real-Debrid PKG ready for SceBgft: filename='") != std::string::npos &&
+                       line.find("' extension=.pkg packageSize=1024 Content-ID=" +
                                 contentId) != std::string::npos;
             }));
         } else {
-            assert(result == 0 && (archive ? s.queuedUrl.empty() : s.queuedUrl == url) &&
-                   s.rangeReads == 1);
+            assert(result == 0 && (archive || internalOnly ? s.queuedUrl.empty() : s.queuedUrl == url) &&
+                   s.rangeReads == (archive || internalOnly ? 0 : 1));
             assert(readFile(dir + "/" + fileName) == package);
             if (scenario == 1) {
                 assert(std::any_of(s.logs.begin(), s.logs.end(), [](const std::string& line) {
@@ -392,6 +398,12 @@ int main()
                            line.find("scripted BGFT registration failure") != std::string::npos;
                 }));
             }
+        }
+        if (internalOnly) {
+            assert(s.queuedUrl.empty() && s.headReads == 1 && s.rangeReads == 0);
+            assert(std::any_of(s.logs.begin(), s.logs.end(), [](const std::string& line) {
+                return line == "Debrid: downloading with the NULL_store downloader";
+            }));
         }
         unlink(state.c_str());
         unlink((dir + "/" + fileName).c_str());
@@ -459,14 +471,14 @@ int main()
                            }));
         const size_t parts = static_cast<size_t>((size + 32ull * 1024 * 1024 - 1) / (32ull * 1024 * 1024));
         assert(std::any_of(s.logs.begin(), s.logs.end(), [&](const std::string& line) {
-            return line == "download mode=parallel size=" + std::to_string(size) +
+            return line == "Debrid: download mode=parallel size=" + std::to_string(size) +
                            " parts=" + std::to_string(parts);
         }));
         assert(std::any_of(s.logs.begin(), s.logs.end(), [](const std::string& line) {
             return line.find("native resource error code=0x809517D5; stream limit 8 -> 7") != std::string::npos;
         }));
         assert(std::any_of(s.logs.begin(), s.logs.end(), [](const std::string& line) {
-            return line.find("stream ") == 0 && line.find(" part 1 ") != std::string::npos &&
+            return line.find("Debrid: stream ") == 0 && line.find(" part 1 ") != std::string::npos &&
                    line.find(" MB/s") != std::string::npos;
         }));
         assert(std::none_of(s.logs.begin(), s.logs.end(), [&](const std::string& line) {
