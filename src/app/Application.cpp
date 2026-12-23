@@ -184,6 +184,12 @@ bool Application::init()
     pad_.init();
 
     installer_ = std::make_unique<PackageInstaller>(data_, ps4InstallBackend());
+    archiveExtractor_ = std::make_unique<ArchiveExtractor>(data_);
+    archiveExtractorReady_ = archiveExtractor_->start();
+    if (!archiveExtractorReady_) {
+        installLog("Archive extraction worker could not start");
+        ui_->notice = "Archive extraction worker could not start.";
+    }
     refresh_ = std::make_unique<CatalogRefresh>(data_);
     displayedSources_ = sourceSnapshot();
     NS_LOG_INFO("Startup ready to draw the cached catalogue");
@@ -436,7 +442,7 @@ void Application::handleRequests()
         ui.installScanRequest = false;
         if (!installerReady_) installerReady_ = installer_->start();
         if (installerReady_) {
-            installer_->scan(ui.installJob, ui.installPath);
+            installer_->scan(ui.installJob, ui.installPath, ui.torrent.choice[TORRENT_EXTRACT_ARCHIVES] != 0);
         } else {
             ui.installLoading = false;
             ui.installError = "Installer worker could not start. Restart NULL_store.";
@@ -450,6 +456,30 @@ void Application::handleRequests()
             else
                 installer_->submit(ui.packages[ui.installSelected].path);
         }
+    }
+    if (ui.installAllRequest) {
+        ui.installAllRequest = false;
+        if (installerReady_) installer_->submitAll(ui.installJob);
+    }
+    if (ui.installContinueRequest) {
+        ui.installContinueRequest = false;
+        if (installerReady_) installer_->continueInstallAll();
+    }
+    if (ui.installCancelRemainingRequest) {
+        ui.installCancelRemainingRequest = false;
+        if (installerReady_) installer_->cancelRemaining();
+    }
+    if (ui.archivePauseRequest) {
+        ui.archivePauseRequest = false;
+        if (archiveExtractorReady_) {
+            ArchiveProgress progress;
+            if (archiveExtractor_->snapshot(ui.archiveRequestJob, progress))
+                archiveExtractor_->setPaused(ui.archiveRequestJob, progress.state != ArchiveState::Paused);
+        }
+    }
+    if (ui.archiveCancelRequest) {
+        ui.archiveCancelRequest = false;
+        if (archiveExtractorReady_) archiveExtractor_->cancel(ui.archiveRequestJob);
     }
 
     if (ui.downloadRequest) {
@@ -547,7 +577,7 @@ void Application::syncWorkers()
             ui.notice = error.empty() ? "Download worker removed. Downloads continue while the store is open." : error;
         }
     }
-    if (installerReady_) installer_->snapshot(installVersion_, ui.packages, ui.installLoading, ui.installError);
+    if (installerReady_) installer_->snapshot(installVersion_, ui.packages, ui.installLoading, ui.installError,&ui.installBatch);
 
     std::vector<TorrentLink> found;
     std::string sourceTitle, sourceError;
@@ -568,6 +598,47 @@ void Application::syncWorkers()
     }
     if (downloads_->snapshot(downloadVersion_, ui.jobs)) {
         ui.hideDeletedJobs();
+    }
+    ui.archiveProgress.clear();
+    if (archiveExtractorReady_) {
+        const int extractionMode = ui.torrent.choice[TORRENT_EXTRACT_ARCHIVES];
+        for (auto& job : ui.jobs) {
+            if (job.state != DownloadState::Complete) continue;
+            const std::string directory = validDownloadDir(data_, job.id, job.outputDir)
+                                              ? job.outputDir
+                                              : defaultDownloadDir(data_, job.id);
+            if (extractionMode != 0 &&
+                (!archiveExtractorReady_ || !archiveExtractor_->enqueue(job.id, directory, extractionMode))) {
+                job.error = "Archive extraction could not start for this download folder.";
+                ArchiveProgress failed;
+                failed.state = ArchiveState::Failed;
+                failed.error = job.error;
+                ui.archiveProgress[job.id] = std::move(failed);
+                installLog("Archive extraction queue rejected: job=%d reason=%s", job.id,
+                           archiveExtractorReady_ ? "invalid folder or mode" : "worker unavailable");
+                continue;
+            }
+            ArchiveProgress progress;
+            if (!archiveExtractor_->snapshot(job.id, progress)) continue;
+            ui.archiveProgress[job.id] = progress;
+            if (progress.state == ArchiveState::Queued || progress.state == ArchiveState::Extracting) {
+                job.phase = trf("Extracting {0}/{1}", std::to_string(progress.entriesDone),
+                                std::to_string(progress.entriesTotal));
+            } else if (progress.state == ArchiveState::Paused) {
+                job.phase = trf("Extraction paused {0}/{1}", std::to_string(progress.entriesDone),
+                                std::to_string(progress.entriesTotal));
+            } else if (progress.state == ArchiveState::Complete) {
+                if (progress.entriesTotal != 0) job.phase = tr("Archives extracted");
+                if (progress.entriesTotal != 0 && ui.installPicker && ui.installJob == job.id && installerReady_ &&
+                    archiveScanNotified_.insert(job.id).second) {
+                    installer_->scan(job.id, directory, true);
+                }
+            } else if (progress.state == ArchiveState::Cancelled) {
+                job.phase = "Extraction cancelled";
+            } else if (progress.state == ArchiveState::Failed) {
+                job.error = progress.error;
+            }
+        }
     }
 
     // Title IDs the cover cache read from the sources' game pages, passed on

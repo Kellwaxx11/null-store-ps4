@@ -102,6 +102,8 @@ Console testing has been performed on PS4 system software **13.00** with HEN act
 
 The store package includes the worker. Install and start it from **Downloads → L3** to continue a transfer after closing the store. Foreground downloads work with the store alone.
 
+Completed downloads can optionally extract `.rar`, `.zip` and `.7z` archives into their own download folder. Choose **Off**, **Extract**, or **Extract and delete the archive** in Torrent client settings. Extraction runs separately from downloads, can be paused or cancelled in the Downloads row, and records completed files so a later app launch can resume without extracting those files again. Unsafe paths, links and special files in an archive are rejected.
+
 ## Disclaimer
 
 NULL_store is a BitTorrent client for listings from third-party sites. This project publishes the app and its optional background service; it does not host, store, or distribute game files through this repository or a NULL_store server.
@@ -123,5 +125,7 @@ Thanks to notnameddev for phone-based catalogue setup, and to everyone who teste
 Trailer playback uses [FFmpeg 8.1.3](https://ffmpeg.org/releases/ffmpeg-8.1.3.tar.xz) for H.264 video and AAC audio. The package includes the [LGPL notice](assets/licenses/FFmpeg-LGPL-2.1.txt).
 
 The store renders with the precompiled Piglet shader binaries of the SDL2 PS4 port by cpasjuste, under the zlib license ([notice](third_party/piglet_shaders/LICENSE-SDL.txt)), and uses the public-domain [stb](third_party/stb/LICENSE) libraries for images and fonts. WebP artwork is decoded with [libwebp](third_party/libwebp/README.nullstore.txt) 1.4.0, under its [BSD license](third_party/libwebp/COPYING). Letters the store's ABeeZee font lacks (Turkish ğ, ş, İ) come from the Inter font, under the SIL Open Font License ([license](assets/LICENSE-font-fallback.txt)).
+
+Archive extraction uses libarchive 3.8.1 (BSD 2-Clause, including its RAR readers), zlib 1.3.1 (zlib license), and liblzma 5.6.4 (0BSD). Their license texts are included in `third_party/libarchive/LICENSE`, `third_party/zlib/LICENSE`, and `third_party/xz/LICENSE`.
 
 [Latest release checksums](../../releases/latest/download/SHA256SUMS.txt)

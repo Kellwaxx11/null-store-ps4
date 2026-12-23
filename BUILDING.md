@@ -26,7 +26,9 @@ make eboot OO_PS4_TOOLCHAIN=D:/path/to/OpenOrbis-PS4-Toolchain
 | `src/platform/host` | Software render backend for the PC preview |
 | `src/input`, `src/core` | Controller actions and key-repeat, geometry, log |
 | `src/*.cpp`, `src/*.h`, `src/torrent/*.c` | Catalogue sources, downloads, installer, background service, and the torrent engine (one module per file) |
-| `third_party` | Piglet shader binaries (SDL2 PS4 port, zlib licence), stb, libwebp's decoder, BearSSL (MIT) and the `net` transport (OpenOrbis patterns) used by the PlayStation Store DNS bypass |
+| `third_party` | Piglet shader binaries (SDL2 PS4 port, zlib licence), stb, libwebp's decoder, BearSSL (MIT), and the `net` transport used by the PlayStation Store DNS bypass. Archive extraction vendors libarchive 3.8.1 (BSD 2-Clause), zlib 1.3.1 (zlib licence), and liblzma 5.6.4 (0BSD); their license texts are beside the sources. |
+
+Archive extraction is built from the vendored sources with the normal PS4 build; it does not require installing another library or build tool.
 
 The store draws with Piglet, the console's OpenGL ES 2.0 implementation (`libScePigletv2VSH`). Retail firmware has no shader compiler, so the renderer links the precompiled shader pair in `third_party/piglet_shaders`. Everything on screen is a textured quad with premultiplied alpha, collected per frame and drawn with one call per texture run.
 

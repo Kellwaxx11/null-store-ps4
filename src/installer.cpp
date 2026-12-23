@@ -10,6 +10,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <ctime>
+#include <set>
 static uint32_t big32(const unsigned char*p){return uint32_t(p[0])<<24|uint32_t(p[1])<<16|uint32_t(p[2])<<8|p[3];}
 static uint64_t big64(const unsigned char*p){return uint64_t(big32(p))<<32|big32(p+4);}
 bool inspectPackage(const std::string&path,InstallPackage&pkg,std::string&error){
@@ -57,8 +58,25 @@ static std::vector<InstallPackage> prepareWorker(const std::string& root, std::s
     return {pkg};
 }
 static void scanDir(const std::string&path,int job,std::vector<InstallPackage>&v,std::string&error,int depth,int&entries){if(depth>16||entries>8192||v.size()>=128)return;struct stat root;if(portalPathInfo(path.c_str(),&root)||!S_ISDIR(root.st_mode))return;DIR*d=opendir(path.c_str());if(!d){error="Cannot read downloaded files";return;}while(auto*e=readdir(d)){std::string name=e->d_name;if(name=="."||name=="..")continue;if(++entries>8192)break;std::string p=path+"/"+name;struct stat st;if(portalPathInfo(p.c_str(),&st))continue;if(S_ISDIR(st.st_mode))scanDir(p,job,v,error,depth+1,entries);else if(S_ISREG(st.st_mode)&&name.size()>4&&lower(name.substr(name.size()-4))==".pkg"){InstallPackage pkg;std::string why;if(inspectPackage(p,pkg,why)){pkg.jobId=job;v.push_back(pkg);}else error=name+": "+why;}}closedir(d);}
-std::vector<InstallPackage> scanPackages(const std::string&root,int job,const std::string&downloadDir,std::string&error){std::vector<InstallPackage>v;int entries=0;if(job<=0||!validDownloadDir(root,job,downloadDir)||!downloadDirectoryChain(downloadDir)){error="Select a valid completed download first";installLog("scan packages rejected: job=%d path=%s",job,downloadDir.c_str());return v;}std::string path=downloadDir;installLog("scan packages begin: job=%d path=%s",job,path.c_str());scanDir(path,job,v,error,0,entries);std::sort(v.begin(),v.end(),[](const InstallPackage&a,const InstallPackage&b){return lower(a.name)<lower(b.name);});if(v.empty()&&error.empty())error="No complete .pkg files found. Archives must be extracted first.";installLog("scan packages complete: job=%d entries=%d packages=%zu error=%s",job,entries,v.size(),error.c_str());return v;}
-std::vector<InstallPackage> scanPackages(const std::string&root,int job,std::string&error){return scanPackages(root,job,defaultDownloadDir(root,job),error);}
+static bool baseGame(const InstallPackage&pkg){return !pkg.patch&&pkg.contentType==0x1b;}
+static bool packageNameLess(const InstallPackage&a,const InstallPackage&b){const auto left=lower(a.name),right=lower(b.name);return left==right?a.name<b.name:left<right;}
+static void orderPackages(std::vector<InstallPackage>&packages){
+    std::map<std::string,std::string>baseNames;
+    for(const auto&pkg:packages)if(baseGame(pkg))baseNames[pkg.titleId]=lower(pkg.name);
+    std::stable_sort(packages.begin(),packages.end(),[&](const InstallPackage&a,const InstallPackage&b){
+        const int groupA=baseGame(a)?0:a.patch?1:2,groupB=baseGame(b)?0:b.patch?1:2;
+        if(groupA!=groupB)return groupA<groupB;
+        if(groupA!=1)return packageNameLess(a,b);
+        const auto baseA=baseNames.find(a.titleId),baseB=baseNames.find(b.titleId);
+        const bool hasBaseA=baseA!=baseNames.end(),hasBaseB=baseB!=baseNames.end();
+        if(hasBaseA!=hasBaseB)return hasBaseA;
+        if(hasBaseA&&baseA->second!=baseB->second)return baseA->second<baseB->second;
+        if(!hasBaseA&&a.titleId!=b.titleId)return a.titleId<b.titleId;
+        return packageNameLess(a,b);
+    });
+}
+std::vector<InstallPackage> scanPackages(const std::string&root,int job,const std::string&downloadDir,std::string&error,bool extractArchives){std::vector<InstallPackage>v;int entries=0;if(job<=0||!validDownloadDir(root,job,downloadDir)||!downloadDirectoryChain(downloadDir)){error="Select a valid completed download first";installLog("scan packages rejected: job=%d path=%s",job,downloadDir.c_str());return v;}std::string path=downloadDir;installLog("scan packages begin: job=%d path=%s",job,path.c_str());scanDir(path,job,v,error,0,entries);orderPackages(v);if(v.empty()&&error.empty())error=extractArchives?"No complete .pkg files found.":"No complete .pkg files found. Archives must be extracted first.";installLog("scan packages complete: job=%d entries=%d packages=%zu error=%s",job,entries,v.size(),error.c_str());return v;}
+std::vector<InstallPackage> scanPackages(const std::string&root,int job,std::string&error,bool extractArchives){return scanPackages(root,job,defaultDownloadDir(root,job),error,extractArchives);}
 static std::string cleanInstall(std::string s){for(char&c:s)if(c=='\t'||c=='\r'||c=='\n')c=' ';return s;}
 PackageInstaller::PackageInstaller(std::string p,InstallBackend b,bool allowWorker):root(p),backend(b),workerPackages(allowWorker){pthread_mutex_init(&mutex,0);pthread_cond_init(&changed,0);auto raw=loadQueue(root+"/installs.tsv");size_t p0=0;while(p0<raw.size()&&tasks.size()<256){auto end=raw.find('\n',p0);if(end==std::string::npos)break;auto line=raw.substr(p0,end-p0);p0=end+1;std::vector<std::string>f;size_t k=0;for(;;){auto e=line.find('\t',k);f.push_back(line.substr(k,e-k));if(e==std::string::npos)break;k=e+1;}if(f.size()!=9)continue;InstallPackage t;t.jobId=atoi(f[0].c_str());t.path=migratedDownloadPath(root,f[1]);t.name=f[2];t.contentId=f[3];t.bytes=strtoull(f[4].c_str(),0,10);t.taskId=atoi(f[5].c_str());int state=atoi(f[6].c_str());t.percent=std::max(-1,std::min(100,atoi(f[7].c_str())));t.note=f[8];bool safe=!downloadJobDirFromFile(root,t.jobId,t.path).empty();if(t.jobId<0)continue;if(t.jobId==0)safe=f[0]=="0"&&(t.path==workerPath(root)||t.path==root+"/bundled-download-worker.pkg")&&t.contentId==workerContentId;if(!safe||state<0||state>6||t.taskId<0)continue;t.titleId=t.contentId.size()==36?t.contentId.substr(7,9):"";t.state=InstallState(state);if(t.state==InstallState::Error&&t.note.find("System task registered, but its recovery record") == 0){t.state=InstallState::Installing;t.percent=-1;t.note="Installing";}tasks.push_back(t);}}
 PackageInstaller::~PackageInstaller(){pthread_mutex_lock(&mutex);quitting=true;pthread_cond_broadcast(&changed);pthread_mutex_unlock(&mutex);if(started)pthread_join(worker,0);pthread_cond_destroy(&changed);pthread_mutex_destroy(&mutex);}
@@ -73,10 +91,72 @@ bool PackageInstaller::saveLocked(){std::string s;for(auto&t:tasks)s+=std::to_st
     return ok;
 }
 void PackageInstaller::updateViewLocked(){for(auto&v:view)for(auto&t:tasks)if(v.path==t.path)v=t;++version;}
+void PackageInstaller::cancelBatchLocked(){
+    batchActive=false;batchPaused=false;batchCancelled=true;batchFinished=false;batchWaitingTask=-1;
+    for(const auto&request:requests)if(request.batchRequest)for(auto&pkg:view)if(pkg.path==request.path){pkg.state=InstallState::Ready;pkg.note=pkg.patch?"Update package; base game required":"Ready to install";}
+    requests.erase(std::remove_if(requests.begin(),requests.end(),[](const InstallPackage&pkg){return pkg.batchRequest;}),requests.end());
+    ++version;
+}
+bool PackageInstaller::queueNextBatchLocked(){
+    while(batchActive&&batchNext<batchPaths.size()){
+        const std::string path=batchPaths[batchNext++];
+        auto found=std::find_if(view.begin(),view.end(),[&](const InstallPackage&pkg){return pkg.path==path;});
+        if(found==view.end()||found->jobId!=batchJob||
+           !pathInsideDownloadDir(root,batchJob,scanDir,path)||
+           found->state==InstallState::Registering||found->state==InstallState::Registered||
+           found->state==InstallState::Installing||found->state==InstallState::Complete||
+           (found->taskId>=0&&found->state!=InstallState::Error&&found->state!=InstallState::Unavailable)){
+            installLog("Install all skip: job=%d package=%s reason=already handed off or outside job folder",batchJob,
+                       found==view.end()?"unknown":found->name.c_str());
+            continue;
+        }
+        InstallPackage request=*found;request.batchRequest=true;request.state=InstallState::Registering;
+        request.note="Preparing system installation";requests.push_back(request);
+        found->state=InstallState::Registering;found->note=request.note;
+        batchPosition=batchNext;batchWaitingTask=-1;viewError.clear();++version;
+        installLog("Install all submit: job=%d package=%s step=%zu/%zu",batchJob,found->name.c_str(),batchPosition,batchTotal);
+        pthread_cond_signal(&changed);
+        return true;
+    }
+    if(batchActive){
+        batchActive=false;batchPaused=false;batchFinished=true;batchPosition=batchTotal;batchWaitingTask=-1;
+        installLog("Install all complete: job=%d packages=%zu",batchJob,batchTotal);++version;
+    }
+    return false;
+}
 void PackageInstaller::scan(int job){scan(job,defaultDownloadDir(root,job));}
-void PackageInstaller::scan(int job,const std::string&dir){pthread_mutex_lock(&mutex);scanJob=viewJob=job;scanDir=dir;scanPending=loading=true;view.clear();viewError.clear();++version;pthread_cond_signal(&changed);pthread_mutex_unlock(&mutex);}
-void PackageInstaller::submit(const std::string&path){pthread_mutex_lock(&mutex);for(auto&p:view)if(p.path==path){if(p.state==InstallState::Registering||(p.taskId>=0&&p.state!=InstallState::Error&&p.state!=InstallState::Unavailable)){viewError="Already handed to the system installer. Check PS4 Notifications.";++version;break;}bool duplicate=busyPath==path||std::find_if(requests.begin(),requests.end(),[&](const InstallPackage&r){return r.path==path;})!=requests.end();if(!duplicate){requests.push_back(p);p.state=InstallState::Registering;p.note="Preparing system installation";++version;pthread_cond_signal(&changed);}break;}pthread_mutex_unlock(&mutex);}
-bool PackageInstaller::snapshot(uint64_t&v,std::vector<InstallPackage>&out,bool&busy,std::string&error){pthread_mutex_lock(&mutex);bool changed=v!=version;if(changed){out=view;busy=loading;error=viewError;if(error.empty()&&journalDirty)error="Installation continues. Keep NULL_store open while its progress record is being saved.";v=version;}pthread_mutex_unlock(&mutex);return changed;}
+void PackageInstaller::scan(int job,const std::string&dir,bool extractArchives){pthread_mutex_lock(&mutex);if(batchActive||batchPaused)cancelBatchLocked();scanJob=viewJob=job;scanDir=dir;scanArchivesEnabled=extractArchives;scanPending=loading=true;view.clear();viewError.clear();++version;pthread_cond_signal(&changed);pthread_mutex_unlock(&mutex);}
+void PackageInstaller::submit(const std::string&path){pthread_mutex_lock(&mutex);if(batchActive){viewError="Install all is active. Cancel the remaining packages before installing one separately.";++version;pthread_mutex_unlock(&mutex);return;}for(auto&p:view)if(p.path==path){if(p.state==InstallState::Registering||(p.taskId>=0&&p.state!=InstallState::Error&&p.state!=InstallState::Unavailable)){viewError="Already handed to the system installer. Check PS4 Notifications.";++version;break;}bool duplicate=busyPath==path||std::find_if(requests.begin(),requests.end(),[&](const InstallPackage&r){return r.path==path;})!=requests.end();if(!duplicate){requests.push_back(p);p.state=InstallState::Registering;p.note="Preparing system installation";++version;pthread_cond_signal(&changed);}break;}pthread_mutex_unlock(&mutex);}
+void PackageInstaller::submitAll(int job){
+    pthread_mutex_lock(&mutex);
+    if(loading||job<=0||job!=viewJob||batchActive||batchPaused||!busyPath.empty()||!requests.empty()){
+        viewError="Wait for the current installation to finish before starting Install all.";++version;
+        pthread_mutex_unlock(&mutex);return;
+    }
+    batchPaths.clear();std::set<std::string>baseIds;
+    for(const auto&pkg:view)if(pkg.jobId==job&&baseGame(pkg))baseIds.insert(pkg.titleId);
+    for(const auto&pkg:view){
+        if(pkg.jobId!=job||pkg.state==InstallState::Registering||pkg.state==InstallState::Registered||
+           pkg.state==InstallState::Installing||pkg.state==InstallState::Complete||
+           (pkg.taskId>=0&&pkg.state!=InstallState::Error&&pkg.state!=InstallState::Unavailable))continue;
+        if(!pathInsideDownloadDir(root,job,scanDir,pkg.path)){
+            installLog("Install all skip: job=%d package=%s reason=outside job folder",job,pkg.name.c_str());continue;
+        }
+        if(pkg.patch&&!baseIds.count(pkg.titleId))
+            installLog("Install all patch without base in job=%d: %s title=%s; attempting because the base may already be installed",
+                       job,pkg.name.c_str(),pkg.titleId.c_str());
+        batchPaths.push_back(pkg.path);
+    }
+    batchJob=job;batchNext=batchPosition=0;batchTotal=batchPaths.size();batchWaitingTask=-1;
+    batchActive=batchTotal>0;batchPaused=batchFinished=batchCancelled=false;batchFailedPath.clear();viewError.clear();
+    installLog("Install all start: job=%d packages=%zu",job,batchTotal);
+    if(!batchActive){batchFinished=true;viewError="No packages are ready to install.";installLog("Install all empty: job=%d",job);}
+    else queueNextBatchLocked();
+    pthread_mutex_unlock(&mutex);
+}
+void PackageInstaller::continueInstallAll(){pthread_mutex_lock(&mutex);if(batchActive&&batchPaused){batchPaused=false;batchFailedPath.clear();viewError.clear();installLog("Install all continue: job=%d next=%zu/%zu",batchJob,batchNext+1,batchTotal);queueNextBatchLocked();}pthread_mutex_unlock(&mutex);}
+void PackageInstaller::cancelRemaining(){pthread_mutex_lock(&mutex);if(batchActive||batchPaused){installLog("Install all cancel remaining: job=%d next=%zu/%zu",batchJob,batchNext,batchTotal);cancelBatchLocked();}pthread_mutex_unlock(&mutex);}
+bool PackageInstaller::snapshot(uint64_t&v,std::vector<InstallPackage>&out,bool&busy,std::string&error,InstallBatchProgress*batch){pthread_mutex_lock(&mutex);bool changed=v!=version;if(changed){out=view;busy=loading;error=viewError;if(error.empty()&&journalDirty)error="Installation continues. Keep NULL_store open while its progress record is being saved.";v=version;}if(batch){batch->active=batchActive;batch->paused=batchPaused;batch->finished=batchFinished;batch->cancelled=batchCancelled;batch->position=batchPosition;batch->total=batchTotal;batch->failedPath=batchFailedPath;}pthread_mutex_unlock(&mutex);return changed;}
 void PackageInstaller::checkWorker() {
     pthread_mutex_lock(&mutex);
     checkWorkerPending = workerPackages && backend.checkWorker;
@@ -150,7 +230,7 @@ void PackageInstaller::loop(){for(;;){pthread_mutex_lock(&mutex);if(quitting){pt
         pthread_mutex_unlock(&mutex);
         continue;
     }
-    if(scanPending){int job=scanJob;std::string dir=scanDir;scanPending=false;pthread_mutex_unlock(&mutex);std::string error;auto found=workerPackages&&job==0&&dir.empty()?prepareWorker(root,error):scanPackages(root,job,dir,error);pthread_mutex_lock(&mutex);if(viewJob==job&&scanDir==dir){
+    if(scanPending){int job=scanJob;std::string dir=scanDir;bool extractArchives=scanArchivesEnabled;scanPending=false;pthread_mutex_unlock(&mutex);std::string error;auto found=workerPackages&&job==0&&dir.empty()?prepareWorker(root,error):scanPackages(root,job,dir,error,extractArchives);pthread_mutex_lock(&mutex);if(viewJob==job&&scanDir==dir){
         // An explicit worker installation can be repeated after the user removes it in system settings.
         if(job==0&&!found.empty()){
             auto finished=std::remove_if(tasks.begin(),tasks.end(),[&](const InstallPackage& t){
@@ -163,6 +243,7 @@ void PackageInstaller::loop(){for(;;){pthread_mutex_lock(&mutex);if(quitting){pt
         InstallPackage request=requests.front();requests.erase(requests.begin());std::string path=request.path;busyPath=path;int job=request.jobId;
         pthread_mutex_unlock(&mutex);
         InstallPackage pkg;std::string error;bool reused=request.taskId>=0,alreadyComplete=false,ok=false;
+        pkg.batchRequest=request.batchRequest;
         if(reused){
             pkg=request;int percent=pkg.percent;
             ok=backend.pollTask&&backend.pollTask(pkg.taskId,percent,alreadyComplete,error);pkg.percent=percent;
@@ -193,15 +274,26 @@ void PackageInstaller::loop(){for(;;){pthread_mutex_lock(&mutex);if(quitting){pt
         if(ok){
             if (alreadyComplete && pkg.verifiedWorkerInstall) workerInstallConfirmedThisSession = true;
             viewError.clear();for(auto&t:tasks)if(t.taskId==pkg.taskId){t.state=alreadyComplete?InstallState::Complete:InstallState::Installing;t.percent=alreadyComplete?100:std::max(-1,std::min(99,pkg.percent));t.note=alreadyComplete?"Installed":"Installing";}saveLocked();
+            if(request.batchRequest&&batchActive){
+                if(alreadyComplete){batchWaitingTask=-1;queueNextBatchLocked();}
+                else batchWaitingTask=pkg.taskId;
+            }
         }else{
             viewError=error.empty()?"Could not install this package":error;
             for(auto&v:view)if(v.path==path){v.state=InstallState::Error;v.note=viewError;}
             for(auto&t:tasks)if(t.path==path){t.state=InstallState::Error;t.note=viewError;}saveLocked();
+            if(request.batchRequest&&batchActive){batchPaused=true;batchWaitingTask=-1;batchFailedPath=path;
+                installLog("Install all paused: job=%d package=%s error=%s",batchJob,pkg.name.c_str(),viewError.c_str());}
         }
         busyPath.clear();updateViewLocked();pthread_mutex_unlock(&mutex);continue;
     }
     // Only IDs created by Portal are polled; never adopt a task by content ID.
     std::vector<InstallPackage>poll;for(auto&t:tasks)if((workerPackages||t.jobId>0)&&(t.state==InstallState::Registered||t.state==InstallState::Installing||t.state==InstallState::Unavailable))poll.push_back(t);pthread_mutex_unlock(&mutex);
-    for(auto&t:poll){std::string error;bool ok=true;if(t.state==InstallState::Registered)ok=backend.resumeTask?backend.resumeTask(t.taskId,error):backend.startTask&&backend.startTask(t.taskId,error);int percent=t.percent;bool complete=false;if(ok)ok=backend.pollTask&&backend.pollTask(t.taskId,percent,complete,error);pthread_mutex_lock(&mutex);for(auto&owned:tasks)if(owned.taskId==t.taskId){InstallState state=!ok?InstallState::Unavailable:complete?InstallState::Complete:InstallState::Installing;int value=complete?100:std::max(-1,std::min(99,percent));std::string note=!ok?error:complete?"Installed":"Installing";bool changed=owned.state!=state||owned.percent!=value||owned.note!=note;owned.state=state;owned.percent=value;owned.note=note;if(changed){if (complete && ok && owned.verifiedWorkerInstall) workerInstallConfirmedThisSession = true;saveLocked();updateViewLocked();}break;}pthread_mutex_unlock(&mutex);}
+    for(auto&t:poll){std::string error;bool ok=true;if(t.state==InstallState::Registered)ok=backend.resumeTask?backend.resumeTask(t.taskId,error):backend.startTask&&backend.startTask(t.taskId,error);int percent=t.percent;bool complete=false;if(ok)ok=backend.pollTask&&backend.pollTask(t.taskId,percent,complete,error);pthread_mutex_lock(&mutex);for(auto&owned:tasks)if(owned.taskId==t.taskId){const bool batchTask=owned.batchRequest;InstallState state=!ok?(batchTask?InstallState::Error:InstallState::Unavailable):complete?InstallState::Complete:InstallState::Installing;int value=complete?100:std::max(-1,std::min(99,percent));std::string note=!ok?error:complete?"Installed":"Installing";bool changed=owned.state!=state||owned.percent!=value||owned.note!=note;owned.state=state;owned.percent=value;owned.note=note;if(changed){if (complete && ok && owned.verifiedWorkerInstall) workerInstallConfirmedThisSession = true;saveLocked();updateViewLocked();}
+        if(batchTask&&batchActive&&owned.jobId==batchJob){
+            if(!ok){batchPaused=true;batchWaitingTask=-1;batchFailedPath=owned.path;viewError=error.empty()?"System installation needs attention":error;installLog("Install all paused: job=%d package=%s error=%s",batchJob,owned.name.c_str(),viewError.c_str());++version;}
+            else if(batchWaitingTask==owned.taskId){batchWaitingTask=-1;installLog("Install all acknowledged: job=%d package=%s state=%s",batchJob,owned.name.c_str(),complete?"complete":"installing");queueNextBatchLocked();}
+        }
+        break;}pthread_mutex_unlock(&mutex);}
     pthread_mutex_lock(&mutex);if(journalDirty)saveLocked();if(!quitting&&!scanPending&&!removingWorker&&!checkWorkerPending&&requests.empty()){struct timespec until;clock_gettime(CLOCK_REALTIME,&until);until.tv_sec+=1;pthread_cond_timedwait(&changed,&mutex,&until);}pthread_mutex_unlock(&mutex);
 }}

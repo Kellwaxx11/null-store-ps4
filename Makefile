@@ -96,7 +96,7 @@ GFX_C := $(wildcard third_party/piglet_shaders/*.c) $(WEBP_C)
 STORE_SRC := src/sources_server.cpp src/qrcodegen.c src/main.cpp $(wildcard src/app/*.cpp src/input/*.cpp) $(filter-out src/ui/Widgets.cpp,$(wildcard src/ui/*.cpp)) \
              src/platform/ps4/PadPs4.cpp \
              src/text_input_ps4.cpp src/download_controller.cpp src/service_client.cpp src/packaged_worker_launch.cpp src/installer.cpp \
-             src/installer_ps4.cpp
+             src/installer_ps4.cpp src/archive_extractor.cpp
 # Shared with the service daemon and the setup application.
 ENGINE_SRC := src/download_manager.cpp src/debrid.cpp src/service_protocol.cpp
 # The BitTorrent engine: one module per file, shared private header src/torrent/internal.h.
@@ -111,12 +111,15 @@ DAEMON_SRC += src/installer_ps4.cpp
 # Debrid file transfers use libSceHttp/libSceSsl in src/network_ps4.cpp.
 # BearSSL and the net/Socket helpers are vendored under third_party/.
 BEARSSL_C := $(wildcard third_party/bearssl/src/*.c third_party/bearssl/src/*/*.c)
+ARCHIVE_C := $(filter-out third_party/libarchive/src/archive_write%.c third_party/libarchive/src/archive_read_extract%.c,$(wildcard third_party/libarchive/src/*.c))
+ZLIB_C := $(wildcard third_party/zlib/src/*.c)
+XZ_C := $(wildcard third_party/xz/src/common/*.c third_party/xz/src/liblzma/*/*.c)
 BYPASS_NET_SRC := third_party/net/Socket.cpp third_party/net/Url.cpp third_party/net/TrustStore.cpp
 BYPASS_SRC := src/network_bypass.cpp
 
 objs = $(patsubst %,$(OBJ)/%.o,$(1))
 STORE_OBJS := $(call objs,$(STORE_SRC) $(GFX_SRC) $(GFX_C) $(ENGINE_SRC) src/network_ps4.cpp $(TORRENT_SRC_PS4) \
-              $(BYPASS_SRC) $(BYPASS_NET_SRC) $(BEARSSL_C))
+              $(BYPASS_SRC) $(BYPASS_NET_SRC) $(BEARSSL_C) $(ARCHIVE_C) $(ZLIB_C) $(XZ_C))
 SETUP_OBJS := $(call objs,$(SETUP_SRC) $(GFX_SRC) $(GFX_C) $(BYPASS_SRC) $(BYPASS_NET_SRC) $(BEARSSL_C))
 DAEMON_OBJS := $(patsubst %,build/daemon/%.o,$(DAEMON_SRC)) $(call objs,$(ENGINE_SRC) $(TORRENT_SRC_PS4) \
                $(BYPASS_SRC) $(BYPASS_NET_SRC) $(BEARSSL_C))
@@ -170,6 +173,10 @@ build/preview-tool$(EXE): $(VERSION_STAMP)
 $(OBJ)/third_party/libwebp/%.o: PS4_CFLAGS += -w
 $(OBJ)/third_party/bearssl/%.o: PS4_CFLAGS += -w
 $(OBJ)/third_party/net/%.o: PS4_CXXFLAGS += -w
+$(OBJ)/src/archive_extractor.cpp.o: PS4_CXXFLAGS += -Ithird_party/libarchive/src
+$(OBJ)/third_party/libarchive/%.o: PS4_CFLAGS += -w -DHAVE_CONFIG_H -U__FreeBSD__ -Ithird_party/libarchive -Ithird_party/libarchive/src -Ithird_party/zlib/src -Ithird_party/xz/src/liblzma/api -Ithird_party/xz/src/liblzma
+$(OBJ)/third_party/zlib/%.o: PS4_CFLAGS += -w -Ithird_party/zlib/src
+$(OBJ)/third_party/xz/%.o: PS4_CFLAGS += -w -include third_party/xz/ps4_config.h -Ithird_party/xz/src/common -Ithird_party/xz/src/liblzma/common -Ithird_party/xz/src/liblzma/check -Ithird_party/xz/src/liblzma/lz -Ithird_party/xz/src/liblzma/rangecoder -Ithird_party/xz/src/liblzma/lzma -Ithird_party/xz/src/liblzma/delta -Ithird_party/xz/src/liblzma/simple -Ithird_party/xz/src/liblzma/api
 
 $(OBJ)/%.c.o: %.c Makefile | check-toolchain
 	@mkdir -p $(dir $@)

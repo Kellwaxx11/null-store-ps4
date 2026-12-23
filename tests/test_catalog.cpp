@@ -122,7 +122,7 @@ int main(){
     ui.setDebridKey("  ABC123xyz \n");assert(ui.debridKey()=="ABC123xyz");{StoreState again("assets","build/test-data");assert(again.debrid==1&&again.debridKey()=="ABC123xyz");}
     ui.setDebridKey("");assert(ui.debridKey().empty());ui.settingsSelected=SETTING_DEBRID;ui.action(CONFIRM);ui.action(UP);ui.action(CONFIRM);assert(ui.debrid==0&&!ui.debridKeyRequest);
     // Torrent client: its own screen; a choice cycles, is written to torrent.txt and survives a restart.
-    remove("build/test-data/torrent.txt");
+    remove("build/test-data/torrent.txt");ui.torrent=TorrentSettings();
     ui.settingsSelected=SETTING_TORRENT;ui.action(CONFIRM);assert(ui.torrentSettings&&ui.dialogOpen()&&ui.torrentSelected==0);
     // The first row is the number of active downloads: Cross jumps to the next preset, Left/Right step by one.
     assert(ui.torrent.label(TORRENT_ACTIVE)=="2"&&ui.torrent.activeDownloads()==2);ui.action(CONFIRM);assert(ui.torrent.label(TORRENT_ACTIVE)=="3");
@@ -131,22 +131,26 @@ int main(){
     ui.action(DOWN);assert(ui.torrentSelected==1);ui.action(LEFT);ui.action(RIGHT);assert(ui.torrent.activeDownloads()==2&&ui.torrent.choice[TORRENT_UPLOAD]==0); // a list ignores the D-pad
     assert(ui.torrent.label(TORRENT_UPLOAD)=="On");ui.action(CONFIRM);assert(ui.torrent.label(TORRENT_UPLOAD)!="On");
     ui.action(DOWN);assert(ui.torrentSelected==2);ui.action(CONFIRM);assert(ui.torrent.choice[TORRENT_SEED]==1);
-    for(int i=0;i<20;++i)ui.action(DOWN);assert(ui.torrentSelected==TORRENT_DEBRID_STREAMS);
-    assert(ui.torrent.label(TORRENT_DEBRID_STREAMS)=="6");
-    ui.action(CONFIRM);assert(ui.torrent.label(TORRENT_DEBRID_STREAMS)=="8");
-    {StoreState again("assets","build/test-data");assert(again.torrent.activeDownloads()==2&&again.torrent.choice[TORRENT_UPLOAD]==1&&again.torrent.choice[TORRENT_SEED]==1&&again.torrent.choice[TORRENT_DHT]==0&&again.torrent.choice[TORRENT_DEBRID_STREAMS]==1);}
+    while(ui.torrentSelected<TORRENT_DIRECT_STREAMS)ui.action(DOWN);assert(ui.torrentSelected==TORRENT_DIRECT_STREAMS);
+    assert(ui.torrent.label(TORRENT_DIRECT_STREAMS)=="6");
+    ui.action(CONFIRM);assert(ui.torrent.label(TORRENT_DIRECT_STREAMS)=="8");
+    ui.action(DOWN);assert(ui.torrentSelected==TORRENT_EXTRACT_ARCHIVES);
+    assert(ui.torrent.label(TORRENT_EXTRACT_ARCHIVES)=="Off");
+    ui.action(CONFIRM);assert(ui.torrent.label(TORRENT_EXTRACT_ARCHIVES)=="Extract");
+    {StoreState again("assets","build/test-data");assert(again.torrent.activeDownloads()==2&&again.torrent.choice[TORRENT_UPLOAD]==1&&again.torrent.choice[TORRENT_SEED]==1&&again.torrent.choice[TORRENT_DHT]==0&&again.torrent.choice[TORRENT_DIRECT_STREAMS]==1&&again.torrent.choice[TORRENT_EXTRACT_ARCHIVES]==1);}
     ui.action(BACK);assert(!ui.torrentSettings&&ui.settings);ui.torrent=TorrentSettings();saveTorrentSettings("build/test-data",ui.torrent);
     // Parsing: defaults, unknown names and out-of-range indexes fall back, and the engine gets real values.
     {TorrentSettings t=parseTorrentSettings("");for(int i=0;i<TORRENT_COUNT;++i)assert(t.choice[i]==(i==TORRENT_ACTIVE?2:0));
      for(const char*bad:{"active=0\n","active=100\n","active=abc\n","active=-3\n"})assert(parseTorrentSettings(bad).activeDownloads()==2);
+     assert(parseTorrentSettings("active=2\n").choice[TORRENT_EXTRACT_ARCHIVES]==0);
      assert(parseTorrentSettings("active=37\n").activeDownloads()==37&&parseTorrentSettings("active=99\n").activeDownloads()==99&&parseTorrentSettings("active=1\n").activeDownloads()==1);
      {TorrentSettings p;int expect[]={3,5,10,20,50,99,1,2};for(int e:expect){p.next(TORRENT_ACTIVE);assert(p.activeDownloads()==e);}p.choice[TORRENT_ACTIVE]=7;p.next(TORRENT_ACTIVE);assert(p.activeDownloads()==10);p.step(TORRENT_ACTIVE,500);assert(p.activeDownloads()==99);p.step(TORRENT_ACTIVE,-500);assert(p.activeDownloads()==1);}
      t=parseTorrentSettings("upload=1\nbogus=3\nseed=9\nup-limit=2\nmax-conn=-1\nencryption=2\n");
      assert(t.choice[TORRENT_UPLOAD]==1&&t.choice[TORRENT_SEED]==0&&t.choice[TORRENT_UP_LIMIT]==2&&t.choice[TORRENT_CONNECTIONS]==0&&t.choice[TORRENT_ENCRYPTION]==2);
      assert(parseTorrentSettings(torrentSettingsText(t)).choice[TORRENT_UP_LIMIT]==2);
-     torrent_options o=torrentOptions(TorrentSettings());assert(o.upload==1&&o.up_limit==0&&o.down_limit==0&&o.max_conn==60&&o.dht==1&&o.port_forward==1&&o.encryption==0&&o.seed_mode==0&&o.debrid_streams==6);
-     t=parseTorrentSettings("active=2\nupload=1\n");o=torrentOptions(t);assert(t.choice[TORRENT_DEBRID_STREAMS]==0&&o.debrid_streams==6);
-     t=TorrentSettings();t.choice[TORRENT_DEBRID_STREAMS]=3;o=torrentOptions(t);assert(o.debrid_streams==16&&t.label(TORRENT_DEBRID_STREAMS)=="16");
+     torrent_options o=torrentOptions(TorrentSettings());assert(o.upload==1&&o.up_limit==0&&o.down_limit==0&&o.max_conn==60&&o.dht==1&&o.port_forward==1&&o.encryption==0&&o.seed_mode==0&&o.direct_streams==6);
+     t=parseTorrentSettings("active=2\nupload=1\n");o=torrentOptions(t);assert(t.choice[TORRENT_DIRECT_STREAMS]==0&&o.direct_streams==6);
+     t=TorrentSettings();t.choice[TORRENT_DIRECT_STREAMS]=3;o=torrentOptions(t);assert(o.direct_streams==16&&t.label(TORRENT_DIRECT_STREAMS)=="16");
      assert(o.no_peers_minutes==10&&o.stall_minutes==30);t=TorrentSettings();t.choice[TORRENT_NO_PEERS]=1;t.choice[TORRENT_STALL]=3;o=torrentOptions(t);assert(o.no_peers_minutes==5&&o.stall_minutes==120);assert(parseTorrentSettings(torrentSettingsText(t)).choice[TORRENT_STALL]==3);
      t=TorrentSettings();t.choice[TORRENT_SEED]=1;o=torrentOptions(t);assert(o.seed_mode==1&&o.seed_value==100);
      t.choice[TORRENT_SEED]=4;t.choice[TORRENT_UP_LIMIT]=3;t.choice[TORRENT_CONNECTIONS]=2;o=torrentOptions(t);assert(o.seed_mode==2&&o.seed_value==120&&o.up_limit==1024*1024&&o.max_conn==20);

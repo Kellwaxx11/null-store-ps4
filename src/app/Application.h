@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <set>
 #include <string>
 
 #include "app/CatalogRefresh.h"
@@ -12,6 +13,7 @@
 #include "graphics/Renderer.h"
 #include "input/Gamepad.h"
 #include "installer.h"
+#include "archive_extractor.h"
 #include "text_input_ps4.h"
 #include "ui/CoverCache.h"
 #include "ui/GameArt.h"
@@ -48,6 +50,7 @@ private:
     std::unique_ptr<StoreState> ui_;
     std::unique_ptr<DownloadController> downloads_;
     std::unique_ptr<PackageInstaller> installer_;
+    std::unique_ptr<ArchiveExtractor> archiveExtractor_;
     std::unique_ptr<CatalogRefresh> refresh_;
     std::unique_ptr<CoverCache> covers_;
     std::unique_ptr<GameArt> art_;
@@ -66,6 +69,8 @@ private:
     uint64_t workerStopDeadline_ = 0, nextWorkerCheck_ = 0;
     bool reinstallAfterRemoval_ = false, workerMenuWasBusy_ = false;
     bool installerReady_ = false;
+    bool archiveExtractorReady_ = false;
+    std::set<int> archiveScanNotified_;
     bool keyboardFallback_ = false;
     bool keyboardForKey_ = false; // the open keyboard types the Debrid key
     std::u16string keyboardTitle_, keyboardHint_; // held while the keyboard is open

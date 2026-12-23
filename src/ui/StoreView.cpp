@@ -718,14 +718,25 @@ void StoreView::drawDownloads(StoreState& s)
         const DownloadRow& job = s.jobs[s.jobSelected];
         const bool finished = job.state == DownloadState::Complete;
         const bool systemDownload = job.state == DownloadState::System;
-        if (systemDownload) {
+        const auto archive = s.archiveProgress.find(job.id);
+        const bool extracting = archive != s.archiveProgress.end() &&
+                                (archive->second.state == ArchiveState::Queued ||
+                                 archive->second.state == ArchiveState::Extracting ||
+                                 archive->second.state == ArchiveState::Paused);
+        if (extracting) {
+            hints.push_back({ { Key::Cross }, archive->second.state == ArchiveState::Paused
+                                                   ? tr("Resume extraction")
+                                                   : tr("Pause extraction") });
+            hints.push_back({ { Key::Square }, tr("Cancel extraction") });
+        } else if (systemDownload) {
             hints.push_back({ { Key::Square }, tr("Remove") });
         } else if (!finished) {
             hints.push_back({ { Key::Cross }, tr("Pause / Resume") });
+            hints.push_back({ { Key::Square }, tr("Cancel") });
         } else {
             hints.push_back({ { Key::Triangle }, tr("Install") });
+            hints.push_back({ { Key::Square }, tr("Delete") });
         }
-        hints.push_back({ { Key::Square }, finished ? tr("Delete") : tr("Cancel") });
     }
     hints.push_back({ { Key::Options }, tr("Torrent client") });
     hints.push_back({ { Key::L3 }, "Worker" });
@@ -857,8 +868,11 @@ void StoreView::drawInstallPicker(const StoreState& s)
     const Rect frame = dialog(1300, 780, s.installJob ? tr("Install downloaded packages") : "Install download worker");
     const float x = frame.x + 56.0f;
     const float width = frame.w - 112.0f;
-    r_.textFit(tr("Choose a package. Install the base game before updates or DLC."), x, frame.y + 122.0f, kFontLabel,
-               kMuted, width);
+    std::string guidance=tr("Choose a package. Install the base game before updates or DLC.");
+    if(s.installBatch.active||s.installBatch.finished||s.installBatch.cancelled)
+        guidance=trf("Install all: {0} of {1}",std::to_string(s.installBatch.position),std::to_string(s.installBatch.total));
+    if(s.installBatch.paused)guidance=trf("Install paused at {0} of {1}",std::to_string(s.installBatch.position),std::to_string(s.installBatch.total));
+    r_.textFit(guidance, x, frame.y + 122.0f, kFontLabel,kMuted, width);
     if (s.installLoading) {
         spinner(x + 15, frame.y + 220, 12);
         r_.text(tr("Checking downloaded PKG files..."), x + 46, frame.y + 230.0f, kFontBody, kText);
@@ -883,7 +897,15 @@ void StoreView::drawInstallPicker(const StoreState& s)
     if (!s.installError.empty() && !s.packages.empty()) {
         r_.textLines(trMessage(s.installError), x, frame.bottom() - 132.0f, kFontSmall, kError, width, 2);
     }
-    dialogHints(frame, { { { Key::Cross }, tr("Install selected package") }, { { Key::Circle }, tr("Close") } });
+    std::vector<Hint> hints;
+    if(s.installBatch.paused)hints.push_back({{Key::Triangle},tr("Continue with next package")});
+    else if(!s.installBatch.active&&!s.installBatch.finished&&!s.installBatch.cancelled)
+        hints.push_back({{Key::Cross},tr("Install selected package")});
+    if(!s.installBatch.active&&!s.installBatch.paused&&!s.installBatch.finished&&!s.installBatch.cancelled)
+        hints.push_back({{Key::Triangle},tr("Install all")});
+    if(s.installBatch.active||s.installBatch.paused)hints.push_back({{Key::Square},tr("Cancel remaining")});
+    hints.push_back({{Key::Circle},tr("Close")});
+    dialogHints(frame,hints);
 }
 
 void StoreView::settingRow(const Rect& rect, const std::string& label, const std::string& value, bool focused)
@@ -940,7 +962,7 @@ void StoreView::drawTorrentSettings(const StoreState& s)
     const float x = frame.x + 56.0f;
     const float width = frame.w - 112.0f;
     for (int i = 0; i < TORRENT_COUNT; ++i) {
-        settingRow(box(x, frame.y + 112.0f + static_cast<float>(i) * 64.0f, width, 54.0f), tr(torrentSetting(i).title),
+        settingRow(box(x, frame.y + 100.0f + static_cast<float>(i) * 60.0f, width, 52.0f), tr(torrentSetting(i).title),
                    tr(s.torrent.label(i)), i == s.torrentSelected);
     }
     dialogHints(frame, { { { Key::Cross }, tr("Change") }, { { Key::Circle }, tr("Back") } });

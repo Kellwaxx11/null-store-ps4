@@ -10,6 +10,7 @@
 #include "download_model.h"
 #include "download_paths.h"
 #include "installer.h"
+#include "archive_extractor.h"
 #include "game_details.h"
 #ifdef _WIN32
 #include <filesystem>
@@ -239,6 +240,9 @@ struct StoreState {
     std::set<int> deletingJobs; // cancelled: hidden while their files are deleted
     bool cancelRequest = false;
     int cancelJob = 0;
+    bool archivePauseRequest = false, archiveCancelRequest = false;
+    int archiveRequestJob = 0;
+    std::map<int, ArchiveProgress> archiveProgress;
     std::string serviceStatus = "Connecting to background service...";
 
     // Download location -----------------------------------------------------------
@@ -248,9 +252,11 @@ struct StoreState {
 
     // Installing downloaded packages ------------------------------------------------
     bool installPicker = false, installLoading = false, installScanRequest = false, installSubmitRequest = false;
+    bool installAllRequest=false,installContinueRequest=false,installCancelRemainingRequest=false;
     int installJob = 0, installSelected = 0;
     std::string installPath, installError;
     std::vector<InstallPackage> packages;
+    InstallBatchProgress installBatch;
 
     StoreState(std::string basePath, std::string dataPath) : base(std::move(basePath)), data(std::move(dataPath))
     {
@@ -942,7 +948,11 @@ struct StoreState {
             if (!packages.empty()) {
                 if (a == UP) installSelected = std::max(0, installSelected - 1);
                 if (a == DOWN) installSelected = std::min(int(packages.size()) - 1, installSelected + 1);
-                if (a == CONFIRM && !installLoading) installSubmitRequest = true;
+                if (!installLoading&&installBatch.paused&&a==SEARCH)installContinueRequest=true;
+                else if (!installLoading&&!installBatch.active&&!installBatch.paused&&a==SEARCH)installAllRequest=true;
+                else if (installBatch.active&&a==FAVORITE)installCancelRemainingRequest=true;
+                else if (installBatch.paused&&a==FAVORITE)installCancelRemainingRequest=true;
+                else if (a == CONFIRM && !installLoading&&!installBatch.active) installSubmitRequest = true;
             }
             return;
         }
@@ -962,6 +972,21 @@ struct StoreState {
             if (a == MANAGE) { workerMenu = true; menuChoice = 0; return; }
             if (a == SETTINGS) { torrentSettings = true; torrentSelected = 0; return; } // OPTIONS: the torrent client
             const DownloadRow* job = jobs.empty() ? nullptr : &jobs[std::min(jobSelected, int(jobs.size()) - 1)];
+            const auto archive = job ? archiveProgress.find(job->id) : archiveProgress.end();
+            const bool extracting = archive != archiveProgress.end() &&
+                                    (archive->second.state == ArchiveState::Queued ||
+                                     archive->second.state == ArchiveState::Extracting ||
+                                     archive->second.state == ArchiveState::Paused);
+            if (extracting && a == CONFIRM) {
+                archiveRequestJob = job->id;
+                archivePauseRequest = true;
+                return;
+            }
+            if (extracting && a == FAVORITE) {
+                archiveRequestJob = job->id;
+                archiveCancelRequest = true;
+                return;
+            }
             if (a == SEARCH) { // Triangle installs the packages of a finished download
                 if (!job || job->state != DownloadState::Complete) {
                     return;

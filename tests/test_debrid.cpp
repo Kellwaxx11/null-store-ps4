@@ -448,7 +448,7 @@ int main()
         remove("build/debrid-test/state");
         torrent_callbacks cb = callbacks();
         torrent_options options = {};
-        options.debrid_streams = 8;
+        options.direct_streams = 8;
         cb.options = &options;
         assert(debridRun(net, debridConfig("build/debrid-test"), meta,
                          "build/debrid-test/state", dir, &cb) == 0);

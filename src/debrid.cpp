@@ -1106,7 +1106,7 @@ struct Transfer {
     const std::string& id;
     const std::string& service;
     const torrent_callbacks* cb;
-    int configuredStreams;
+    int directStreams;
     uint64_t received = 0; // bytes this run, for the speed shown
 
     // One connection after the other, resumed from the file's end.
@@ -1268,7 +1268,7 @@ struct Transfer {
         Lock fileWriteLock;
         std::vector<char> taken(count, 0);
         std::vector<int> failures(count, 0);
-        int streamLimit = std::max(1, std::min(kMaxStreams, configuredStreams));
+        int streamLimit = std::max(1, std::min(kMaxStreams, directStreams));
         std::vector<uint64_t> inFlight(static_cast<size_t>(streamLimit), 0);
         bool stop = false, refused = false, failed = false;
         int running = 0, linkGeneration = 0;
@@ -1679,10 +1679,10 @@ int debridRun(const DebridNet& net, const DebridConfig& config, const std::strin
     // several connections at once; any file resumes where it stopped.
     uint64_t total = 0, done = 0;
     for (const RemoteFile& file : remote.files) total += file.size;
-    const uint32_t configuredStreams =
-        callbacks && callbacks->options ? callbacks->options->debrid_streams : 0;
-    const int requestedStreams = configuredStreams > 0
-                                     ? static_cast<int>(std::min<uint32_t>(configuredStreams, kMaxStreams))
+    const uint32_t directStreams =
+        callbacks && callbacks->options ? callbacks->options->direct_streams : 0;
+    const int requestedStreams = directStreams > 0
+                                     ? static_cast<int>(std::min<uint32_t>(directStreams, kMaxStreams))
                                      : kDefaultStreams;
     Transfer transfer{ net, client, run, id, service, callbacks, requestedStreams };
     bool queuedPackage = false;

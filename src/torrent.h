@@ -18,7 +18,7 @@ typedef struct {
     uint32_t seed_value;   /* seed_mode 1: ratio in hundredths; seed_mode 2: minutes */
     uint32_t no_peers_minutes; /* give up when no peer is known after this long, 0 is 10 */
     uint32_t stall_minutes;    /* give up when peers are known but send no data for this long, 0 is 30 */
-    uint32_t debrid_streams;   /* parallel HTTPS range connections for Debrid downloads */
+    uint32_t direct_streams;   /* parallel HTTP(S) byte-range connections */
 } torrent_options;
 /* Concurrent calls keep independent torrent/network state. HTTP results must be malloc-owned. */
 typedef struct {

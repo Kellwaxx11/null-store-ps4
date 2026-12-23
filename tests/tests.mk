@@ -129,3 +129,9 @@ build/test_i18n: tests/test_i18n.cpp src/ui/I18n.cpp src/ui/I18n.h
 test: test-i18n
 test-i18n: build/test_i18n
 	./build/test_i18n
+build/test_archive_paths: tests/test_archive_paths.cpp src/archive_path.h
+	$(HOST_CXX) -std=c++17 -O1 -g -fsanitize=address,undefined $< -o $@
+.PHONY: test-archive-paths
+test: test-archive-paths
+test-archive-paths: build/test_archive_paths
+	./build/test_archive_paths
