@@ -3,6 +3,7 @@ import os, socket, struct, subprocess, tempfile, time, unittest
 from pathlib import Path
 import test_torrent_transfer as transfer_fixture
 ROOT=transfer_fixture.ROOT
+PROTOCOL_VERSION=9
 
 def u32(n):return struct.pack('>I',n)
 def string(s):
@@ -51,11 +52,11 @@ class ServiceTests(unittest.TestCase):
         self.addCleanup(stop)
         for _ in range(150):
             if process.poll() is not None:self.fail((root/'service.log').read_text())
-            try:r=rpc(port,u32(1));self.assertEqual(r.n(),8);self.assertEqual(r.s(),'1.1');pid=r.n();break
+            try:r=rpc(port,u32(1));self.assertEqual(r.n(),PROTOCOL_VERSION);self.assertEqual(r.s(),'1.1');pid=r.n();break
             except OSError:time.sleep(.02)
         else:self.fail('Service did not start')
         identity = rpc(port, u32(12))
-        self.assertEqual((identity.n(), identity.s()), (8, 'host-test'))
+        self.assertEqual((identity.n(), identity.s()), (PROTOCOL_VERSION, 'host-test'))
         return app,process,peer,payload,pid
     def test_transfer_continues_after_client_process_exits(self):
         # Actual C++ client uses the default loopback port used on PS4.
@@ -107,7 +108,7 @@ class ServiceTests(unittest.TestCase):
                     except OSError:pass
                     try:client.recv(1024)
                     except ConnectionResetError:pass
-            self.assertIsNone(service.poll());self.assertEqual(rpc(port,u32(1)).n(),8)
+            self.assertIsNone(service.poll());self.assertEqual(rpc(port,u32(1)).n(),PROTOCOL_VERSION)
             rpc(port,u32(9));self.assertEqual(service.wait(timeout=8),0)
     def test_pause_resume_commands_are_idempotent(self):
         with tempfile.TemporaryDirectory() as d:
