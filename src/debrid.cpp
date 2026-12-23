@@ -891,9 +891,7 @@ bool queueResolvedPackage(const DebridNet& net, const std::string& url, const Re
         return false;
     };
     const std::string urlName = urlFileName(url);
-    debridLog(net, "Real-Debrid resolved URL: " + logField(url));
-    debridLog(net, "Real-Debrid filename candidates: URL='" + logField(urlName) +
-                       "' listing='" + logField(file.name) + "'");
+    debridLog(net, "Real-Debrid filename candidate: listing='" + logField(file.name) + "'");
     if (url.compare(0, 8, "https://") != 0)
         return reject("resolved link is not HTTPS");
     if (!net.head || !net.queuePackage || !net.download)
@@ -981,8 +979,7 @@ bool queueResolvedPackage(const DebridNet& net, const std::string& url, const Re
 
     const std::string contentName = packageDisplayName(title, packageFileName);
     if (contentName.empty()) return reject("could not derive a display name for the package");
-    debridLog(net, "Real-Debrid PKG ready for SceBgft: URL=" + logField(url) +
-                       " filename='" + logField(packageFileName) +
+    debridLog(net, "Real-Debrid PKG ready for SceBgft: filename='" + logField(packageFileName) +
                        "' extension=.pkg packageSize=" + std::to_string(packageSize) +
                        " Content-ID=" + contentId + " contentName='" + logField(contentName) + "'");
     why.clear();
@@ -1603,12 +1600,12 @@ int debridRun(const DebridNet& net, const DebridConfig& config, const std::strin
     bool queuedPackage = false;
     for (size_t index = 0; index < remote.files.size(); index++) {
         const RemoteFile& file = remote.files[index];
-        std::string path = file.name.empty() ? std::string() : destination + "/" + safeName(file.name);
-        const std::string phase = "Downloading from " + service + " (" + std::to_string(index + 1) + "/" +
-                                  std::to_string(remote.files.size()) + "): " + safeName(path.empty() ? file.ref : path);
+        RemoteFile downloadFile = file;
+        uint64_t packageSize = 0;
+        std::string url;
+        bool inferredNameFromResolvedUrl = false;
         if (config.service == REAL_DEBRID) {
-            std::string url, linkError;
-            uint64_t packageSize = 0;
+            std::string linkError;
             std::string fallbackReason;
             const auto stopped = [&run] { return run.stopped(); };
             const bool resolved = client.link(id, file, url, linkError);
@@ -1622,16 +1619,43 @@ int debridRun(const DebridNet& net, const DebridConfig& config, const std::strin
             if (!resolved) fallbackReason = "Real-Debrid link resolution failed: " + linkError;
             debridLog(net, "Real-Debrid fallback to NULL_store internal HTTPS downloader: " +
                                (fallbackReason.empty() ? "direct package handoff was not selected" : fallbackReason));
+            if (resolved) {
+                if (!downloadFile.size && packageSize) {
+                    downloadFile.size = packageSize;
+                    total += packageSize;
+                }
+                if (downloadFile.name.empty()) {
+                    downloadFile.name = urlFileName(url);
+                    inferredNameFromResolvedUrl = !downloadFile.name.empty();
+                }
+            }
         }
+        std::string path = downloadFile.name.empty() ? std::string() :
+                           destination + "/" + safeName(downloadFile.name);
+        if (inferredNameFromResolvedUrl) {
+            const std::string legacyPath =
+                destination + "/" + safeName(url.substr(0, url.find('?')));
+            if (legacyPath != path && fileSize(legacyPath) > 0 && fileSize(path) == 0)
+                path = legacyPath;
+        }
+        const std::string phase = "Downloading from " + service + " (" + std::to_string(index + 1) + "/" +
+                                  std::to_string(remote.files.size()) + "): " +
+                                  safeName(path.empty() ? downloadFile.ref : path);
+        const bool parallel = !path.empty() && downloadFile.size >= 2 * kPart;
+        const size_t parts = parallel ?
+            static_cast<size_t>((downloadFile.size + kPart - 1) / kPart) : 1;
+        debridLog(net, "download mode=" + std::string(parallel ? "parallel" : "sequential") +
+                           " size=" + std::to_string(downloadFile.size) +
+                           " parts=" + std::to_string(parts));
         int result = 2;
-        if (!path.empty() && file.size >= 2 * kPart) {
-            result = transfer.parallel(file, path, phase, done, total);
+        if (parallel) {
+            result = transfer.parallel(downloadFile, path, phase, done, total);
         }
         if (result == 2) { // small, of unknown size, or the server does not send parts
-            result = transfer.sequential(file, path, destination, phase, done, total);
+            result = transfer.sequential(downloadFile, path, destination, phase, done, total);
         }
         if (result != 0) return result;
-        done += file.size ? file.size : fileSize(path);
+        done += downloadFile.size ? downloadFile.size : fileSize(path);
         total = std::max(total, done);
     }
     if (queuedPackage) {

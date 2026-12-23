@@ -44,6 +44,7 @@ struct Script {
     bool ignoreRange = false; // the server always sends the whole file
     bool cancelFirstRange = false, cancelTriggered = false;
     std::atomic<bool> stopRequested{false};
+    std::vector<std::pair<uint64_t, uint64_t>> requestedRanges;
     std::mutex lock;          // the parallel download calls from several threads
     std::string phase, error;
     uint64_t done = 0, total = 0;
@@ -83,6 +84,7 @@ DebridNet network()
             return false;
         }
         const std::string& data = found->second;
+        script->requestedRanges.emplace_back(offset, last);
         if (offset == 0 && last == 512) ++script->rangeReads;
         const bool cancelThis = script->cancelFirstRange && !script->cancelTriggered;
         if (cancelThis) script->cancelTriggered = true;
@@ -384,6 +386,77 @@ int main()
         }
         unlink(state.c_str());
         unlink((dir + "/" + fileName).c_str());
+    }
+
+    // A Real-Debrid archive listing can omit both its name and size. Reuse
+    // the URL name and HEAD size, parallelize it, and continue a legacy
+    // sequential partial file from its existing byte offset.
+    {
+        writeFile("build/debrid-test/settings.txt", "debrid=1\n");
+        writeFile("build/debrid-test/debrid-keys.txt", "1=rd-key\n");
+        Script s;
+        script = &s;
+        s.interruptions = 0;
+        const uint64_t size = 70ull * 1024 * 1024 + 123;
+        const uint64_t oldPartial = 1024 * 1024;
+        const std::string url = "https://dl.rd/game%20archive.rar?token=do-not-log";
+        std::string archive(static_cast<size_t>(size), '\0');
+        for (size_t i = 0; i < archive.size(); ++i)
+            archive[i] = static_cast<char>((i * 13 + i / 1024) % 251);
+        s.files[url] = archive;
+        s.responseHeaders["content-length"] = std::to_string(size);
+        s.responseHeaders["content-disposition"] = "attachment; filename=\"game archive.rar\"";
+        bool selected = false;
+        s.answer = [&](const Call& call, int& status) -> std::string {
+            if (has(call, "/torrents/addTorrent")) {
+                status = 201;
+                return "{\"id\":\"RDID\",\"uri\":\"https://api.real-debrid.com/rest/1.0/torrents/info/RDID\"}";
+            }
+            if (has(call, "/torrents/info/RDID")) {
+                if (!selected)
+                    return "{\"id\":\"RDID\",\"status\":\"waiting_files_selection\",\"progress\":0,\"bytes\":0,\"files\":[],\"links\":[]}";
+                return "{\"id\":\"RDID\",\"status\":\"downloaded\",\"progress\":100,\"bytes\":0,"
+                       "\"files\":[{\"id\":1,\"path\":\"\",\"bytes\":0,\"selected\":1}],"
+                       "\"links\":[\"https://real-debrid.com/d/ABC\"]}";
+            }
+            if (has(call, "/torrents/selectFiles/RDID")) {
+                selected = true;
+                status = 204;
+                return "";
+            }
+            if (has(call, "/unrestrict/link"))
+                return "{\"filename\":\"game.rar\",\"filesize\":" + std::to_string(size) +
+                       ",\"download\":\"" + url + "\"}";
+            assert(!"unexpected empty-metadata Real-Debrid call");
+            return "";
+        };
+        remove((dir + "/game%20archive.rar").c_str());
+        remove((dir + "/game archive.rar").c_str());
+        remove((dir + "/game%20archive.rar.parts").c_str());
+        remove((dir + "/game%20archive.rar.parts.resume").c_str());
+        assert(writeFile(dir + "/game%20archive.rar", archive.substr(0, static_cast<size_t>(oldPartial))));
+        remove("build/debrid-test/state");
+        torrent_callbacks cb = callbacks();
+        assert(debridRun(net, debridConfig("build/debrid-test"), meta,
+                         "build/debrid-test/state", dir, &cb) == 0);
+        assert(readFile(dir + "/game%20archive.rar") == archive);
+        assert(std::any_of(s.requestedRanges.begin(), s.requestedRanges.end(),
+                           [oldPartial](const auto& range) {
+                               return range.first == oldPartial && range.second == 32ull * 1024 * 1024;
+                           }));
+        const size_t parts = static_cast<size_t>((size + 32ull * 1024 * 1024 - 1) / (32ull * 1024 * 1024));
+        assert(std::any_of(s.logs.begin(), s.logs.end(), [&](const std::string& line) {
+            return line == "download mode=parallel size=" + std::to_string(size) +
+                           " parts=" + std::to_string(parts);
+        }));
+        assert(std::none_of(s.logs.begin(), s.logs.end(), [&](const std::string& line) {
+            return line.find(url) != std::string::npos || line.find("do-not-log") != std::string::npos;
+        }));
+        remove((dir + "/game%20archive.rar").c_str());
+        remove((dir + "/game archive.rar").c_str());
+        remove((dir + "/game%20archive.rar.parts").c_str());
+        remove((dir + "/game%20archive.rar.parts.resume").c_str());
+        remove("build/debrid-test/state");
     }
 
     // AllDebrid: upload, status 4 (ready), file tree, unlock.
