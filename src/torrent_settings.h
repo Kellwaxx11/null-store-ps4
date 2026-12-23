@@ -26,6 +26,7 @@ enum TorrentRow {
     TORRENT_ENCRYPTION,
     TORRENT_NO_PEERS,
     TORRENT_STALL,
+    TORRENT_DEBRID_STREAMS,
     TORRENT_COUNT
 };
 
@@ -74,6 +75,8 @@ inline const TorrentSetting& torrentSetting(int row)
           { { "10 min", 10 }, { "5 min", 5 }, { "20 min", 20 }, { "30 min", 30 }, { "1 hour", 60 } } },
         { "stall", "Give up when no data arrives", 4,
           { { "30 min", 30 }, { "10 min", 10 }, { "1 hour", 60 }, { "2 hours", 120 } } },
+        { "debrid-streams", "Debrid connections", 4,
+          { { "6", 6 }, { "8", 8 }, { "12", 12 }, { "16", 16 } } },
     };
     return table[std::max(0, std::min(TORRENT_COUNT - 1, row))];
 }
@@ -179,6 +182,7 @@ inline torrent_options torrentOptions(const TorrentSettings& settings)
     options.encryption = static_cast<int>(value(TORRENT_ENCRYPTION));
     options.no_peers_minutes = value(TORRENT_NO_PEERS);
     options.stall_minutes = value(TORRENT_STALL);
+    options.debrid_streams = value(TORRENT_DEBRID_STREAMS);
     const int seed = settings.choice[TORRENT_SEED];
     options.seed_mode = seed == 0 ? 0 : seed <= 2 ? 1 : 2;
     options.seed_value = value(TORRENT_SEED);

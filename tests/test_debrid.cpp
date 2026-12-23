@@ -43,6 +43,8 @@ struct Script {
     size_t chunk = 0;      // > 0: every answer carries at most this many bytes, then ends normally
     bool ignoreRange = false; // the server always sends the whole file
     bool cancelFirstRange = false, cancelTriggered = false;
+    uint64_t resourceFailureOffset = UINT64_MAX;
+    bool resourceFailureTriggered = false;
     std::atomic<bool> stopRequested{false};
     std::vector<std::pair<uint64_t, uint64_t>> requestedRanges;
     std::mutex lock;          // the parallel download calls from several threads
@@ -86,6 +88,9 @@ DebridNet network()
         const std::string& data = found->second;
         script->requestedRanges.emplace_back(offset, last);
         if (offset == 0 && last == 512) ++script->rangeReads;
+        const bool resourceFailure = offset == script->resourceFailureOffset &&
+                                     last != 512 && !script->resourceFailureTriggered;
+        if (resourceFailure) script->resourceFailureTriggered = true;
         const bool cancelThis = script->cancelFirstRange && !script->cancelTriggered;
         if (cancelThis) script->cancelTriggered = true;
         if (script->ignoreRange) {
@@ -105,6 +110,10 @@ DebridNet network()
             return false;
         }
         if (!begin(offset, data.size())) return false;
+        if (resourceFailure) {
+            why = "send_request result=0x80950000 errno=12 ssl=0x809517D5";
+            return false;
+        }
         if (cancelThis) {
             const size_t partial = std::min<size_t>(1024 * 1024, stop - static_cast<size_t>(offset));
             if (partial && !write(reinterpret_cast<const unsigned char*>(data.data() + offset), partial))
@@ -397,6 +406,7 @@ int main()
         Script s;
         script = &s;
         s.interruptions = 0;
+        s.resourceFailureOffset = 1024 * 1024;
         const uint64_t size = 70ull * 1024 * 1024 + 123;
         const uint64_t oldPartial = 1024 * 1024;
         const std::string url = "https://dl.rd/game%20archive.rar?token=do-not-log";
@@ -437,6 +447,9 @@ int main()
         assert(writeFile(dir + "/game%20archive.rar", archive.substr(0, static_cast<size_t>(oldPartial))));
         remove("build/debrid-test/state");
         torrent_callbacks cb = callbacks();
+        torrent_options options = {};
+        options.debrid_streams = 8;
+        cb.options = &options;
         assert(debridRun(net, debridConfig("build/debrid-test"), meta,
                          "build/debrid-test/state", dir, &cb) == 0);
         assert(readFile(dir + "/game%20archive.rar") == archive);
@@ -448,6 +461,13 @@ int main()
         assert(std::any_of(s.logs.begin(), s.logs.end(), [&](const std::string& line) {
             return line == "download mode=parallel size=" + std::to_string(size) +
                            " parts=" + std::to_string(parts);
+        }));
+        assert(std::any_of(s.logs.begin(), s.logs.end(), [](const std::string& line) {
+            return line.find("native resource error code=0x809517D5; stream limit 8 -> 7") != std::string::npos;
+        }));
+        assert(std::any_of(s.logs.begin(), s.logs.end(), [](const std::string& line) {
+            return line.find("stream ") == 0 && line.find(" part 1 ") != std::string::npos &&
+                   line.find(" MB/s") != std::string::npos;
         }));
         assert(std::none_of(s.logs.begin(), s.logs.end(), [&](const std::string& line) {
             return line.find(url) != std::string::npos || line.find("do-not-log") != std::string::npos;

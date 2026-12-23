@@ -16,6 +16,7 @@
 #include <sys/stat.h>
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
 #include <cstdarg>
 #include <cstdlib>
 #include <cstdio>
@@ -153,8 +154,10 @@ struct NativeHttpHandles {
  }
  bool open(const std::string&url,int method,const std::string&range,const std::function<bool()>*stopped,
            int&status,std::map<std::string,std::string>&headers,std::string&why){
+  errno=0;
   tmpl=sceHttpCreateTemplate(http,"NULL_store/1.1",ORBIS_HTTP_VERSION_1_1,1);
-  if(tmpl<0){why="create_template result="+nativeCode(tmpl);return false;}
+  int nativeErrno=errno;
+  if(tmpl<0){why="create_template result="+nativeCode(tmpl)+" errno="+std::to_string(nativeErrno);return false;}
   int configured=autoRedirect(tmpl,0);
   if(configured<0){why="disable_auto_redirect result="+nativeCode(configured);return false;}
   configured=sceHttpSetResolveTimeOut(tmpl,8000000);
@@ -165,10 +168,14 @@ struct NativeHttpHandles {
   if(configured<0){why="set_send_timeout result="+nativeCode(configured);return false;}
   configured=recvTimeout(tmpl,30000000);
   if(configured<0){why="set_receive_timeout result="+nativeCode(configured);return false;}
+  errno=0;
   connection=sceHttpCreateConnectionWithURL(tmpl,url.c_str(),1);
-  if(connection<0){why="create_connection result="+nativeCode(connection);return false;}
+  nativeErrno=errno;
+  if(connection<0){why="create_connection result="+nativeCode(connection)+" errno="+std::to_string(nativeErrno);return false;}
+  errno=0;
   request=sceHttpCreateRequestWithURL(connection,method,url.c_str(),0);
-  if(request<0){why="create_request result="+nativeCode(request);return false;}
+  nativeErrno=errno;
+  if(request<0){why="create_request result="+nativeCode(request)+" errno="+std::to_string(nativeErrno);return false;}
   const int encodingResult=sceHttpAddRequestHeader(request,"Accept-Encoding","identity",0);
   if(encodingResult<0){why="add Accept-Encoding header result="+nativeCode(encodingResult);return false;}
   if(!range.empty()){
@@ -181,11 +188,15 @@ struct NativeHttpHandles {
   }
   const int sent=sceHttpSendRequest(request,0,0);
   if(sent<0){
-   int nativeErrno=0;const int errnoResult=sceHttpGetLastErrno(request,&nativeErrno);
+   nativeErrno=0;const int errnoResult=sceHttpGetLastErrno(request,&nativeErrno);
+   int sslCode=0,sslResult=-1;uint32_t verify=0;
+   if(((uint32_t)sent&0xffff0000u)==0x80950000u)sslResult=httpsError(request,&sslCode,&verify);
    why="send_request result="+nativeCode(sent)+" errno_result="+nativeCode(errnoResult)+
-       " errno="+std::to_string(nativeErrno);
-   portalNetworkTrace("native HTTP send failed host=%s result=0x%08X errnoResult=0x%08X errno=%d",
-                      networkHost(url).c_str(),(unsigned)sent,(unsigned)errnoResult,nativeErrno);
+       " errno="+std::to_string(nativeErrno)+" ssl_result="+nativeCode(sslResult)+
+       " ssl="+nativeCode(sslCode);
+   portalNetworkTrace("native HTTP send failed host=%s result=0x%08X errnoResult=0x%08X errno=%d sslResult=0x%08X ssl=0x%08X verify=0x%08X",
+                      networkHost(url).c_str(),(unsigned)sent,(unsigned)errnoResult,nativeErrno,
+                      (unsigned)sslResult,(unsigned)sslCode,verify);
    return false;
   }
   const int statusResult=sceHttpGetStatusCode(request,&status);
@@ -276,8 +287,13 @@ bool portalNetworkDownload(const std::string&initial,PortalStream&stream,std::st
     if(stream.stopped&&stream.stopped()){why="cancelled";return false;}
     why="read_data result="+nativeCode(read);
     int nativeErrno=0;const int errnoResult=sceHttpGetLastErrno(handles.request,&nativeErrno);
-    portalNetworkTrace("native GET body failed host=%s status=%d result=0x%08X errnoResult=0x%08X errno=%d",
-                       networkHost(url).c_str(),status,(unsigned)read,(unsigned)errnoResult,nativeErrno);
+    int sslCode=0,sslResult=-1;uint32_t verify=0;
+    if(((uint32_t)read&0xffff0000u)==0x80950000u)sslResult=httpsError(handles.request,&sslCode,&verify);
+    why+=" errno_result="+nativeCode(errnoResult)+" errno="+std::to_string(nativeErrno)+
+         " ssl_result="+nativeCode(sslResult)+" ssl="+nativeCode(sslCode);
+    portalNetworkTrace("native GET body failed host=%s status=%d result=0x%08X errnoResult=0x%08X errno=%d sslResult=0x%08X ssl=0x%08X verify=0x%08X",
+                       networkHost(url).c_str(),status,(unsigned)read,(unsigned)errnoResult,nativeErrno,
+                       (unsigned)sslResult,(unsigned)sslCode,verify);
     return false;
    }
    if(!stream.write(buffer.data(),static_cast<size_t>(read))){why="download sink stopped";return false;}

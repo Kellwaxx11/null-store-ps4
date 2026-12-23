@@ -672,8 +672,42 @@ uint64_t fileSize(const std::string& path)
 // ---- Downloading the files ----------------------------------------------------
 
 constexpr uint64_t kPart = 32ull * 1024 * 1024; // a large file comes in parts of this size...
-constexpr int kStreams = 6;                       // ...this many at a time
+constexpr int kDefaultStreams = 6;
+constexpr int kMaxStreams = 16;
 constexpr size_t kDiskWriteBuffer = 4 * 1024 * 1024;
+constexpr uint32_t kSslOutOfMemory = 0x809517D5u;
+constexpr uint32_t kHttpOutOfMemory = 0x80431022u;
+
+bool nativeResourceFailure(const std::string& reason, uint32_t& nativeCode)
+{
+    const auto codeAfter = [&reason](const char* marker, uint32_t& value) {
+        const size_t found = reason.find(marker);
+        if (found == std::string::npos) return false;
+        const char* begin = reason.c_str() + found + strlen(marker);
+        char* end = nullptr;
+        errno = 0;
+        const unsigned long parsed = strtoul(begin, &end, 0);
+        if (errno || end == begin) return false;
+        value = static_cast<uint32_t>(parsed);
+        return true;
+    };
+    uint32_t code = 0;
+    if ((codeAfter("ssl=", code) || codeAfter("result=", code)) &&
+        (code == kSslOutOfMemory || code == kHttpOutOfMemory)) {
+        nativeCode = code;
+        return true;
+    }
+    if (codeAfter("errno=", code) && code == static_cast<uint32_t>(ENOMEM)) {
+        nativeCode = code;
+        return true;
+    }
+    if (reason.find("out of memory") != std::string::npos ||
+        reason.find("allocation failure") != std::string::npos) {
+        nativeCode = 0;
+        return true;
+    }
+    return false;
+}
 
 void appendBigEndian(std::string& data, uint64_t value, size_t bytes)
 {
@@ -1072,6 +1106,7 @@ struct Transfer {
     const std::string& id;
     const std::string& service;
     const torrent_callbacks* cb;
+    int configuredStreams;
     uint64_t received = 0; // bytes this run, for the speed shown
 
     // One connection after the other, resumed from the file's end.
@@ -1233,7 +1268,8 @@ struct Transfer {
         Lock fileWriteLock;
         std::vector<char> taken(count, 0);
         std::vector<int> failures(count, 0);
-        std::vector<uint64_t> inFlight(kStreams, 0);
+        int streamLimit = std::max(1, std::min(kMaxStreams, configuredStreams));
+        std::vector<uint64_t> inFlight(static_cast<size_t>(streamLimit), 0);
         bool stop = false, refused = false, failed = false;
         int running = 0, linkGeneration = 0;
 
@@ -1256,7 +1292,7 @@ struct Transfer {
                         failed = true;
                         why = "Cannot open " + safeName(path) + " for writing.";
                     }
-                    if (stop || failed || refused) break;
+                    if (stop || failed || refused || slot >= streamLimit) break;
                     for (size_t i = 0; i < count && part == count; i++) {
                         if (offsets[i] < std::min<uint64_t>(kPart, file.size - i * kPart) && !taken[i])
                             part = i;
@@ -1269,6 +1305,8 @@ struct Transfer {
                 const uint64_t from = part * kPart;
                 const uint64_t to = std::min<uint64_t>(file.size, from + kPart);
                 uint64_t at = from + offsets[part];
+                const uint64_t startingOffset = offsets[part];
+                const double partStarted = secondsNow();
                 {
                     std::lock_guard<Lock> guard(lock);
                     inFlight[slot] = 0;
@@ -1321,17 +1359,37 @@ struct Transfer {
                         std::lock_guard<Lock> guard(lock);
                         inFlight[slot] = at > from + offsets[part] ? at - from - offsets[part] : 0;
                         received += size;
-                        return !stop;
+                        return !stop && slot < streamLimit;
                     };
                     const auto stopped = [&] {
                         std::lock_guard<Lock> guard(lock);
-                        return stop;
+                        return stop || slot >= streamLimit;
                     };
                     std::string failure;
-                    net.download(address, at, to, begin, write, stopped, failure);
+                    const bool downloaded = net.download(address, at, to, begin, write, stopped, failure);
                     if (!flush()) diskError = true;
                     std::unique_lock<Lock> guard(lock);
-                    if (stop || refused || diskError) break;
+                    if (stop || refused || diskError || slot >= streamLimit) break;
+                    uint32_t resourceCode = 0;
+                    if (!downloaded && nativeResourceFailure(failure, resourceCode)) {
+                        const int previousLimit = streamLimit;
+                        if (streamLimit > 1) --streamLimit;
+                        const int reducedLimit = streamLimit;
+                        guard.unlock();
+                        char message[160];
+                        if (resourceCode) {
+                            snprintf(message, sizeof message,
+                                     "native resource error code=0x%08X; stream limit %d -> %d",
+                                     resourceCode, previousLimit, reducedLimit);
+                        } else {
+                            snprintf(message, sizeof message,
+                                     "native resource allocation failure; stream limit %d -> %d",
+                                     previousLimit, reducedLimit);
+                        }
+                        debridLog(net, message);
+                        guard.lock();
+                        break;
+                    }
                     if (at > before) continue; // the server sends parts of parts: ask for the rest
                     // Nothing came: maybe the address expired. Ask for a new one.
                     if (++failures[part] >= kAttempts) {
@@ -1354,20 +1412,31 @@ struct Transfer {
                     guard.unlock();
                     if (net.sleep) net.sleep(1000);
                 }
-                std::lock_guard<Lock> guard(lock);
-                inFlight[slot] = 0;
-                taken[part] = 0;
-                if (diskError) {
-                    failed = true;
-                    why = "Disk write failed. Check free space.";
+                {
+                    std::lock_guard<Lock> guard(lock);
+                    inFlight[slot] = 0;
+                    taken[part] = 0;
+                    if (diskError) {
+                        failed = true;
+                        why = "Disk write failed. Check free space.";
+                    }
+                    if (at == to) {
+                        parts[part] = '1';
+                        offsets[part] = to - from;
+                        if (!writeFile(partsPath, parts)) {
+                            failed = true;
+                            why = "Could not save download resume state.";
+                        }
+                    }
                 }
                 if (at == to) {
-                    parts[part] = '1';
-                    offsets[part] = to - from;
-                    if (!writeFile(partsPath, parts)) {
-                        failed = true;
-                        why = "Could not save download resume state.";
-                    }
+                    const double elapsed = std::max(0.001, secondsNow() - partStarted);
+                    const double megabytesPerSecond =
+                        static_cast<double>(to - from - startingOffset) / (1024.0 * 1024.0) / elapsed;
+                    char message[128];
+                    snprintf(message, sizeof message, "stream %d part %zu %.2f MB/s",
+                             slot + 1, part + 1, megabytesPerSecond);
+                    debridLog(net, message);
                 }
             }
             if (out >= 0) {
@@ -1382,11 +1451,12 @@ struct Transfer {
         };
 
         std::vector<std::unique_ptr<Worker>> workers;
+        const int workerCount = streamLimit;
         {
             std::lock_guard<Lock> guard(lock);
-            running = kStreams;
+            running = workerCount;
         }
-        for (int slot = 0; slot < kStreams; slot++) {
+        for (int slot = 0; slot < workerCount; slot++) {
             workers.emplace_back(new Worker([&stream, slot] { stream(slot); }));
             if (!workers.back()->started()) {
                 std::lock_guard<Lock> guard(lock);
@@ -1394,6 +1464,8 @@ struct Transfer {
             }
         }
         uint64_t lastReceived = 0;
+        uint64_t lastTotalBytes = received;
+        double lastTotalAt = secondsNow();
         bool complete = false;
         for (;;) {
             uint64_t arrived = 0, moved = 0;
@@ -1413,6 +1485,17 @@ struct Transfer {
             }
             if (moved != lastReceived && cb->traffic) cb->traffic(cb->user, moved);
             lastReceived = moved;
+            const double now = secondsNow();
+            if (now - lastTotalAt >= 5.0) {
+                const double elapsed = now - lastTotalAt;
+                const double megabytesPerSecond =
+                    static_cast<double>(moved - lastTotalBytes) / (1024.0 * 1024.0) / elapsed;
+                char message[96];
+                snprintf(message, sizeof message, "total %.2f MB/s", megabytesPerSecond);
+                debridLog(net, message);
+                lastTotalBytes = moved;
+                lastTotalAt = now;
+            }
             run.report(phase, done + arrived, std::max(total, done + file.size));
             if (over) break;
             if (run.stopped()) {
@@ -1596,7 +1679,12 @@ int debridRun(const DebridNet& net, const DebridConfig& config, const std::strin
     // several connections at once; any file resumes where it stopped.
     uint64_t total = 0, done = 0;
     for (const RemoteFile& file : remote.files) total += file.size;
-    Transfer transfer{ net, client, run, id, service, callbacks };
+    const uint32_t configuredStreams =
+        callbacks && callbacks->options ? callbacks->options->debrid_streams : 0;
+    const int requestedStreams = configuredStreams > 0
+                                     ? static_cast<int>(std::min<uint32_t>(configuredStreams, kMaxStreams))
+                                     : kDefaultStreams;
+    Transfer transfer{ net, client, run, id, service, callbacks, requestedStreams };
     bool queuedPackage = false;
     for (size_t index = 0; index < remote.files.size(); index++) {
         const RemoteFile& file = remote.files[index];
