@@ -106,7 +106,7 @@ TORRENT_SRC := $(sort $(wildcard src/torrent/*.c))
 TORRENT_SRC_PS4 := $(filter-out src/torrent/platform_posix.c,$(TORRENT_SRC))
 TORRENT_SRC_HOST := $(filter-out src/torrent/platform_ps4.c,$(TORRENT_SRC))
 SETUP_SRC := src/service_installer.cpp src/installer.cpp src/installer_ps4.cpp src/packaged_worker_launch.cpp src/service_protocol.cpp src/network_ps4.cpp
-DAEMON_SRC := src/worker_entry.cpp src/service_main.cpp src/service_server.cpp src/network_ps4.cpp src/service_log.cpp
+DAEMON_SRC := src/worker_entry.cpp src/service_main.cpp src/service_server.cpp src/network_ps4.cpp src/service_log.cpp src/core/Log.cpp
 DAEMON_SRC += src/installer_ps4.cpp
 # The PlayStation Store DNS-bypass client (src/network_bypass.cpp) and its
 # vendored transport: BearSSL TLS and the net/Socket helpers, from

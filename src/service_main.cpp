@@ -8,6 +8,7 @@ int main(int argc,char**argv){if(argc<2)return 1;return runPortalService(argv[1]
 #include "data_root.h"
 #include "network_ps4.h"
 #include "service_start_ps4.h"
+#include "core/Log.h"
 #include <orbis/UserService.h>
 #include <orbis/SystemService.h>
 #include "service_log.h"
@@ -52,6 +53,8 @@ int main(){
     serviceLog("network initialization result=%d",networkReady?1:0);
     if(!networkReady)return 11;
     const char*root=nullStoreDataRoot();
+    ns::log::setDirectory(root);
+    NS_LOG_INFO("Packaged worker application log initialized (root %s)",root);
     serviceLog("service server begin; root=%s port=17941",root);
     int result=runPortalService(root,portalNetworkFetch);
     serviceLog("service server returned=%d errno=%d",result,errno);

@@ -484,19 +484,20 @@ bool readHead(Connection& c, Head& head, std::string& why)
 
 // Where a body goes: false stops reading (the sink says why through `why`).
 using Sink = std::function<bool(const unsigned char*, size_t)>;
+constexpr size_t kBodyBufferSize = 512 * 1024;
 
 // `count` bytes of the body, in pieces, to the sink.
 bool pass(Connection& c, uint64_t count, const Sink& sink, std::string& why)
 {
-    unsigned char buffer[16384];
+    std::vector<unsigned char> buffer(static_cast<size_t>(std::min<uint64_t>(count, kBodyBufferSize)));
     while (count > 0) {
-        const size_t want = static_cast<size_t>(std::min<uint64_t>(count, sizeof buffer));
-        const int n = c.read(buffer, want);
+        const size_t want = static_cast<size_t>(std::min<uint64_t>(count, buffer.size()));
+        const int n = c.read(buffer.data(), want);
         if (n <= 0) {
             why = c.expired() ? "body_timeout" : "body_read";
             return false;
         }
-        if (!sink(buffer, static_cast<size_t>(n))) {
+        if (!sink(buffer.data(), static_cast<size_t>(n))) {
             if (why.empty()) why = "sink";
             return false;
         }
@@ -552,9 +553,9 @@ bool readBody(Connection& c, const Head& head, const Sink& sink, std::string& wh
         return pass(c, static_cast<uint64_t>(size), sink, why);
     }
     // Neither: the body ends when the server closes the connection.
-    unsigned char buffer[16384];
+    std::vector<unsigned char> buffer(kBodyBufferSize);
     for (;;) {
-        const int n = c.read(buffer, sizeof buffer);
+        const int n = c.read(buffer.data(), buffer.size());
         if (n == 0) {
             return true;
         }
@@ -562,7 +563,7 @@ bool readBody(Connection& c, const Head& head, const Sink& sink, std::string& wh
             why = c.expired() ? "body_timeout" : "body_read";
             return false;
         }
-        if (!sink(buffer, static_cast<size_t>(n))) {
+        if (!sink(buffer.data(), static_cast<size_t>(n))) {
             if (why.empty()) why = "sink";
             return false;
         }

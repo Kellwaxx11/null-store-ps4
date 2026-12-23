@@ -9,10 +9,12 @@
 #include <cctype>
 #include <cerrno>
 #include <chrono>
+#include <climits>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <fcntl.h>
 #include <memory>
 #include <mutex>
 #include <vector>
@@ -671,6 +673,26 @@ uint64_t fileSize(const std::string& path)
 
 constexpr uint64_t kPart = 32ull * 1024 * 1024; // a large file comes in parts of this size...
 constexpr int kStreams = 4;                       // ...this many at a time
+constexpr size_t kDiskWriteBuffer = 2 * 1024 * 1024;
+
+bool writeAt(int fd, const unsigned char* data, size_t size, uint64_t offset)
+{
+    size_t written = 0;
+    while (written < size) {
+#ifdef _WIN32
+        if (_lseeki64(fd, static_cast<__int64>(offset + written), SEEK_SET) < 0) return false;
+        const unsigned int request = static_cast<unsigned int>(
+            std::min<size_t>(size - written, static_cast<size_t>(INT_MAX)));
+        const int n = _write(fd, data + written, request);
+#else
+        const ssize_t n = pwrite(fd, data + written, size - written, static_cast<off_t>(offset + written));
+#endif
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return false;
+        written += static_cast<size_t>(n);
+    }
+    return true;
+}
 
 bool exists(const std::string& path)
 {
@@ -684,6 +706,19 @@ bool exists(const std::string& path)
 std::string lowerText(std::string text)
 {
     for (char& c : text) c = static_cast<char>(tolower(static_cast<unsigned char>(c)));
+    return text;
+}
+
+void debridLog(const DebridNet& net, const std::string& message)
+{
+    if (net.log) net.log(message);
+}
+
+std::string logField(std::string text)
+{
+    for (char& c : text) {
+        if (static_cast<unsigned char>(c) < 0x20 || c == 0x7f) c = ' ';
+    }
     return text;
 }
 
@@ -776,11 +811,21 @@ DirectFileType directFileType(const std::string& name)
     return DirectFileType::Other;
 }
 
+std::string fileExtension(const std::string& name)
+{
+    const std::string clean = lowerText(fileNameOnly(name));
+    const size_t dot = clean.find_last_of('.');
+    return dot == std::string::npos ? std::string() : clean.substr(dot);
+}
+
 bool validContentId(const std::string& id)
 {
     if (id.size() != 36 || id[6] != '-' || id[16] != '_' || id[19] != '-') return false;
-    for (unsigned char c : id)
-        if (!(isalnum(c) || c == '-' || c == '_')) return false;
+    for (unsigned char c : id) {
+        const bool asciiAlphaNumeric = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                                       (c >= '0' && c <= '9');
+        if (!(asciiAlphaNumeric || c == '-' || c == '_')) return false;
+    }
     return true;
 }
 
@@ -803,69 +848,104 @@ std::string packageDisplayName(const std::string& title, const std::string& file
 }
 
 bool queueResolvedPackage(const DebridNet& net, const std::string& url, const RemoteFile& file,
-                          const std::string& title, uint64_t& packageSize,
+                          const std::string& title, uint64_t& packageSize, std::string& fallbackReason,
                           const std::function<bool()>& stopped)
 {
-    if (url.compare(0, 8, "https://") != 0 || !net.head || !net.queuePackage || !net.download) return false;
-    if (directFileType(file.name) == DirectFileType::Archive) return false;
+    const auto reject = [&fallbackReason](const std::string& reason) {
+        fallbackReason = reason;
+        return false;
+    };
+    const std::string urlName = urlFileName(url);
+    debridLog(net, "Real-Debrid resolved URL: " + logField(url));
+    debridLog(net, "Real-Debrid filename candidates: URL='" + logField(urlName) +
+                       "' listing='" + logField(file.name) + "'");
+    if (url.compare(0, 8, "https://") != 0)
+        return reject("resolved link is not HTTPS");
+    if (!net.head || !net.queuePackage || !net.download)
+        return reject("PS4 direct-package probe or BGFT callback is unavailable");
 
     std::map<std::string, std::string> headers;
     int status = 0;
     std::string why;
-    if (!net.head(url, headers, status, why) || status < 200 || status >= 300) return false;
+    if (!net.head(url, headers, status, why) || status < 200 || status >= 300) {
+        if (why.empty()) why = "HTTP status " + std::to_string(status);
+        return reject("HEAD probe failed: " + why);
+    }
     const auto length = headers.find("content-length");
-    if (length == headers.end() || length->second.empty()) return false;
+    if (length == headers.end() || length->second.empty())
+        return reject("HEAD response did not include Content-Length");
+    if (!std::all_of(length->second.begin(), length->second.end(), [](unsigned char c) {
+            return c >= '0' && c <= '9';
+        }))
+        return reject("HEAD Content-Length is not a decimal byte count");
     errno = 0;
     char* end = nullptr;
     const unsigned long long parsedSize = strtoull(length->second.c_str(), &end, 10);
-    if (errno == ERANGE || end == length->second.c_str() || *end || parsedSize < 512) return false;
+    if (errno == ERANGE || end == length->second.c_str() || *end || parsedSize < 512)
+        return reject("HEAD Content-Length is invalid or smaller than the 512-byte PKG header");
     packageSize = static_cast<uint64_t>(parsedSize);
 
     const auto disposition = headers.find("content-disposition");
     const std::string headerName = disposition == headers.end() ? std::string() :
                                                                     dispositionFileName(disposition->second);
-    const std::string urlName = urlFileName(url);
-    DirectFileType type = directFileType(headerName);
-    std::string packageFileName = headerName;
-    if (type == DirectFileType::Unknown) {
-        type = directFileType(urlName);
+    const DirectFileType headerType = directFileType(headerName);
+    const DirectFileType urlType = directFileType(urlName);
+    const DirectFileType listingType = directFileType(file.name);
+    DirectFileType type = DirectFileType::Unknown;
+    std::string packageFileName;
+    if (headerType == DirectFileType::Package || headerType == DirectFileType::Archive) {
+        type = headerType;
+        packageFileName = headerName;
+    } else if (urlType == DirectFileType::Package || urlType == DirectFileType::Archive) {
+        type = urlType;
         packageFileName = urlName;
-    }
-    if (type == DirectFileType::Unknown) {
-        type = directFileType(file.name);
+    } else {
+        type = listingType;
         packageFileName = file.name;
     }
-    if (type != DirectFileType::Package) return false;
+    debridLog(net, "Real-Debrid HEAD: status=" + std::to_string(status) +
+                       " content-disposition filename='" + logField(headerName) +
+                       "' URL extension='" + fileExtension(urlName) +
+                       "' listing extension='" + fileExtension(file.name) +
+                       "' Content-Length=" + length->second);
+    if (type == DirectFileType::Archive)
+        return reject("resolved file is an archive; retaining NULL_store downloader/extractor");
+    if (type != DirectFileType::Package)
+        return reject("resolved filename does not identify a .pkg file");
 
     std::string header;
-    const auto begin = [&header, &stopped](uint64_t offset, uint64_t) { return offset == 0 && !stopped(); };
+    const auto begin = [&stopped](uint64_t offset, uint64_t) { return offset == 0 && !stopped(); };
     const auto write = [&header, &stopped](const unsigned char* data, size_t size) {
         const size_t keep = std::min<size_t>(512 - header.size(), size);
         header.append(reinterpret_cast<const char*>(data), keep);
         return keep == size && !stopped();
     };
     why.clear();
-    net.download(url, 0, 512, begin, write, stopped, why);
-    if (header.size() != 512 || stopped()) return false;
-    if (header.compare(0, 4, std::string("\x7f" "CNT", 4)) != 0) return false;
+    const bool rangeComplete = net.download(url, 0, 512, begin, write, stopped, why);
+    debridLog(net, "Real-Debrid PKG range probe: bytes=" + std::to_string(header.size()) +
+                       " transport-ok=" + std::to_string(rangeComplete ? 1 : 0) +
+                       " reason='" + logField(why) + "'");
+    if (header.size() != 512 || stopped())
+        return reject("range probe did not provide all 512 header bytes" +
+                      (why.empty() ? std::string() : ": " + why));
+    if (header.compare(0, 4, std::string("\x7f" "CNT", 4)) != 0)
+        return reject("range probe does not contain PS4 PKG magic");
     const std::string contentId = header.substr(0x40, 36);
-    if (!validContentId(contentId)) return false;
+    if (!validContentId(contentId))
+        return reject("PKG header Content-ID at offset 0x40 is invalid");
 
     const std::string contentName = packageDisplayName(title, packageFileName);
-    if (contentName.empty()) return false;
+    if (contentName.empty()) return reject("could not derive a display name for the package");
+    debridLog(net, "Real-Debrid PKG ready for SceBgft: URL=" + logField(url) +
+                       " filename='" + logField(packageFileName) +
+                       "' extension=.pkg packageSize=" + std::to_string(packageSize) +
+                       " Content-ID=" + contentId + " contentName='" + logField(contentName) + "'");
     why.clear();
-    if (!net.queuePackage(url, contentId, contentName, packageSize, why)) return false;
+    if (!net.queuePackage(url, contentId, contentName, packageSize, why))
+        return reject("SceBgft direct-task registration/start failed" +
+                      (why.empty() ? std::string() : ": " + why));
+    debridLog(net, "Real-Debrid package handed to SceBgft; queued in Notifications -> Downloads");
     return true;
-}
-
-// Positions a stream for writing at `offset` (the file grows as needed).
-bool seekTo(FILE* file, uint64_t offset)
-{
-#ifdef _WIN32
-    return _fseeki64(file, static_cast<long long>(offset), SEEK_SET) == 0;
-#else
-    return fseeko(file, static_cast<off_t>(offset), SEEK_SET) == 0;
-#endif
 }
 
 bool truncateTo(const std::string& path, uint64_t size)
@@ -992,7 +1072,7 @@ struct Transfer {
                     skip = have;
                 }
                 out = fopen(path.c_str(), have > 0 ? "ab" : "wb");
-                if (out) setvbuf(out, nullptr, _IOFBF, 1 << 20);
+                if (out) setvbuf(out, nullptr, _IOFBF, kDiskWriteBuffer);
                 written = have;
                 if (size && !file.size && start == 0) total += size; // a size learnt only now
                 return out != nullptr;
@@ -1080,15 +1160,28 @@ struct Transfer {
         int running = 0, linkGeneration = 0;
 
         const auto stream = [&](int slot) {
-            FILE* out = fopen(path.c_str(), "r+b");
-            if (out) setvbuf(out, nullptr, _IOFBF, 1 << 20);
+#ifdef _WIN32
+            const int out = _open(path.c_str(), _O_RDWR | _O_BINARY);
+#else
+            const int out = open(path.c_str(), O_RDWR);
+#endif
+            std::vector<unsigned char> diskBuffer;
+            diskBuffer.reserve(kDiskWriteBuffer);
+            uint64_t diskOffset = 0;
+            const auto flush = [&]() {
+                if (diskBuffer.empty()) return true;
+                if (!writeAt(out, diskBuffer.data(), diskBuffer.size(), diskOffset)) return false;
+                diskOffset += diskBuffer.size();
+                diskBuffer.clear();
+                return true;
+            };
             for (;;) {
                 size_t part = count;
                 std::string address;
                 int generation = 0;
                 {
                     std::lock_guard<Lock> guard(lock);
-                    if (!out) {
+                    if (out < 0) {
                         failed = true;
                         why = "Cannot open " + safeName(path) + " for writing.";
                     }
@@ -1113,7 +1206,7 @@ struct Transfer {
                             refused = true; // the whole file instead of the part
                             return false;
                         }
-                        return seekTo(out, at);
+                        return true;
                     };
                     const auto write = [&](const unsigned char* data, size_t size) {
                         if (at + size > to) {
@@ -1122,9 +1215,16 @@ struct Transfer {
                             refused = true;
                             return false;
                         }
-                        if (fwrite(data, 1, size, out) != size) {
-                            diskError = true;
-                            return false;
+                        size_t copied = 0;
+                        while (copied < size) {
+                            if (diskBuffer.empty()) diskOffset = at + copied;
+                            const size_t amount = std::min(kDiskWriteBuffer - diskBuffer.size(), size - copied);
+                            diskBuffer.insert(diskBuffer.end(), data + copied, data + copied + amount);
+                            copied += amount;
+                            if (diskBuffer.size() == kDiskWriteBuffer && !flush()) {
+                                diskError = true;
+                                return false;
+                            }
                         }
                         at += size;
                         std::lock_guard<Lock> guard(lock);
@@ -1138,7 +1238,7 @@ struct Transfer {
                     };
                     std::string failure;
                     net.download(address, at, to, begin, write, stopped, failure);
-                    fflush(out);
+                    if (!flush()) diskError = true;
                     std::unique_lock<Lock> guard(lock);
                     if (stop || refused || diskError) break;
                     if (at > before) continue; // the server sends parts of parts: ask for the rest
@@ -1175,7 +1275,13 @@ struct Transfer {
                     writeFile(partsPath, parts);
                 }
             }
-            if (out) fclose(out);
+            if (out >= 0) {
+#ifdef _WIN32
+                _close(out);
+#else
+                close(out);
+#endif
+            }
             std::lock_guard<Lock> guard(lock);
             --running;
         };
@@ -1387,15 +1493,19 @@ int debridRun(const DebridNet& net, const DebridConfig& config, const std::strin
         if (config.service == REAL_DEBRID) {
             std::string url, linkError;
             uint64_t packageSize = 0;
+            std::string fallbackReason;
             const auto stopped = [&run] { return run.stopped(); };
-            if (client.link(id, file, url, linkError) &&
-                queueResolvedPackage(net, url, file, contentName, packageSize, stopped)) {
+            const bool resolved = client.link(id, file, url, linkError);
+            if (resolved && queueResolvedPackage(net, url, file, contentName, packageSize, fallbackReason, stopped)) {
                 queuedPackage = true;
                 done += packageSize;
                 total = std::max(total, done);
                 run.report("Queued in PS4 Notifications -> Downloads", done, total, true);
                 continue;
             }
+            if (!resolved) fallbackReason = "Real-Debrid link resolution failed: " + linkError;
+            debridLog(net, "Real-Debrid fallback to NULL_store internal HTTPS downloader: " +
+                               (fallbackReason.empty() ? "direct package handoff was not selected" : fallbackReason));
         }
         int result = 2;
         if (!path.empty() && file.size >= 2 * kPart) {

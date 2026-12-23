@@ -42,6 +42,7 @@ struct DebridNet {
     std::function<bool(const std::string& url, const std::string& contentId, const std::string& contentName,
                        uint64_t packageSize, std::string& why)>
         queuePackage;
+    std::function<void(const std::string& message)> log;
     // Waits a little (tests do not wait).
     std::function<void(int milliseconds)> sleep;
 };

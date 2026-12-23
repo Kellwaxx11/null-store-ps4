@@ -45,13 +45,13 @@ extern "C" const char* sceKernelGetFsSandboxRandomWord(){return sandboxWord;}
 extern "C" uint32_t sceKernelLoadStartModule(const char*path,size_t,const void*,uint32_t,void*,void*result){++nativeCalls;nativePath=path;*(int*)result=nativeStartResult;bool global=nativePath.find("/system/")==0;if((global&&globalMissing)||(!global&&sandboxMissing))return 0x80020002u;return (uint32_t)nativeResult;}
 extern "C" int32_t sceUserServiceGetForegroundUser(int32_t*user){*user=foregroundUser;return foregroundResult;}
 extern "C" int32_t sceUserServiceGetInitialUser(int32_t*user){++initialCalls;*user=initialUser;return initialResult;}
-extern "C" int bgftInit(Init*p){
+extern "C" int sceBgftServiceIntInit(OrbisBgftInitParams*p){
     ++initCalls;
     assert(moduleReady);
-    assert(p->heap&&p->size==1024*1024&&((unsigned char*)p->heap)[0]==0);
+    assert(p->heap&&p->heapSize==1024*1024&&((unsigned char*)p->heap)[0]==0);
     return initResult;
 }
-extern "C" int bgftTerm(){++termCalls;return 0;}
+extern "C" int sceBgftServiceIntTerm(){++termCalls;return 0;}
 extern "C" int bgftRegister(ParamsEx*p,int*id){
  ++registerCalls;assert(*id==-1);assert(p->slot==0&&p->params.userId==expectedUser&&p->params.entitlementType==5);
  assert(std::string(p->params.url)=="/user/data/portal-store/downloads/7/base.pkg"&&std::string(p->params.type)==expectedType);

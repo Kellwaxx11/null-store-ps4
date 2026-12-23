@@ -8,6 +8,7 @@
 #ifndef PORTAL_HOST
 #include "network_ps4.h"
 #include "network_bypass.h"
+#include "core/Log.h"
 #include <time.h>
 #endif
 #include <sys/stat.h>
@@ -24,6 +25,7 @@ static const DebridNet* debridNetwork(){
         n.head=[](const std::string&url,std::map<std::string,std::string>&headers,int&status,std::string&why){if(!portalNetworkInit()){why="Network initialization failed";return false;}return portalSocketHead(url,headers,status);};
         n.download=[](const std::string&url,uint64_t offset,uint64_t end,const std::function<bool(uint64_t,uint64_t)>&begin,const std::function<bool(const unsigned char*,size_t)>&write,const std::function<bool()>&stopped,std::string&why){PortalStream s;s.offset=offset;s.end=end;s.begin=begin;s.write=write;s.stopped=stopped;return portalSocketDownload(url,s,why);};
         n.queuePackage=[](const std::string&url,const std::string&contentId,const std::string&contentName,uint64_t packageSize,std::string&why){const bool ok=ps4QueueDirectDownload(url,contentId,contentName,packageSize,why);if(!ok)portalNetworkTrace("BGFT direct package task failed; falling back to NULL_store downloader: %s",why.c_str());return ok;};
+        n.log=[](const std::string&message){NS_LOG_INFO("Debrid: %s",message.c_str());};
         n.sleep=[](int ms){struct timespec t={ms/1000,(long)(ms%1000)*1000000L};nanosleep(&t,0);};
         return n;}();
     return &net;

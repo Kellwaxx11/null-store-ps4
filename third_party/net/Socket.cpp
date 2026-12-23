@@ -9,11 +9,19 @@
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
 #include "core/Platform.h"
+#if defined(__ORBIS__)
+#include "net_compat.h"
+#include <sys/ioctl.h>
+#ifndef FIONBIO
+#define FIONBIO _IOW('f', 126, int)
+#endif
+#endif
 
 namespace dusk::net {
 
@@ -37,8 +45,17 @@ std::string errnoText(const char* what, int err)
 
 bool setNonBlocking(int fd)
 {
+#if defined(__ORBIS__)
+    int enabled = 1;
+    if (setsockopt(fd, SOL_SOCKET, PORTAL_SO_NBIO, &enabled, sizeof(enabled)) == 0) return true;
+#endif
     const int flags = fcntl(fd, F_GETFL, 0);
-    return flags >= 0 && fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0;
+    if (flags >= 0 && fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0) return true;
+#if defined(__ORBIS__)
+    enabled = 1;
+    if (ioctl(fd, FIONBIO, &enabled) == 0) return true;
+#endif
+    return false;
 }
 
 sockaddr_in makeAddress(uint32_t addressBe, uint16_t port)
@@ -115,6 +132,12 @@ bool TcpSocket::connect(uint32_t addressBe, uint16_t port, int timeoutMs, const 
     fd_ = socket(AF_INET, SOCK_STREAM, 0);
     if (fd_ < 0) {
         error = errnoText("socket", errno);
+        return false;
+    }
+    const int noDelay = 1;
+    if (setsockopt(fd_, IPPROTO_TCP, TCP_NODELAY, &noDelay, sizeof(noDelay)) != 0) {
+        error = errnoText("setsockopt(TCP_NODELAY)", errno);
+        close();
         return false;
     }
 #ifdef SO_NOSIGPIPE

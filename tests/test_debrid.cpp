@@ -36,6 +36,7 @@ struct Script {
     int headStatus = 200, rangeReads = 0;
     std::string queuedUrl, queuedContentId, queuedContentName;
     uint64_t queuedSize = 0;
+    std::vector<std::string> logs;
     int interruptions = 1; // the first download stops half way
     size_t chunk = 0;      // > 0: every answer carries at most this many bytes, then ends normally
     bool ignoreRange = false; // the server always sends the whole file
@@ -114,6 +115,10 @@ DebridNet network()
         script->queuedSize = packageSize;
         if (!script->queueOk) why = "scripted BGFT registration failure (0x80990001)";
         return script->queueOk;
+    };
+    net.log = [](const std::string& message) {
+        std::lock_guard<std::mutex> guard(script->lock);
+        script->logs.push_back(message);
     };
     net.sleep = [](int) {};
     return net;
@@ -284,16 +289,19 @@ int main()
 
     // Resolved Real-Debrid packages are probed and handed to the native
     // downloader; a failed registration and archive files stay in the app.
-    for (int scenario = 0; scenario < 3; ++scenario) {
+    for (int scenario = 0; scenario < 4; ++scenario) {
         Script s;
         script = &s;
         s.interruptions = 0;
         s.queueOk = scenario != 1;
         const bool archive = scenario == 2;
-        const std::string fileName = archive ? "game.zip" : "game.pkg";
-        const std::string listedName = scenario == 0 ? "unknown" : fileName;
+        const bool urlOnlyName = scenario == 3;
+        const std::string fileName = archive ? "game.zip" : urlOnlyName ? "unknown" : "game.pkg";
+        const std::string listedName = scenario == 0 || urlOnlyName ? "unknown" : fileName;
         const std::string url = archive ? "https://dl.rd/game.zip" :
-                                scenario == 0 ? "https://dl.rd/download/opaque" : "https://dl.rd/game.pkg";
+                                scenario == 0 ? "https://dl.rd/download/opaque" :
+                                urlOnlyName ? "https://dl.rd/download/game.pkg?auth=temporary" :
+                                              "https://dl.rd/game.pkg";
         std::string package(1024, '\0');
         const std::string contentId = "UP9000-CUSA03220_00-GTSPORT000000000";
         if (!archive) {
@@ -302,7 +310,8 @@ int main()
         }
         s.files[url] = package;
         s.responseHeaders["content-length"] = "1024";
-        s.responseHeaders["content-disposition"] = "attachment; filename=\"" + fileName + "\"";
+        if (!urlOnlyName)
+            s.responseHeaders["content-disposition"] = "attachment; filename=\"" + fileName + "\"";
         bool selected = false;
         s.answer = [&](const Call& call, int& status) -> std::string {
             if (has(call, "/torrents/addTorrent")) {
@@ -331,15 +340,25 @@ int main()
         unlink((dir + "/" + fileName).c_str());
         torrent_callbacks cb = callbacks();
         const int result = debridRun(net, debridConfig("build/debrid-test"), meta, state, dir, &cb, "GT Sport");
-        if (scenario == 0) {
+        if (scenario == 0 || urlOnlyName) {
             assert(result == 3 && s.queuedUrl == url && s.queuedContentId == contentId);
             assert(s.queuedContentName == "GT Sport" && s.queuedSize == 1024 && s.rangeReads == 1);
             assert(access((dir + "/" + fileName).c_str(), F_OK) != 0);
             assert(s.phase == "Queued in PS4 Notifications -> Downloads");
+            assert(std::any_of(s.logs.begin(), s.logs.end(), [&](const std::string& line) {
+                return line.find("filename='game.pkg' extension=.pkg packageSize=1024 Content-ID=" +
+                                contentId) != std::string::npos;
+            }));
         } else {
             assert(result == 0 && (archive ? s.queuedUrl.empty() : s.queuedUrl == url) &&
                    s.rangeReads == (archive ? 0 : 1));
             assert(readFile(dir + "/" + fileName) == package);
+            if (scenario == 1) {
+                assert(std::any_of(s.logs.begin(), s.logs.end(), [](const std::string& line) {
+                    return line.find("fallback to NULL_store internal HTTPS downloader") != std::string::npos &&
+                           line.find("scripted BGFT registration failure") != std::string::npos;
+                }));
+            }
         }
         unlink(state.c_str());
         unlink((dir + "/" + fileName).c_str());

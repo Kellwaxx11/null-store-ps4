@@ -3,9 +3,16 @@
 #include "install_log.h"
 #include "bgft_abi.h"
 #include "worker_package.h"
+#include <orbis/Bgft.h>
 #include <orbis/Sysmodule.h>
 #include <orbis/UserService.h>
 #include <orbis/AppInstUtil.h>
+#if !defined(PORTAL_HOST)
+#include "core/Log.h"
+#define BGFT_DIAG(...) NS_LOG_INFO(__VA_ARGS__)
+#else
+#define BGFT_DIAG(...) ((void)0)
+#endif
 #ifndef PORTAL_HOST
 #include <orbis/libkernel.h>
 #else
@@ -23,9 +30,7 @@ extern "C" int32_t sceKernelDlsym(int32_t,const char*,void**);
 #include <time.h>
 // PS4 Games Installer uses a public BGFT session with StorageEx for local PKGs.
 // Keep task start, resume and progress on that same session.
-using NullBGFT::Init;using NullBGFT::ParamsEx;using NullBGFT::Progress;
-extern "C" int bgftInit(Init*) __asm__("sceBgftServiceInit");
-extern "C" int bgftTerm() __asm__("sceBgftServiceTerm");
+using NullBGFT::ParamsEx;using NullBGFT::Progress;
 extern "C" int bgftRegister(ParamsEx*,int*) __asm__("sceBgftServiceIntDownloadRegisterTaskByStorageEx");
 extern "C" int bgftRegisterDirect(NullBGFT::Params*,int*) __asm__("sceBgftServiceIntDownloadRegisterTask");
 extern "C" int bgftStart(int) __asm__("sceBgftServiceDownloadStartTask");
@@ -34,10 +39,10 @@ extern "C" int bgftProgress(int,Progress*) __asm__("sceBgftServiceDownloadGetPro
 static bool bgftReady=false,moduleReady=false,cleanupRegistered=false;static void*heap=nullptr;
 static std::map<int,int>progressReports;
 static std::mutex bgftMutex;
-static std::string apiError(const char*what,int code){installLog("%s: 0x%08X",what,(unsigned)code);char s[240];snprintf(s,sizeof s,"%s (0x%08X). See installer.log for details.",what,(unsigned)code);return s;}
+static std::string apiError(const char*what,int code){installLog("%s: 0x%08X",what,(unsigned)code);BGFT_DIAG("%s: 0x%08X",what,(unsigned)code);char s[240];snprintf(s,sizeof s,"%s (0x%08X). See installer.log for details.",what,(unsigned)code);return s;}
 static bool initialize(std::string&error);
 static void finalize(){
-    if(bgftReady){int r=bgftTerm();installLog("sceBgftServiceTerm: 0x%08X",(unsigned)r);bgftReady=false;}
+    if(bgftReady){int r=sceBgftServiceIntTerm();installLog("sceBgftServiceIntTerm: 0x%08X",(unsigned)r);BGFT_DIAG("sceBgftServiceIntTerm result=0x%08X",(unsigned)r);bgftReady=false;}
     free(heap);heap=nullptr;
 }
 bool ps4QueueDirectDownload(const std::string&url,const std::string&contentId,const std::string&contentName,
@@ -49,6 +54,7 @@ bool ps4QueueDirectDownload(const std::string&url,const std::string&contentId,co
     if(!initialize(error))return false;
     int user=-1;int r=sceUserServiceGetInitialUser(&user);
     installLog("Direct PKG initial user: result=0x%08X user=%d",(unsigned)r,user);
+    BGFT_DIAG("Direct PKG initial user result=0x%08X user=%d",(unsigned)r,user);
     if(r){error=apiError("Cannot determine download user",r);return false;}
     if(user<0){error="Sign in to a PS4 user before downloading a package.";return false;}
     NullBGFT::Params params={};
@@ -59,10 +65,13 @@ bool ps4QueueDirectDownload(const std::string&url,const std::string&contentId,co
     r=bgftRegisterDirect(&params,&id);
     installLog("sceBgftServiceIntDownloadRegisterTask: result=0x%08X task=%d content=%s size=%llu",
                (unsigned)r,id,contentId.c_str(),(unsigned long long)packageSize);
+    BGFT_DIAG("sceBgftServiceIntDownloadRegisterTask result=0x%08X task=%d content=%s packageSize=%llu",
+              (unsigned)r,id,contentId.c_str(),(unsigned long long)packageSize);
     if(r){error=apiError("Could not register direct package download",r);return false;}
     if(id<0){error="PS4 returned no direct download task ID.";return false;}
     r=bgftStart(id);
     installLog("sceBgftServiceDownloadStartTask: direct task=%d result=0x%08X",id,(unsigned)r);
+    BGFT_DIAG("sceBgftServiceDownloadStartTask direct task=%d result=0x%08X",id,(unsigned)r);
     if(r){error=apiError("Could not start direct package download",r);return false;}
     return true;
 }
@@ -106,7 +115,7 @@ static bool initialize(std::string&error){
     if(!cleanupRegistered){if(atexit(finalize)){error="Could not register installer cleanup";return false;}cleanupRegistered=true;}
     const size_t bytes=1024*1024;
     heap=calloc(1,bytes);if(!heap){error="Cannot allocate installer memory";return false;}
-    Init params={heap,bytes};int r=bgftInit(&params);installLog("sceBgftServiceInit: heap=%zu params=%zu result=0x%08X",bytes,sizeof params,(unsigned)r);
+    OrbisBgftInitParams params={heap,bytes};int r=sceBgftServiceIntInit(&params);installLog("sceBgftServiceIntInit: heap=%zu params=%zu result=0x%08X",bytes,sizeof params,(unsigned)r);BGFT_DIAG("sceBgftServiceIntInit result=0x%08X",(unsigned)r);
     if(r){free(heap);heap=nullptr;error=apiError("BGFT service initialization failed",r);return false;}
     bgftReady=true;return true;
 }
