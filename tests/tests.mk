@@ -22,18 +22,27 @@ build/test_sony_art: tests/test_sony_art.cpp src/sony_art.h src/json_lite.h
 test: test-sony-art
 test-sony-art: build/test_sony_art
 	./build/test_sony_art
-build/torrent_host.o: src/torrent.c src/data_root.h src/torrent.h src/torrent_resume.h src/torrent_checkpoint.h src/path_info.h
-	$(HOST_CC) -D_DEFAULT_SOURCE -DPORTAL_HOST -D_POSIX_C_SOURCE=200809L -std=c11 -O1 -g -fsanitize=address,undefined -c $< -o $@
-build/torrent_driver: tests/torrent_driver.c build/torrent_host.o
-	$(HOST_CC) -D_DEFAULT_SOURCE -std=c11 -O1 -g -fsanitize=address,undefined $^ -o $@
-build/test_torrent_unit: tests/test_torrent_unit.c src/torrent.c src/torrent.h src/torrent_resume.h src/torrent_checkpoint.h src/path_info.h
-	$(HOST_CC) -D_DEFAULT_SOURCE -D_POSIX_C_SOURCE=200809L -std=c11 -O1 -g -fsanitize=address,undefined $< -o $@
-build/test_torrent_socket: tests/test_torrent_socket.c src/torrent.c src/torrent.h src/net_compat.h src/torrent_resume.h src/torrent_checkpoint.h src/path_info.h
-	$(HOST_CC) -D_DEFAULT_SOURCE -D_POSIX_C_SOURCE=200809L -std=c11 -O1 -g -fsanitize=address,undefined $< -o $@
-build/test_download_manager: tests/test_download_manager.cpp src/download_manager.cpp src/download_manager.h src/download_model.h src/queue_store.h build/torrent_host.o
-	$(HOST_CXX) -DPORTAL_HOST -std=c++17 -O1 -g -fsanitize=address,undefined tests/test_download_manager.cpp src/download_manager.cpp src/debrid.cpp build/torrent_host.o -lpthread -o $@
-build/queue_driver: tests/queue_driver.cpp src/download_manager.cpp src/download_manager.h src/queue_store.h build/torrent_host.o
-	$(HOST_CXX) -DPORTAL_HOST -std=c++17 -O1 -g -fsanitize=address,undefined tests/queue_driver.cpp src/download_manager.cpp src/debrid.cpp build/torrent_host.o -lpthread -o $@
+# The torrent engine as a host library: one object per module, built under ASan/UBSan.
+TORRENT_HOST_FLAGS := -D_DEFAULT_SOURCE -DPORTAL_HOST -D_POSIX_C_SOURCE=200809L -std=c11 -O1 -g -fsanitize=address,undefined
+TORRENT_HOST_OBJS := $(patsubst src/torrent/%.c,build/torrent_host/%.o,$(TORRENT_SRC_HOST))
+TORRENT_HOST_DEPS := src/torrent/internal.h src/torrent.h src/path_info.h src/net_compat.h src/torrent/platform.h
+build/torrent_host/%.o: src/torrent/%.c $(TORRENT_HOST_DEPS)
+	@mkdir -p $(@D)
+	$(HOST_CC) $(TORRENT_HOST_FLAGS) -c $< -o $@
+build/libtorrent_host.a: $(TORRENT_HOST_OBJS)
+	rm -f $@
+	$(HOST_AR) rcs $@ $^
+build/torrent_driver: tests/torrent_driver.c build/libtorrent_host.a
+	$(HOST_CC) -D_DEFAULT_SOURCE -std=c11 -O1 -g -fsanitize=address,undefined $^ -lpthread -o $@
+build/test_torrent_unit: tests/test_torrent_unit.c build/libtorrent_host.a $(TORRENT_HOST_DEPS)
+	$(HOST_CC) -D_DEFAULT_SOURCE -D_POSIX_C_SOURCE=200809L -std=c11 -O1 -g -fsanitize=address,undefined $< build/libtorrent_host.a -lpthread -o $@
+# The socket test compiles net.c itself so that it can substitute connect().
+build/test_torrent_socket: tests/test_torrent_socket.c src/torrent/net.c build/libtorrent_host.a $(TORRENT_HOST_DEPS)
+	$(HOST_CC) -D_DEFAULT_SOURCE -D_POSIX_C_SOURCE=200809L -std=c11 -O1 -g -fsanitize=address,undefined $< build/libtorrent_host.a -lpthread -o $@
+build/test_download_manager: tests/test_download_manager.cpp src/download_manager.cpp src/download_manager.h src/download_model.h src/queue_store.h build/libtorrent_host.a
+	$(HOST_CXX) -DPORTAL_HOST -std=c++17 -O1 -g -fsanitize=address,undefined tests/test_download_manager.cpp src/download_manager.cpp src/debrid.cpp build/libtorrent_host.a -lpthread -o $@
+build/queue_driver: tests/queue_driver.cpp src/download_manager.cpp src/download_manager.h src/queue_store.h build/libtorrent_host.a
+	$(HOST_CXX) -DPORTAL_HOST -std=c++17 -O1 -g -fsanitize=address,undefined tests/queue_driver.cpp src/download_manager.cpp src/debrid.cpp build/libtorrent_host.a -lpthread -o $@
 build/test_installer: tests/test_installer.cpp src/installer.cpp src/installer.h src/queue_store.h src/path_info.h src/install_log.h src/bgft_abi.h
 	$(HOST_CXX) -DPORTAL_HOST -std=c++17 -O1 -g -fsanitize=address,undefined tests/test_installer.cpp src/installer.cpp -lpthread -o $@
 test: build/controller-driver build/test_service_permissions build/test_sources build/test_sources_server build/test_qr build/torrent_driver build/test_torrent_unit build/test_torrent_socket build/test_download_manager build/queue_driver build/test_installer build/portal-service-host build/service-client-driver build/test_catalog
@@ -47,8 +56,8 @@ test: build/controller-driver build/test_service_permissions build/test_sources 
 	./build/test_download_manager
 	./build/test_installer
 	./build/test_catalog
-build/portal-service-host: src/service_main.cpp src/service_server.cpp src/service_protocol.cpp src/download_manager.cpp src/providers.h src/catalog.h src/download_model.h src/service_protocol.h src/service_server.h src/download_manager.h src/queue_store.h build/torrent_host.o
-	$(HOST_CXX) -DPORTAL_HOST -std=c++17 -O1 -g -fsanitize=address,undefined src/service_main.cpp src/service_server.cpp src/service_protocol.cpp src/download_manager.cpp src/debrid.cpp build/torrent_host.o -lpthread -o $@
+build/portal-service-host: src/service_main.cpp src/service_server.cpp src/service_protocol.cpp src/download_manager.cpp src/providers.h src/catalog.h src/download_model.h src/service_protocol.h src/service_server.h src/download_manager.h src/queue_store.h build/libtorrent_host.a
+	$(HOST_CXX) -DPORTAL_HOST -std=c++17 -O1 -g -fsanitize=address,undefined src/service_main.cpp src/service_server.cpp src/service_protocol.cpp src/download_manager.cpp src/debrid.cpp build/libtorrent_host.a -lpthread -o $@
 build/service-client-driver: tests/service_client_driver.cpp src/service_client.cpp src/service_client.h src/service_protocol.cpp src/service_protocol.h
 	$(HOST_CXX) -DPORTAL_HOST -std=c++17 -O1 -g -fsanitize=address,undefined tests/service_client_driver.cpp src/service_client.cpp src/service_protocol.cpp -lpthread -o $@
 build/test_sources: tests/test_sources.cpp src/sources.h src/source_model.h
@@ -59,8 +68,8 @@ build/test_qr: tests/test_qr.cpp src/qr.h src/qrcodegen.c
 	$(HOST_CXX) -std=c++17 -O1 -g -fsanitize=address,undefined $< src/qrcodegen.c -o $@
 build/test_service_permissions: tests/test_service_permissions.cpp src/service_start_ps4.cpp src/service_protocol.cpp src/service_files.h src/service_setup_log.h src/path_info.h
 	$(HOST_CXX) -DPORTAL_HOST -std=c++17 -O1 -g -fsanitize=address,undefined -idirafter $(TOOLCHAIN)/include tests/test_service_permissions.cpp src/service_protocol.cpp -lpthread -o $@
-build/controller-driver: tests/controller_driver.cpp src/download_controller.cpp src/download_controller.h src/service_client.cpp src/download_manager.cpp src/service_protocol.cpp src/queue_store.h src/catalog.h src/providers.h build/torrent_host.o
-	$(HOST_CXX) -DPORTAL_HOST -std=c++17 -O1 -g -fsanitize=address,undefined tests/controller_driver.cpp src/download_controller.cpp src/service_client.cpp src/download_manager.cpp src/debrid.cpp src/service_protocol.cpp build/torrent_host.o -lpthread -o $@
+build/controller-driver: tests/controller_driver.cpp src/download_controller.cpp src/download_controller.h src/service_client.cpp src/download_manager.cpp src/service_protocol.cpp src/queue_store.h src/catalog.h src/providers.h build/libtorrent_host.a
+	$(HOST_CXX) -DPORTAL_HOST -std=c++17 -O1 -g -fsanitize=address,undefined tests/controller_driver.cpp src/download_controller.cpp src/service_client.cpp src/download_manager.cpp src/debrid.cpp src/service_protocol.cpp build/libtorrent_host.a -lpthread -o $@
 build/test_provider_cache: tests/test_provider_cache.cpp src/providers.h src/queue_store.h
 	$(HOST_CXX) -DPORTAL_HOST -std=c++17 -O1 -g -fsanitize=address,undefined $< -o $@
 test: test-provider-cache
@@ -92,10 +101,10 @@ test-installer-adapter: build/test_installer_ps4 build/test_installer_retry buil
 	./build/test_installer_progress
 build/qr_test.o: src/qrcodegen.c src/qrcodegen.h
 	$(HOST_CC) -std=c11 -O1 -g -fsanitize=address,undefined -c $< -o $@
-build/test_catalog: tests/test_catalog.cpp src/ui/StoreState.h src/installer.h src/providers.h src/path_info.h build/qr_test.o
+build/test_catalog: tests/test_catalog.cpp src/ui/StoreState.h src/torrent_settings.h src/torrent.h src/installer.h src/providers.h src/path_info.h build/qr_test.o
 	$(HOST_CXX) -DPORTAL_HOST -std=c++17 -O1 -g -fsanitize=address,undefined -Isrc -idirafter $(TOOLCHAIN)/include $< build/qr_test.o -o $@
-build/test_queue_handoff: tests/test_queue_handoff.cpp src/download_controller.cpp src/download_controller.h src/service_client.cpp src/service_client.h src/download_manager.cpp src/download_manager.h src/service_protocol.cpp src/queue_store.h build/torrent_host.o
-	$(HOST_CXX) -DPORTAL_HOST -std=c++17 -O1 -g -fsanitize=address,undefined -idirafter $(TOOLCHAIN)/include tests/test_queue_handoff.cpp src/download_controller.cpp src/service_client.cpp src/download_manager.cpp src/debrid.cpp src/service_protocol.cpp build/torrent_host.o -lpthread -o $@
+build/test_queue_handoff: tests/test_queue_handoff.cpp src/download_controller.cpp src/download_controller.h src/service_client.cpp src/service_client.h src/download_manager.cpp src/download_manager.h src/service_protocol.cpp src/queue_store.h build/libtorrent_host.a
+	$(HOST_CXX) -DPORTAL_HOST -std=c++17 -O1 -g -fsanitize=address,undefined -idirafter $(TOOLCHAIN)/include tests/test_queue_handoff.cpp src/download_controller.cpp src/service_client.cpp src/download_manager.cpp src/debrid.cpp src/service_protocol.cpp build/libtorrent_host.a -lpthread -o $@
 .PHONY: test-queue-handoff
 test: test-queue-handoff
 test-queue-handoff: build/test_queue_handoff build/portal-service-host

@@ -332,7 +332,7 @@ int main()
         torrent_callbacks cb = callbacks();
         const int result = debridRun(net, debridConfig("build/debrid-test"), meta, state, dir, &cb, "GT Sport");
         if (scenario == 0) {
-            assert(result == 2 && s.queuedUrl == url && s.queuedContentId == contentId);
+            assert(result == 3 && s.queuedUrl == url && s.queuedContentId == contentId);
             assert(s.queuedContentName == "GT Sport" && s.queuedSize == 1024 && s.rangeReads == 1);
             assert(access((dir + "/" + fileName).c_str(), F_OK) != 0);
             assert(s.phase == "Queued in PS4 Notifications -> Downloads");

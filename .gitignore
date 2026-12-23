@@ -19,3 +19,5 @@ __pycache__/
 
 /assets/service/build-id.txt
 /assets/worker/
+/.toolchain/
+/dist/

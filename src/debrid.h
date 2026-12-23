@@ -55,10 +55,10 @@ struct DebridConfig {
 DebridConfig debridConfig(const std::string& dataRoot);
 const char* debridServiceName(int service);
 
-// Like torrent_run(): 0 when every file arrived, 1 when stopped with the files
-// kept, -1 on failure (callbacks->error says why). `statePath` keeps the
-// transfer's id at the service, so a resumed download does not add the
-// torrent again.
+// Returns 0 when every file arrived, 1 when stopped with files kept, 3 when a
+// package was queued in the system downloader, or -1 on failure
+// (callbacks->error says why). `statePath` keeps the transfer's id at the
+// service, so a resumed download does not add the torrent again.
 int debridRun(const DebridNet& net, const DebridConfig& config, const std::string& metainfo,
               const std::string& statePath, const std::string& destination, const torrent_callbacks* callbacks,
               const std::string& contentName = "");

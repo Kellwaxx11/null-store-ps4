@@ -1410,7 +1410,7 @@ int debridRun(const DebridNet& net, const DebridConfig& config, const std::strin
     }
     if (queuedPackage) {
         run.report("Queued in PS4 Notifications -> Downloads", done, std::max(total, done), true);
-        return 2;
+        return 3;
     }
     run.report("Downloaded from " + service, done, std::max(total, done), true);
     return 0;

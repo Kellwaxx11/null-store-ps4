@@ -148,7 +148,7 @@ void StoreView::draw(StoreState& s, float dt, const Texture* trailerFrame, Trail
     // Dialogs fade in; the one open is told apart by its flag.
     const unsigned open = (s.workerStarting ? 1024u : s.confirmWorkerRemoval ? 512u : s.workerMenu || s.removeMenu ? 256u : 0u) | (s.sourcePicker ? 1u : 0u) | (s.keyboard ? 2u : 0u) | (s.installPicker ? 4u : 0u) |
                           (s.settings ? 8u : 0u) | (s.downloadLocationPicker ? 16u : 0u) |
-                          (s.sourceFilterPicker ? 32u : 0u) | (s.sortPicker ? 64u : 0u) | (s.debridPicker ? 128u : 0u) |
+                          (s.sourceFilterPicker ? 32u : 0u) | (s.sortPicker ? 64u : 0u) | (s.debridPicker ? 128u : 0u) | (s.torrentSettings ? 16384u : 0u) |
                           (s.trailerOpen ? 2048u : 0u) | (s.screenshotOpen ? 4096u : 0u) | (s.versionPicker ? 8192u : 0u);
     if (open != openDialogs_) {
         openDialogs_ = open;
@@ -212,6 +212,8 @@ void StoreView::draw(StoreState& s, float dt, const Texture* trailerFrame, Trail
             drawSortPicker(s);
         } else if (s.debridPicker) {
             drawDebridPicker(s);
+        } else if (s.torrentSettings) {
+            drawTorrentSettings(s);
         } else if (s.settings) {
             drawSettings(s);
         }
@@ -681,7 +683,10 @@ void StoreView::drawVersionPicker(const StoreState& s)
 void StoreView::drawDownloads(StoreState& s)
 {
     r_.text(tr("Downloads"), kSafeX, 224, 46, kText);
-    r_.text(std::string(tr("TRANSFER QUEUE")) + kDot + tr("UP TO 2 ACTIVE DOWNLOADS"), kSafeX, 262, kFontSmall,
+    const int limit = s.torrent.activeDownloads();
+    r_.text(std::string(tr("TRANSFER QUEUE")) + kDot +
+                trf(limit == 1 ? "UP TO {0} ACTIVE DOWNLOAD" : "UP TO {0} ACTIVE DOWNLOADS", std::to_string(limit)),
+            kSafeX, 262, kFontSmall,
             kAccentBright);
 
     const int count = static_cast<int>(s.jobs.size());
@@ -722,6 +727,7 @@ void StoreView::drawDownloads(StoreState& s)
         }
         hints.push_back({ { Key::Square }, finished ? tr("Delete") : tr("Cancel") });
     }
+    hints.push_back({ { Key::Options }, tr("Torrent client") });
     hints.push_back({ { Key::L3 }, "Worker" });
     hints.push_back({ { Key::Circle }, tr("Back") });
     ui::hintsUntil(r_, kContentRight, kHintTop, hints, kKeySize);
@@ -895,7 +901,7 @@ void StoreView::settingRow(const Rect& rect, const std::string& label, const std
 
 void StoreView::drawSettings(const StoreState& s)
 {
-    const Rect frame = dialog(1160, 788, tr("Settings"));
+    const Rect frame = dialog(1160, 862, tr("Settings"));
     const float x = frame.x + 56.0f;
     const float width = frame.w - 112.0f;
     const std::string& key = s.debridKey();
@@ -909,6 +915,8 @@ void StoreView::drawSettings(const StoreState& s)
         { tr("Download location"), tr(s.downloadLocationName()) },
         { tr("Debrid service"), tr(debridName(s.debrid)) },
         { tr("Debrid API key"), keyText },
+        { tr("Torrent client"), tr("Upload") + std::string(" ") + tr(s.torrent.label(TORRENT_UPLOAD)) + kDot +
+                                    tr("Seeding") + std::string(" ") + tr(s.torrent.label(TORRENT_SEED)) },
         { tr("Official artwork"), s.officialArt ? tr("On  \xC2\xB7  official icons") : tr("Off  \xC2\xB7  source covers") },
         { tr("Refresh catalogue"), trMessage(s.status) },
     };
@@ -916,13 +924,26 @@ void StoreView::drawSettings(const StoreState& s)
         settingRow(box(x, frame.y + 120.0f + static_cast<float>(i) * 74.0f, width, 62.0f), rows[i][0], rows[i][1],
                    i == s.settingsSelected);
     }
-    r_.textRight("NULL_store v01.01", frame.right() - 56.0f, ui::baseline(r_, frame.bottom() - 59.0f, kFontSmall),
+    r_.textRight("NULL_store v" NS_VERSION, frame.right() - 56.0f, ui::baseline(r_, frame.bottom() - 59.0f, kFontSmall),
                  kFontSmall, kDim);
     dialogHints(frame, { { { Key::Cross }, s.settingsSelected == SETTING_ARTWORK      ? tr("Turn on / off")
                                            : s.settingsSelected == SETTING_REFRESH    ? tr("Refresh now")
                                            : s.settingsSelected == SETTING_DEBRID_KEY ? tr("Enter key")
+                                           : s.settingsSelected == SETTING_TORRENT ? tr("Open")
                                                                                       : tr("Change") },
                          { { Key::Circle }, tr("Close") } });
+}
+
+void StoreView::drawTorrentSettings(const StoreState& s)
+{
+    const Rect frame = dialog(1160, 960, tr("Torrent client"));
+    const float x = frame.x + 56.0f;
+    const float width = frame.w - 112.0f;
+    for (int i = 0; i < TORRENT_COUNT; ++i) {
+        settingRow(box(x, frame.y + 112.0f + static_cast<float>(i) * 64.0f, width, 54.0f), tr(torrentSetting(i).title),
+                   tr(s.torrent.label(i)), i == s.torrentSelected);
+    }
+    dialogHints(frame, { { { Key::Cross }, tr("Change") }, { { Key::Circle }, tr("Back") } });
 }
 
 void StoreView::drawLocationPicker(const StoreState& s)

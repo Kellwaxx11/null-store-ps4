@@ -88,7 +88,9 @@ class Transfers(unittest.TestCase):
     def test_pause_resume_and_completed_recheck(self):
         with tempfile.TemporaryDirectory() as d:
             p=Path(d).resolve();meta,tr,server,payload=self.setup_transfer(p);r=self.run_engine(meta,p/'out',tr,32768);self.assertEqual(r.returncode,2,r.stdout+r.stderr)
-            self.assertEqual((p/'out/generated-sample.bin').read_bytes(),payload[:32768]);server.requested.clear()
+            saved=(p/'out/generated-sample.bin').read_bytes()
+            # Pieces already complete when the pause arrives are verified and kept too, so more than one piece may be on disk.
+            self.assertEqual(saved[:32768],payload[:32768]);self.assertGreaterEqual(len(saved),32768);self.assertLess(len(saved),len(payload));server.requested.clear()
             r=self.run_engine(meta,p/'out',tr);self.assertEqual(r.returncode,0,r.stdout+r.stderr);self.assertNotIn(0,server.requested);self.assertEqual((p/'out/generated-sample.bin').read_bytes(),payload)
             before=server.connections;r=self.run_engine(meta,p/'out',tr);self.assertEqual(r.returncode,0,r.stdout+r.stderr);self.assertEqual(before,server.connections)
     def test_udp_tracker(self):

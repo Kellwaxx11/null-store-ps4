@@ -25,6 +25,7 @@ Install the latest NULL_store package with HEN active and keep the PS4 awake dur
 
 - A title can appear more than once when separate catalogue providers list the same game or release.
 - The Background Service does not support downloads in rest mode or automatic startup after reboot.
+- Torrent speed depends on peers that can reach you. NULL_store asks the router to forward its torrent port (NAT-PMP, then UPnP) and `torrent.log` has a `Port mapping:` line saying whether that worked. If it says no router answered, forward TCP 6881 to the console by hand. Peers that require encryption are retried with message stream encryption automatically.
 - NULL_store installs compatible complete PKG files; archives and split packages need to be extracted or joined first.
 
 ## Report a problem

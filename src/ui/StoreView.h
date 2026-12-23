@@ -66,6 +66,7 @@ private:
     void drawKeyboard(const StoreState& s);
     void drawInstallPicker(const StoreState& s);
     void drawSettings(const StoreState& s);
+    void drawTorrentSettings(const StoreState& s);
     void drawLocationPicker(const StoreState& s);
     void drawSourceFilterPicker(const StoreState& s);
     void drawSortPicker(const StoreState& s);

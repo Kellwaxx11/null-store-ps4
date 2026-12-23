@@ -25,7 +25,7 @@ make eboot OO_PS4_TOOLCHAIN=D:/path/to/OpenOrbis-PS4-Toolchain
 | `src/platform/ps4` | Piglet (EGL) context, DualShock 4 |
 | `src/platform/host` | Software render backend for the PC preview |
 | `src/input`, `src/core` | Controller actions and key-repeat, geometry, log |
-| `src/*.cpp`, `src/*.h`, `src/torrent.c` | Catalogue sources, downloads, torrent engine, installer, background service |
+| `src/*.cpp`, `src/*.h`, `src/torrent/*.c` | Catalogue sources, downloads, installer, background service, and the torrent engine (one module per file) |
 | `third_party` | Piglet shader binaries (SDL2 PS4 port, zlib licence), stb, libwebp's decoder, BearSSL (MIT) and the `net` transport (OpenOrbis patterns) used by the PlayStation Store DNS bypass |
 
 The store draws with Piglet, the console's OpenGL ES 2.0 implementation (`libScePigletv2VSH`). Retail firmware has no shader compiler, so the renderer links the precompiled shader pair in `third_party/piglet_shaders`. Everything on screen is a textured quad with premultiplied alpha, collected per frame and drawn with one call per texture run.
@@ -54,7 +54,25 @@ Text assets are verified by hash and read by the console as they are, so `.gitat
 
 ## GitHub Actions
 
-`.github/workflows/build.yml` builds on every push (any branch), every pull request and on demand (Actions > Build > Run workflow). It installs LLVM on Ubuntu, downloads the OpenOrbis toolchain release named in `OPENORBIS_VERSION` (v0.5.4), runs `make test-package` and uploads `NULL_store-PS4-<version>.pkg` with its SHA-256 as the `NULL_store-PS4` artifact. The version comes from `APP_VER` in `tools/package.py`. The store artifact includes the download worker. A second job runs the host checks.
+`.github/workflows/build.yml` builds on every push (any branch), every pull request and on demand (Actions > Build > Run workflow). It installs LLVM on Ubuntu, downloads the OpenOrbis toolchain release named in `OPENORBIS_VERSION` (v0.5.4), runs `make test-package` and uploads `NULL_store-PS4-<version>.pkg` with its SHA-256 as the `NULL_store-PS4` artifact. The version comes from the `VERSION` file (`NN.NN`, the console's PARAM.SFO format), which sets the package, the file name and the version shown in the store. The store artifact includes the download worker. A second job runs the host checks.
+
+## Toolbox / distrobox (CI environment)
+
+`make box-setup` creates an Ubuntu 24.04 container with the same packages and OpenOrbis release as the GitHub Actions runner (toolchain in `.toolchain/`). It uses toolbox, or distrobox when toolbox is absent (`make BOX=distrobox box-setup`), and keeps the tool's default container name.
+
+| Target | Does |
+| --- | --- |
+| `make box-setup` | Create the container, install LLVM, nasm, Python, fetch the toolchain |
+| `make box-shell` | Open a shell in it |
+| `make box-test` | The CI host tests |
+| `make box-validate` | Inspect the built package (`make validate`) |
+| `make box-package` | The CI package build; writes `dist/NULL_store-PS4-<version>.pkg` and `SHA256SUMS.txt` |
+
+`make box-package DEV=1` (or `make DEV=1 …`) builds a dev version, `01.01-dev.<UTC time>+<branch>.<hash>[.dirty]`: the `NN.NN` version with a dev suffix, `.dirty` when tracked files have uncommitted changes. The same string names the package and appears in the store; the PARAM.SFO version stays `NN.NN`.
+
+`make deliver TARGET_HOST=192.168.1.106` builds with `box-package` and uploads `dist/NULL_store-PS4-<version>.pkg` to the console over FTP (FTP payload running, `curl` on the host). Override `TARGET_IP` (default `TARGET_HOST`), `TARGET_PORT` (default 2121) and `TARGET_DIR` (default `/data/pkg`) as needed; it fails early if no target is set.
+
+PkgTool needs OpenSSL 1.1, so `tools/ci/pkgtool.sh` runs it in an Ubuntu 20.04 container through the host's podman (`PKGTOOL_ENGINE`).
 
 ## Host checks
 

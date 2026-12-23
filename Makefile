@@ -9,6 +9,7 @@
 #   make preview         PC previews of every screen -> build/preview/*.png
 #   make test            host checks (macOS / Linux)
 #   make validate        inspect the built package
+#   make box-setup       Ubuntu 24.04 toolbox/distrobox matching CI (also box-shell, box-test, box-package)
 #   make clean
 # =============================================================================
 OO_PS4_TOOLCHAIN ?= $(abspath ../toolchain/OpenOrbis/PS4Toolchain)
@@ -49,9 +50,15 @@ PS4_CC ?= $(LLVM_DIR)clang
 PS4_LD ?= $(LLVM_DIR)ld.lld
 HOST_CXX ?= clang++
 HOST_CC ?= clang
+HOST_AR ?= ar
 PKGTOOL := $(TOOLCHAIN)/bin/$(HOST_OS)/PkgTool.Core$(EXE)
 
 # --- Package metadata -----------------------------------------------------------
+# The version of the package and of the store UI: ./VERSION (NN.NN) is the only place it is
+# set. make DEV=1 makes a dev build: NN.NN-dev.<UTC time>+<branch>.<hash>[.dirty].
+export DEV
+APP_VERSION := $(shell $(PYTHON) tools/package.py version)
+export NULLSTORE_VERSION := $(APP_VERSION)
 CONTENT_ID := IV0000-NULL00001_00-NULLSTOR00000000
 SERVICE_CONTENT_ID := IV0000-NULL00002_00-NULLSTORSERVICE0
 # Fake-signing profile of the store. The permissions are the ones of flatz's
@@ -69,7 +76,7 @@ INSTALLER_AUTH_INFO := $(shell cat tools/installer-auth.hex)
 PS4_COMMON := -D__ORBIS__ --target=x86_64-pc-freebsd12-elf -fPIC -funwind-tables -mstackrealign -MMD -MP \
               -D_POSIX_C_SOURCE=200809L -O2 -Wall -Wextra -Wno-unused-parameter -Wno-unused-function \
               -Wno-missing-field-initializers -isysroot $(TOOLCHAIN) -isystem $(TOOLCHAIN)/include \
-              -ffile-prefix-map=$(TOOLCHAIN)=/openorbis -DNS_PLATFORM_PS4 -DDUSK_PLATFORM_PS4 -DNS_SONY_ART=$(SONY_ART) -Isrc -Ithird_party -Ithird_party/libwebp \
+              -ffile-prefix-map=$(TOOLCHAIN)=/openorbis -DNS_PLATFORM_PS4 -DDUSK_PLATFORM_PS4 -DNS_SONY_ART=$(SONY_ART) -DNS_VERSION=\"$(APP_VERSION)\" -Isrc -Ithird_party -Ithird_party/libwebp \
               -Ithird_party/bearssl/inc -Ithird_party/bearssl/src -Ithird_party/net
 PS4_CXXFLAGS := $(PS4_COMMON) -std=gnu++17 -isystem $(TOOLCHAIN)/include/c++/v1
 PS4_CFLAGS := $(PS4_COMMON) -Wno-misleading-indentation
@@ -93,6 +100,11 @@ STORE_SRC := src/sources_server.cpp src/qrcodegen.c src/main.cpp $(wildcard src/
              src/installer_ps4.cpp
 # Shared with the service daemon and the setup application.
 ENGINE_SRC := src/download_manager.cpp src/debrid.cpp src/service_protocol.cpp
+# The BitTorrent engine: one module per file, shared private header src/torrent/internal.h.
+TORRENT_SRC := $(sort $(wildcard src/torrent/*.c))
+# Each build links one platform layer (src/torrent/platform.h).
+TORRENT_SRC_PS4 := $(filter-out src/torrent/platform_posix.c,$(TORRENT_SRC))
+TORRENT_SRC_HOST := $(filter-out src/torrent/platform_ps4.c,$(TORRENT_SRC))
 SETUP_SRC := src/service_installer.cpp src/installer.cpp src/installer_ps4.cpp src/packaged_worker_launch.cpp src/service_protocol.cpp src/network_ps4.cpp
 DAEMON_SRC := src/worker_entry.cpp src/service_main.cpp src/service_server.cpp src/network_ps4.cpp src/service_log.cpp
 DAEMON_SRC += src/installer_ps4.cpp
@@ -104,10 +116,10 @@ BYPASS_NET_SRC := third_party/net/Socket.cpp third_party/net/Url.cpp third_party
 BYPASS_SRC := src/network_bypass.cpp
 
 objs = $(patsubst %,$(OBJ)/%.o,$(1))
-STORE_OBJS := $(call objs,$(STORE_SRC) $(GFX_SRC) $(GFX_C) $(ENGINE_SRC) src/network_ps4.cpp src/torrent.c \
+STORE_OBJS := $(call objs,$(STORE_SRC) $(GFX_SRC) $(GFX_C) $(ENGINE_SRC) src/network_ps4.cpp $(TORRENT_SRC_PS4) \
               $(BYPASS_SRC) $(BYPASS_NET_SRC) $(BEARSSL_C))
 SETUP_OBJS := $(call objs,$(SETUP_SRC) $(GFX_SRC) $(GFX_C) $(BYPASS_SRC) $(BYPASS_NET_SRC) $(BEARSSL_C))
-DAEMON_OBJS := $(patsubst %,build/daemon/%.o,$(DAEMON_SRC)) $(call objs,$(ENGINE_SRC) src/torrent.c \
+DAEMON_OBJS := $(patsubst %,build/daemon/%.o,$(DAEMON_SRC)) $(call objs,$(ENGINE_SRC) $(TORRENT_SRC_PS4) \
                $(BYPASS_SRC) $(BYPASS_NET_SRC) $(BEARSSL_C))
 
 ICONS := assets/brand/store-icon.png assets/brand/service-icon.png sce_sys/icon0.png
@@ -127,6 +139,7 @@ check-toolchain:
 	@grep -q "ORBIS_SYSMODULE_INTERNAL_PAD" "$(TOOLCHAIN)/include/orbis/_types/sysmodule.h" || { echo "This OpenOrbis toolchain is too old (no ORBIS_SYSMODULE_INTERNAL_PAD): $(TOOLCHAIN)"; exit 1; }
 
 include tools/trailer.mk
+include tools/toolbox.mk
 # --- Compile ----------------------------------------------------------------------
 build/trusted_roots.h: tools/embed_trust.py assets/service/cacert.pem
 	$(PYTHON) tools/embed_trust.py
@@ -145,6 +158,14 @@ $(SONY_ART_STAMP):
 	@rm -f build/sony-art-*.stamp
 	@touch $@
 $(OBJ)/src/ui/CoverCache.cpp.o: $(SONY_ART_STAMP)
+# Rebuilt only when the version string changes (a dev build's changes every time).
+VERSION_STAMP := build/version.stamp
+.PHONY: FORCE
+$(VERSION_STAMP): FORCE
+	@mkdir -p build
+	@echo '$(APP_VERSION)' | cmp -s - $@ || echo '$(APP_VERSION)' > $@
+$(OBJ)/src/ui/StoreView.cpp.o: $(VERSION_STAMP)
+build/preview-tool$(EXE): $(VERSION_STAMP)
 
 # Vendored code is built without our warnings.
 $(OBJ)/third_party/libwebp/%.o: PS4_CFLAGS += -w
@@ -205,7 +226,7 @@ sce_module/%.prx:
 	@test -f "$(TOOLCHAIN)/samples/piglet/sce_module/$*.prx" || { echo "Missing $@: copy it from an OpenOrbis toolchain (see BUILDING.md)"; exit 1; }
 	cp "$(TOOLCHAIN)/samples/piglet/sce_module/$*.prx" $@
 
-sce_sys/param.sfo: tools/package.py
+sce_sys/param.sfo: tools/package.py VERSION
 	$(PYTHON) tools/package.py sfo
 
 assets/covers.idx: assets/covers.pack
@@ -248,7 +269,7 @@ service-package: build/$(SERVICE_CONTENT_ID).pkg
 PREVIEW_SRC := src/qrcodegen.c tools/preview.cpp src/graphics/Image.cpp src/graphics/Font.cpp src/graphics/Renderer.cpp \
                src/platform/host/SoftwareBackend.cpp src/ui/StoreView.cpp src/ui/Widgets.cpp src/ui/CoverCache.cpp \
                src/ui/GameArt.cpp src/ui/I18n.cpp src/core/Log.cpp
-PREVIEW_FLAGS := -DPORTAL_HOST -DNS_HOST -std=c++17 -O2 -Wall -Wno-unused-function -Isrc -Ithird_party \
+PREVIEW_FLAGS := -DNS_VERSION=\"$(APP_VERSION)\" -DPORTAL_HOST -DNS_HOST -std=c++17 -O2 -Wall -Wno-unused-function -Isrc -Ithird_party \
                  -Ithird_party/libwebp
 HOST_SDK_FLAGS :=
 ifeq ($(HOST_OS),windows)
