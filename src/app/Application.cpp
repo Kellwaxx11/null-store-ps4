@@ -452,6 +452,16 @@ void Application::handleRequests()
             ui.installError = "Installer worker could not start. Restart NULL_store.";
         }
     }
+    if (ui.installExtractRequest) {
+        ui.installExtractRequest = false;
+        if (archiveExtractorReady_ && ui.installJob > 0 &&
+            archiveExtractor_->enqueue(ui.installJob, ui.installPath, 1)) {
+            archiveScanNotified_.erase(ui.installJob);
+            ui.installError = "Archive extraction started.";
+        } else {
+            ui.installError = "Archive extraction could not start for this download folder.";
+        }
+    }
     if (ui.installSubmitRequest) {
         ui.installSubmitRequest = false;
         if (ui.installSelected >= 0 && ui.installSelected < int(ui.packages.size())) {

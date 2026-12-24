@@ -103,6 +103,7 @@ const Row kRows[] = {
 
     // Install
     { "Install downloaded packages", "Instalar pacotes baixados", "Instalar paquetes descargados", "İndirilen paketleri yükle", "Installer les paquets téléchargés", "Installa i pacchetti scaricati" },
+    { "Extract archives", "Extrair arquivos", "Extraer archivos", "Arşivleri çıkar", "Extraire les archives", "Estrai gli archivi" },
     { "Checking downloaded PKG files...", "Verificando arquivos PKG baixados...", "Comprobando archivos PKG descargados...", "İndirilen PKG dosyaları denetleniyor...", "Vérification des fichiers PKG téléchargés...", "Verifica dei file PKG scaricati..." },
     { "Choose a package. Install the base game before updates or DLC.", "Escolha um pacote. Instale o jogo base antes de atualizações ou DLC.", "Elige un paquete. Instala el juego base antes de actualizaciones o DLC.", "Bir paket seç. Güncelleme veya DLC'den önce ana oyunu yükle.", "Choisissez un paquet. Installez le jeu de base avant les mises à jour ou DLC.", "Scegli un pacchetto. Installa il gioco base prima di aggiornamenti o DLC." },
     { "Install selected package", "Instalar pacote selecionado", "Instalar paquete seleccionado", "Seçili paketi yükle", "Installer le paquet choisi", "Installa il pacchetto scelto" },

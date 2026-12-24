@@ -904,6 +904,8 @@ void StoreView::drawInstallPicker(const StoreState& s)
     if(!s.installBatch.active&&!s.installBatch.paused&&!s.installBatch.finished&&!s.installBatch.cancelled)
         hints.push_back({{Key::Triangle},tr("Install all")});
     if(s.installBatch.active||s.installBatch.paused)hints.push_back({{Key::Square},tr("Cancel remaining")});
+    if(s.installJob>0&&!s.installLoading&&!s.installBatch.active&&!s.installBatch.paused)
+        hints.push_back({{Key::R1},tr("Extract archives")});
     hints.push_back({{Key::Circle},tr("Close")});
     dialogHints(frame,hints);
 }

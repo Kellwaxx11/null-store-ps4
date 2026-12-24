@@ -253,6 +253,7 @@ struct StoreState {
 
     // Installing downloaded packages ------------------------------------------------
     bool installPicker = false, installLoading = false, installScanRequest = false, installSubmitRequest = false;
+    bool installExtractRequest = false;
     bool installAllRequest=false,installContinueRequest=false,installCancelRemainingRequest=false;
     int installJob = 0, installSelected = 0;
     std::string installPath, installError;
@@ -953,6 +954,10 @@ struct StoreState {
         if (installPicker) {
             if (a == BACK) {
                 installPicker = false;
+                return;
+            }
+            if (a == TAB_NEXT && installJob > 0 && !installLoading && !installBatch.active && !installBatch.paused) {
+                installExtractRequest = true;
                 return;
             }
             if (!packages.empty()) {
