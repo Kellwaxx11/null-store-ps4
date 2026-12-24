@@ -75,12 +75,12 @@ int main() {
     std::string entry = "{\"label\":\"Example\",\"base\":\"https://games.example.org\",\"listing\":\"/games/\",\"item\":\"article.card\",\"title\":\".card-title\"}";
     Reply added = call(port, "POST", "/api/add?c=" + code, entry);
     assert(added.status == 200 && added.body.find("\"ok\":true") != std::string::npos);
-    assert(sourceSnapshot()->items.size() == 5);
+    assert(sourceSnapshot()->items.size() == 6);
     assert(readFile(root + "/sources.json").find("games.example.org") != std::string::npos);
 
     assert(readFile(root + "/sources.json").find("ps4torrent.net") == std::string::npos);
     assert(loadSourcesIntoTable(root + "/sources.json", error));
-    assert(sourceSnapshot()->indexForId("example") == 5);
+    assert(sourceSnapshot()->indexForId("example") == 6);
     assert(call(port,"POST","/api/add?c="+code,entry).body.find("\"ok\":false") != std::string::npos);
     auto shadow = entry;
     shadow.replace(shadow.find("games.example.org"), 17, "www.gametorrent.org");
@@ -93,17 +93,17 @@ int main() {
 
     Reply badEntry = call(port, "POST", "/api/add?c=" + code, "{\"label\":\"Bad\",\"base\":\"http://insecure.test\",\"item\":\".card\"}");
     assert(badEntry.status == 200 && badEntry.body.find("\"ok\":false") != std::string::npos);
-    assert(sourceSnapshot()->items.size() == 5);
+    assert(sourceSnapshot()->items.size() == 6);
 
     Reply broken = call(port, "POST", "/api/save?c=" + code, "{");
     assert(broken.status == 200 && broken.body.find("\"ok\":false") != std::string::npos);
 
     assert(call(port,"POST","/api/remove?c="+code,"{\"id\":\"example\"}").body.find("\"ok\":true") != std::string::npos);
-    assert(sourceSnapshot()->items.size() == 4);
+    assert(sourceSnapshot()->items.size() == 5);
     assert(call(port,"POST","/api/add?c="+code,entry).body.find("\"ok\":true") != std::string::npos);
     Reply saved = call(port, "POST", "/api/save?c=" + code, "{\"version\":1,\"sources\":[]}");
     assert(saved.status == 200 && saved.body.find("\"ok\":true") != std::string::npos);
-    assert(sourceSnapshot()->items.size() == 4);
+    assert(sourceSnapshot()->items.size() == 5);
 
     SourceTable upgraded;
     assert(parseSourcesJSON(readFile("tests/fixtures/sources.json"), upgraded, error));
@@ -113,7 +113,7 @@ int main() {
     upgraded.items.push_back(former);
     assert(saveSources(root+"/sources.json", upgraded, error));
     assert(loadSourcesIntoTable(root+"/sources.json", error));
-    assert(sourceSnapshot()->items.size()==5 && sourceForURL(former.base+"/anything")==1);
+    assert(sourceSnapshot()->items.size()==6 && sourceForURL(former.base+"/anything")==1);
     assert(sourceSnapshot()->items[0].kind==SourceKind::PS4Torrent);
 
     Reply badCode = call(port, "GET", "/api/sources?c=000000");

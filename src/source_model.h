@@ -24,7 +24,8 @@ struct SourceShape {
 };
 
 // Listed: a built-in site read by its shape, like a custom source.
-enum class SourceKind { Custom, PS4Torrent, GameTorrent, LoveGames, Listed };
+// Api: a built-in index that answers with JSON rows (name, info_hash, size).
+enum class SourceKind { Custom, PS4Torrent, GameTorrent, LoveGames, Listed, Api };
 
 struct Source {
     std::string id;                        // slug, used for cache file names
@@ -91,6 +92,19 @@ inline const SourceTable& builtInSources() {
             s.maxPages = 20;  // the site serves no more than 20 result pages
             s.shape.item = "div.torrent-result-card";
             s.shape.title = "h3";
+            table.items.push_back(s);
+        }
+        {
+            // The Pirate Bay through its JSON API. It has no PS4 category:
+            // the store searches the PlayStation category (403) for "ps4".
+            // The API returns one result set without pages.
+            Source s;
+            s.kind = SourceKind::Api;
+            s.id = "piratebay";
+            s.label = "The Pirate Bay";
+            s.base = "https://apibay.org";
+            s.listing = "/q.php?q=ps4&cat=403";
+            s.maxPages = 1;
             table.items.push_back(s);
         }
         return table;

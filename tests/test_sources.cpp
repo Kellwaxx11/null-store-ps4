@@ -10,7 +10,7 @@ static void expectOne(bool condition, const char* message) {
 
 int main() {
     const auto& builtins = builtInSources();
-    assert(sourceSnapshot()->items.size() == 4);
+    assert(sourceSnapshot()->items.size() == 5);
     assert(builtins.listingURL(2, 2) == "https://gametorrent.org/category/playstation-4/page/2/");
     assert(builtins.listingURL(3, 2) == "https://love-games1.net/load/igry_dlja_konsolej/igry_dlja_playstation_4/42-2");
     auto first = parseListingWith(builtins,
@@ -157,6 +157,35 @@ int main() {
 <a href="/download/torrent/6549ED491BE4FFB5F29AE86B1E24FDA0E723C0A4?title=Game">Torrent</a><a href="https://other.example">Other</a>)", bit);
         assert(offered.size() == 1);
         assert(offered[0].url == "magnet:?xt=urn:btih:6549ED491BE4FFB5F29AE86B1E24FDA0E723C0A4&dn=Game&tr=udp%3A%2F%2Ftracker.example%3A1337%2Fannounce");
+    }
+    {
+        // The Pirate Bay: JSON rows from the API; the hash of a row becomes a magnet.
+        const int bay = builtins.indexForId("piratebay");
+        assert(bay == 5 && builtins.at(bay)->kind == SourceKind::Api);
+        assert(builtins.listingURL(bay, 1) == "https://apibay.org/q.php?q=ps4&cat=403");
+        const std::string hash = "921C64B99DC8B78F3ECFC898CC8D1DE095236946";
+        auto rows = parseListingWith(builtins,
+            R"([{"id":"59565966","name":"Game.One.PS4-GRP","info_hash":")" + hash + R"(","size":"32665175307","seeders":"12"},
+ {"id":14339003,"name":"Game Two [PS4]","info_hash":"0B5E8A0154278F1668AE9202EEA8CE8EBB919FB9","size":805000000},
+ {"id":"59565966","name":"Duplicate","info_hash":")" + hash + R"(","size":"1"},
+ {"id":"7","name":"Short hash","info_hash":"ABCD","size":"1"},
+ {"id":"../8","name":"Bad id","info_hash":")" + hash + R"(","size":"1"},
+ {"id":"0","name":"No results returned","info_hash":"0000000000000000000000000000000000000000","size":"0"},
+ "junk", 5])", bay);
+        assert(rows.size() == 2);
+        assert(rows[0].title == "Game.One.PS4-GRP" && rows[0].size == "30.42 GB");
+        assert(rows[0].url == "https://apibay.org/t.php?id=59565966" && builtins.owns(bay, rows[0].url));
+        assert(rows[1].url == "https://apibay.org/t.php?id=14339003" && rows[1].size == "767.7 MB" && rows[0].id != rows[1].id);
+        assert(parseListingWith(builtins, "<html>blocked</html>", bay).empty());
+        assert(parseListingWith(builtins, "{\"id\":\"1\"}", bay).empty());
+        auto magnet = parseDownloadLinksWith(builtins,
+            R"({"id":59565966,"name":"Game One [PS4] & more","info_hash":")" + hash + R"(","size":1})", bay);
+        assert(magnet.size() == 1 && magnet[0].title == "Game One [PS4] & more");
+        assert(magnet[0].url.compare(0, 99, "magnet:?xt=urn:btih:" + hash + "&dn=Game%20One%20%5BPS4%5D%20%26%20more") == 0);
+        assert(magnet[0].url.find("&tr=udp%3A%2F%2Ftracker.opentrackr.org%3A1337%2Fannounce") != std::string::npos);
+        assert(isMagnetLink(magnet[0].url));
+        assert(parseDownloadLinksWith(builtins, R"({"id":"0","name":"x","info_hash":"0000000000000000000000000000000000000000"})", bay).empty());
+        assert(parseDownloadLinksWith(builtins, "[]", bay).empty() && parseDownloadLinksWith(builtins, "<a href=\"magnet:?xt=urn:btih:" + hash + "\">m</a>", bay).empty());
     }
     std::cout << "Source model, generic listing, download detection, JSON round trip and rejection paths passed.\n";
 }
