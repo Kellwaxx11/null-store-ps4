@@ -128,6 +128,13 @@ test-debrid: build/test_debrid
 build/test_i18n: tests/test_i18n.cpp src/ui/I18n.cpp src/ui/I18n.h
 	@mkdir -p build
 	$(HOST_CXX) -std=c++17 -O1 -g -fsanitize=address,undefined -Isrc tests/test_i18n.cpp src/ui/I18n.cpp -o $@
+build/test_update: tests/test_update.cpp src/update_model.h src/json_min.h
+	@mkdir -p build
+	$(HOST_CXX) -std=c++17 -O1 -g -fsanitize=address,undefined -Isrc tests/test_update.cpp -o $@
+.PHONY: test-update
+test: test-update
+test-update: build/test_update
+	./build/test_update
 .PHONY: test-i18n
 test: test-i18n
 test-i18n: build/test_i18n

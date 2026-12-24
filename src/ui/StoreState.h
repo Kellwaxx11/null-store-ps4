@@ -76,6 +76,7 @@ enum SettingsRow {
     SETTING_TORRENT,
     SETTING_ARTWORK,
     SETTING_REFRESH,
+    SETTING_UPDATE,
     SETTING_COUNT
 };
 
@@ -244,6 +245,9 @@ struct StoreState {
     std::string downloadBase, requestedDownloadBase;
 
     // Installing downloaded packages ------------------------------------------------
+    // Self-update: the Settings row asks, the application answers (src/app/UpdateCheck.cpp).
+    bool updateRequest = false, updateAvailable = false;
+    std::string updateStatus;
     bool installPicker = false, installLoading = false, installScanRequest = false, installSubmitRequest = false;
     bool installExtractRequest = false;
     bool installAllRequest=false,installContinueRequest=false,installCancelRemainingRequest=false;
@@ -932,6 +936,9 @@ struct StoreState {
                     break;
                 case SETTING_REFRESH:
                     refreshRequest = true;
+                    break;
+                case SETTING_UPDATE:
+                    updateRequest = true;
                     break;
                 default:
                     break;

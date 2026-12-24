@@ -77,6 +77,9 @@ PS4_COMMON := -D__ORBIS__ --target=x86_64-pc-freebsd12-elf -fPIC -funwind-tables
               -Wno-missing-field-initializers -isysroot $(TOOLCHAIN) -isystem $(TOOLCHAIN)/include \
               -ffile-prefix-map=$(TOOLCHAIN)=/openorbis -DNS_PLATFORM_PS4 -DDUSK_PLATFORM_PS4 -DNS_SONY_ART=$(SONY_ART) -DNS_VERSION=\"$(APP_VERSION)\" -Isrc -Ithird_party -Ithird_party/libwebp \
               -Ithird_party/bearssl/inc -Ithird_party/bearssl/src -Ithird_party/net
+# The update check compares this number with the "build-<number>" tag of the newest release.
+BUILD_NUMBER ?= $(shell git rev-list --count HEAD 2>/dev/null || echo 0)
+PS4_COMMON += -DNULLSTORE_BUILD=$(BUILD_NUMBER)
 PS4_CXXFLAGS := $(PS4_COMMON) -std=gnu++17 -isystem $(TOOLCHAIN)/include/c++/v1
 PS4_CFLAGS := $(PS4_COMMON)
 LIBS := -lc++ -lc++abi -lc -lm -lpthread -lkernel -lSceVideoOut -lScePad -lSceUserService -lSceSystemService \

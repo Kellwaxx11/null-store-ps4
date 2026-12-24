@@ -3,6 +3,7 @@
 #include "core/Log.h"
 #include "ui/I18n.h"
 #include "ui/Theme.h"
+#include "update_model.h"
 
 static constexpr int kDescriptionLines = 12;
 
@@ -1002,6 +1003,7 @@ void StoreView::drawSettings(const StoreState& s)
                                     tr("Seeding") + std::string(" ") + tr(s.torrent.label(TORRENT_SEED)) },
         { tr("Official artwork"), s.officialArt ? tr("On  \xC2\xB7  official icons") : tr("Off  \xC2\xB7  source covers") },
         { tr("Refresh catalogue"), trMessage(s.status) },
+        { tr("Check for updates"), s.updateStatus.empty() ? tr("Not checked") : s.updateStatus },
     };
     for (int i = 0; i < SETTING_COUNT; ++i) {
         settingRow(box(x, frame.y + 120.0f + static_cast<float>(i) * 74.0f, width, 62.0f), rows[i][0], rows[i][1],
@@ -1012,10 +1014,11 @@ void StoreView::drawSettings(const StoreState& s)
         r_.textFit(s.setupURL.empty() ? tr("Phone setup unavailable") : s.setupURL, x, frame.bottom() - 124.0f,
                    kFontBody, kText, width);
     }
-    r_.textRight("NULL_store v" NS_VERSION, frame.right() - 56.0f, ui::baseline(r_, frame.bottom() - 59.0f, kFontSmall),
+    r_.textRight("NULL_store v" NS_VERSION "  \xC2\xB7  build " + std::to_string(NULLSTORE_BUILD), frame.right() - 56.0f, ui::baseline(r_, frame.bottom() - 59.0f, kFontSmall),
                  kFontSmall, kDim);
     dialogHints(frame, { { { Key::Cross }, s.settingsSelected == SETTING_ARTWORK      ? tr("Turn on / off")
                                            : s.settingsSelected == SETTING_REFRESH    ? tr("Refresh now")
+                                           : s.settingsSelected == SETTING_UPDATE     ? (s.updateAvailable ? tr("Install update") : tr("Check now"))
                                            : s.settingsSelected == SETTING_DEBRID_KEY ? tr("Enter key")
                                            : s.settingsSelected == SETTING_TORRENT ? tr("Open")
                                                                                       : tr("Change") },

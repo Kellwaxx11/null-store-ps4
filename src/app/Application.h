@@ -8,6 +8,7 @@
 #include "app/CatalogRefresh.h"
 #include "app/ListingLookup.h"
 #include "app/TrailerPlayer.h"
+#include "app/UpdateCheck.h"
 #include "sources_server.h"
 #include "download_controller.h"
 #include "graphics/Renderer.h"
@@ -52,6 +53,7 @@ private:
     std::unique_ptr<PackageInstaller> installer_;
     std::unique_ptr<ArchiveExtractor> archiveExtractor_;
     std::unique_ptr<CatalogRefresh> refresh_;
+    std::unique_ptr<UpdateCheck> update_;
     std::unique_ptr<CoverCache> covers_;
     std::unique_ptr<GameArt> art_;
     std::unique_ptr<TrailerPlayer> trailer_;
