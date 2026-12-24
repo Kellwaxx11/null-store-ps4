@@ -131,7 +131,7 @@ int main(){
     ui.action(DOWN);assert(ui.torrentSelected==1);ui.action(LEFT);ui.action(RIGHT);assert(ui.torrent.activeDownloads()==2&&ui.torrent.choice[TORRENT_UPLOAD]==0); // a list ignores the D-pad
     assert(ui.torrent.label(TORRENT_UPLOAD)=="On");ui.action(CONFIRM);assert(ui.torrent.label(TORRENT_UPLOAD)!="On");
     ui.action(DOWN);assert(ui.torrentSelected==2);ui.action(CONFIRM);assert(ui.torrent.choice[TORRENT_SEED]==1);
-    while(ui.torrentSelected<TORRENT_DIRECT_STREAMS)ui.action(DOWN);assert(ui.torrentSelected==TORRENT_DIRECT_STREAMS);
+    ui.action(TAB_NEXT);assert(ui.torrentPage==1&&ui.torrentSelected==TORRENT_DIRECT_STREAMS);
     assert(ui.torrent.label(TORRENT_DIRECT_STREAMS)=="6");
     ui.action(CONFIRM);assert(ui.torrent.label(TORRENT_DIRECT_STREAMS)=="8");
     ui.action(DOWN);assert(ui.torrentSelected==TORRENT_EXTRACT_ARCHIVES);
