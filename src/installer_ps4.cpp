@@ -322,4 +322,23 @@ static bool uninstallDownloadWorker(std::string& error) {
     installLog("Download Worker uninstall (%s): %s", kWorkerTitle, error.empty() ? "confirmed absent" : error.c_str());
     return error.empty();
 }
+bool ps4UninstallStore(std::string& error) {
+    static const char kStoreTitle[] = "NULL00001";
+    const int handle = appInstallModule(error);
+    if (handle < 0) return false;
+    decltype(&sceAppInstUtilInitialize) init;
+    decltype(&sceAppInstUtilTerminate) term;
+    decltype(&sceAppInstUtilAppUnInstall) remove;
+    if (!appInstSymbol(handle, "sceAppInstUtilInitialize", init, error) ||
+        !appInstSymbol(handle, "sceAppInstUtilTerminate", term, error) ||
+        !appInstSymbol(handle, "sceAppInstUtilAppUnInstall", remove, error)) return false;
+    int result = init();
+    if (result) { error = apiError("Could not initialize store removal", result); return false; }
+    installLog("Store self-update: removing %s before reinstalling", kStoreTitle);
+    result = remove(kStoreTitle);
+    installLog("Store self-update: sceAppInstUtilAppUnInstall(%s) returned 0x%08X", kStoreTitle, static_cast<unsigned>(result));
+    term();
+    if (result) { error = apiError("PS4 refused to remove the installed store", result); return false; }
+    return true;
+}
 InstallBackend ps4InstallBackend(){return {registerTask,startTask,pollTask,resumeTask,uninstallDownloadWorker,checkDownloadWorker};}

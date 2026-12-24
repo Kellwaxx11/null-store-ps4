@@ -7,6 +7,7 @@
 #include <bearssl.h>
 
 #include <cstdio>
+#include <ctime>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -175,8 +176,56 @@ void UpdateCheck::run(bool install, bool announce) {
     }
     package.name = "NULL_store " + name;
     int task = -1;
-    if (!backend_.registerTask || !backend_.registerTask(package, task, error) || task < 0 || !backend_.startTask ||
-        !backend_.startTask(task, error)) {
+    bool registered = backend_.registerTask && backend_.registerTask(package, task, error) && task >= 0;
+    if (!registered && error.find("0x80990088") != std::string::npos) {
+        // The PS4 refuses a package whose content ID is installed. Keep a copy where the
+        // GoldHEN Package Installer finds it, remove the installed store, then register again.
+        const std::string rescue = "/data/pkg/NULL_store-update.pkg";
+        const std::string manual = "Install " + rescue + " with the GoldHEN Package Installer.";
+        mkdir("/data/pkg", 0777);
+        bool copied = false;
+        if (FILE* in = fopen(path.c_str(), "rb")) {
+            if (FILE* out = fopen(rescue.c_str(), "wb")) {
+                static unsigned char block[1 << 16];
+                copied = true;
+                for (size_t n; (n = fread(block, 1, sizeof block, in)) > 0;)
+                    if (fwrite(block, 1, n, out) != n) { copied = false; break; }
+                if (ferror(in) || fflush(out) != 0 || fsync(fileno(out)) != 0) copied = false;
+                fclose(out);
+            }
+            fclose(in);
+        }
+        portalNetworkTrace("update install: already installed; rescue copy ok=%d", copied ? 1 : 0);
+        if (!copied) {
+            unlink(rescue.c_str());
+            finish("Could not save a rescue copy of the update; nothing was changed.", true);
+            return;
+        }
+        set("Removing the old build\xE2\x80\xA6");
+        std::string removal;
+        const bool removed = ps4UninstallStore(removal);
+        portalNetworkTrace("update install: store removal ok=%d %s", removed ? 1 : 0, removal.c_str());
+        if (!removed) {
+            finish(removal + " " + manual, true);
+            return;
+        }
+        for (int attempt = 0; attempt < 20 && !registered; ++attempt) {
+            if (attempt) { // the removal may still be settling
+                const timespec pause{0, 500000000};
+                nanosleep(&pause, nullptr);
+            }
+            error.clear();
+            task = -1;
+            registered = backend_.registerTask(package, task, error) && task >= 0;
+            portalNetworkTrace("update install: register after removal attempt=%d ok=%d %s", attempt, registered ? 1 : 0,
+                               error.c_str());
+        }
+        if (!registered) {
+            finish("The old build is removed, but the installer refused the new one. " + manual, false, manual);
+            return;
+        }
+    }
+    if (!registered || !backend_.startTask || !backend_.startTask(task, error)) {
         portalNetworkTrace("update install failed: %s", error.c_str());
         finish(error.empty() ? "The PS4 installer refused the update." : error, true);
         return;

@@ -50,6 +50,9 @@ public:
     void scan(int);void scan(int,const std::string&,bool extractArchives=false);void submit(const std::string&);void submitAll(int);void continueInstallAll();void cancelRemaining();bool snapshot(uint64_t&,std::vector<InstallPackage>&,bool&,std::string&,InstallBatchProgress* = nullptr);
 };
 InstallBackend ps4InstallBackend();
+// Removes the installed store application (not its data under /data), so that a newer
+// package with the same content ID can be registered. The running store may be closed by it.
+bool ps4UninstallStore(std::string& error);
 bool ps4WorkerInstallVerified();
 bool ps4QueueDirectDownload(const std::string& url, const std::string& contentId, const std::string& contentName,
                             uint64_t packageSize, std::string& error);
