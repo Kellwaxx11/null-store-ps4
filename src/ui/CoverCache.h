@@ -88,6 +88,7 @@ private:
     struct Request {
         int id = 0;
         std::string titleId;            // from the catalogue entry, when it says
+        std::string name;               // the game's name, for the store search
         std::string pageUrl;            // the game's page on its source
         std::string imageUrl;           // the source's cover
         std::string savePath;           // where a downloaded source cover is kept

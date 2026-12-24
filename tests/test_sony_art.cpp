@@ -94,5 +94,48 @@ int main()
     assert(ns::sony::mediaFromContainer(R"({"mediaList":{"previews":[{"url":"https://vulcan.dl.playstation.net/stream.m3u8"}]}})").empty());
     assert(ns::sony::mediaFromContainer("{malformed").empty());
 
+    // Search by name: the game's name inside a release name.
+    using ns::sony::searchQuery;
+    assert(searchQuery("Shadow.of.the.Colossus.iNTERNAL.PS4-PRELUDE") == "Shadow of the Colossus");
+    assert(searchQuery("[PS4] The Last Guardian PS4 - DUPLEX") == "The Last Guardian");
+    assert(searchQuery("Minecraft [PS4] (RUS)") == "Minecraft");
+    assert(searchQuery("God.of.War.III.Remastered.PS4-CUSA01623") == "God of War III Remastered");
+    assert(searchQuery("Project CARS 2 (CUSA09493) PS4 5.05.pkg") == "Project CARS 2");
+    assert(searchQuery("HITMAN.3.Incl.Update.v1.08.and.DLC.PS4-DUPLEX") == "HITMAN 3");
+    assert(searchQuery("DiRT.Rally.2.0.PS4-DUPLEX") == "DiRT Rally 2.0");
+    assert(searchQuery("PS4 Dump") == "" && searchQuery("") == "" && searchQuery(std::string(200, 'a')) == "");
+    const auto queries = ns::sony::searchQueries("Bloodborne.Game.of.the.Year.Edition.PS4-PRELUDE");
+    assert(queries.size() == 2 && queries[0] == "Bloodborne Game of the Year Edition" && queries[1] == "Bloodborne");
+    assert(ns::sony::searchQueries("Tekken 7 PS4").size() == 1);
+    assert(ns::sony::searchURL("God of War: III", "US/en") ==
+           "https://store.playstation.com/store/api/chihiro/00_09_000/tumbler/US/en/999/God%20of%20War%3A%20III?suggested_size=10&mode=game");
+
+    // The first PS4 game whose name agrees with the query gives the title ID.
+    const std::string searchAnswer =
+        "{\"links\":["
+        "{\"name\":\"Bloodborne\xE2\x84\xA2 - Messenger Top Hat DLC\",\"id\":\"UP9000-CUSA00900_00-SPDLCMESSENGER01\",\"playable_platform\":[\"PS4\xE2\x84\xA2\"],\"top_category\":\"add_on\"},"
+        "{\"name\":\"Bloodborne 2\",\"id\":\"UP9000-NPUA00001_00-X\",\"playable_platform\":[\"PS3\xE2\x84\xA2\"],\"top_category\":\"downloadable_game\"},"
+        "{\"name\":\"FIFA 20\",\"id\":\"UP0006-CUSA15545_00-FIFAFOOTBALL2020\",\"playable_platform\":[\"PS4\xE2\x84\xA2\"],\"top_category\":\"downloadable_game\"},"
+        "{\"name\":\"Bloodborne\xE2\x84\xA2\",\"id\":\"UP9000-CUSA00900_00-BLOODBORNE000000\",\"playable_platform\":[\"PS4\xE2\x84\xA2\"],\"top_category\":\"downloadable_game\"}]}";
+    using ns::sony::titleIdFromSearch;
+    assert(titleIdFromSearch(searchAnswer, "Bloodborne") == "CUSA00900");
+    assert(titleIdFromSearch(searchAnswer, "Bloodborne Game of the Year Edition") == "CUSA00900");
+    assert(titleIdFromSearch(searchAnswer, "FIFA 19") == "" && titleIdFromSearch(searchAnswer, "FIFA 20") == "CUSA15545");
+    assert(titleIdFromSearch(searchAnswer, "") == "" && titleIdFromSearch("<html>", "Bloodborne") == "" &&
+           titleIdFromSearch("{\"links\":[]}", "Bloodborne") == "");
+    // The store is asked per query and region until one answers with a match.
+    static int asked;
+    asked = 0;
+    bool answered = false;
+    assert(ns::sony::searchTitleId([](const std::string& url, std::string& out, size_t, const std::string&) {
+        ++asked;
+        if (url.find("/GB/en/") == std::string::npos || url.find("/Bloodborne?") == std::string::npos) return false;
+        out = "{\"links\":[{\"name\":\"Bloodborne\",\"id\":\"EP9000-CUSA00207_00-BLOODBORNE000000\",\"playable_platform\":[\"PS4\"],\"top_category\":\"downloadable_game\"}]}";
+        return true;
+    }, "Bloodborne.Game.of.the.Year.Edition.PS4-PRELUDE", answered) == "CUSA00207");
+    assert(answered && asked == 4);
+    assert(ns::sony::searchTitleId([](const std::string&, std::string&, size_t, const std::string&) { return false; },
+                                   "Tekken 7 PS4", answered) == "" && !answered);
+
     std::cout << "Sony store art parsing, host routing and region fallback passed.\n";
 }
