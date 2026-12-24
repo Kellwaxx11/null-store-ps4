@@ -163,7 +163,9 @@ int main(){
      assert(parseTorrentSettings(torrentSettingsText(t)).choice[TORRENT_PACKAGE_SOURCE]==1&&parseTorrentSettings(torrentSettingsText(t)).choice[TORRENT_INSTALL_CLEANUP]==1);
      assert(o.no_peers_minutes==10&&o.stall_minutes==30);t=TorrentSettings();t.choice[TORRENT_NO_PEERS]=1;t.choice[TORRENT_STALL]=3;o=torrentOptions(t);assert(o.no_peers_minutes==5&&o.stall_minutes==120);assert(parseTorrentSettings(torrentSettingsText(t)).choice[TORRENT_STALL]==3);
      t=TorrentSettings();t.choice[TORRENT_SEED]=1;o=torrentOptions(t);assert(o.seed_mode==1&&o.seed_value==100);
-     t.choice[TORRENT_SEED]=4;t.choice[TORRENT_UP_LIMIT]=3;t.choice[TORRENT_CONNECTIONS]=2;o=torrentOptions(t);assert(o.seed_mode==2&&o.seed_value==120&&o.up_limit==1024*1024&&o.max_conn==20);
+     t.choice[TORRENT_SEED]=4;t.choice[TORRENT_UP_LIMIT]=3;t.choice[TORRENT_CONNECTIONS]=2;o=torrentOptions(t);assert(o.seed_mode==2&&o.seed_value==120&&o.up_limit==1024*1024&&o.max_conn==40);
+     t.choice[TORRENT_CONNECTIONS]=1;assert(torrentOptions(t).max_conn==100);
+     t.choice[TORRENT_CONNECTIONS]=5;assert(torrentOptions(t).max_conn==0&&t.label(TORRENT_CONNECTIONS)=="Unlimited");
      t.choice[TORRENT_UPLOAD]=1;o=torrentOptions(t);assert(!o.upload&&o.seed_mode==0);}
     ui.settingsSelected=SETTING_ARTWORK;ui.action(CONFIRM);assert(!ui.officialArt&&ui.artworkChanged);ui.artworkChanged=false;ui.action(CONFIRM);assert(ui.officialArt);
     ui.settingsSelected=SETTING_REFRESH;ui.action(CONFIRM);assert(ui.refreshRequest);ui.refreshRequest=false;ui.action(BACK);assert(!ui.settings);

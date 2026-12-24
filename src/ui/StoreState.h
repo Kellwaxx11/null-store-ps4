@@ -876,8 +876,8 @@ struct StoreState {
         if (torrentSettings) {
             if (a == TAB_PREV || a == TAB_NEXT) {
                 torrentPage = a == TAB_NEXT ? 1 : 0;
-                torrentSelected = torrentPage == 0 ? std::min(torrentSelected, TORRENT_NO_PEERS) :
-                                                      std::max(TORRENT_DIRECT_STREAMS, torrentSelected);
+                torrentSelected = torrentPage == 0 ? std::min(torrentSelected, int(TORRENT_NO_PEERS)) :
+                                                      std::max(int(TORRENT_DIRECT_STREAMS), torrentSelected);
                 return;
             }
             if (a == BACK || a == SETTINGS) {
