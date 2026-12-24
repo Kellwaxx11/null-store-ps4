@@ -221,7 +221,7 @@ typedef struct {
 static inline int bit(const uint8_t *bf, uint32_t i) {
     return bf[i >> 3] & (0x80 >> (i & 7));
 }
-#define MAX_CONN 60
+#define MAX_CONN 256
 #define MAX_HALF 24
 #define MAX_REQ 128
 #define MAX_UPQ 32
