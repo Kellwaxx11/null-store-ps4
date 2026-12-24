@@ -6,10 +6,11 @@
 #define MAGNET_TRACKERS 24
 #define MAGNET_TIMEOUT_MS (10*60*1000)
 #define MAGNET_PEER_MS 90000
+#define MAGNET_PEER_LINES 120
 #define MAGNET_RETRY_MS 120000
 #define META_PIECE 16384
 typedef struct{uint8_t hash[20];char name[256];char*trackers[MAGNET_TRACKERS];size_t ntrackers;} magnet_t;
-typedef struct{torrent_session*session;const magnet_t*magnet;pthread_mutex_t lock;uint8_t*info;size_t size;int done;unsigned tried,talked;} magnet_fetch;
+typedef struct{torrent_session*session;const magnet_t*magnet;pthread_mutex_t lock;uint8_t*info;size_t size;int done;unsigned tried,talked,logged;} magnet_fetch;
 
 static int magnet_hex(int c){
     if(c>='0'&&c<='9')return c-'0';
@@ -127,19 +128,38 @@ static int magnet_request(int fd,int ext,unsigned piece){
     return magnet_send(fd,(uint8_t)ext,b,(size_t)n);
 }
 static int magnet_done(magnet_fetch*f){return __atomic_load_n(&f->done,__ATOMIC_ACQUIRE);}
+/* One line per failed peer, up to a limit: a long lookup retries the same peers. */
+static void magnet_peer_log(magnet_fetch*f,const char*peer,const char*why,int err){
+    unsigned n=__atomic_add_fetch(&f->logged,1,__ATOMIC_RELAXED);
+    if(n>MAGNET_PEER_LINES)return;
+    if(err)LOG("Magnet peer %s: %s (errno %d)",peer,why,err);else LOG("Magnet peer %s: %s",peer,why);
+    if(n==MAGNET_PEER_LINES)LOG("Magnet peers: further failures are counted, not listed");
+}
 /* Asks one peer for the whole info dictionary. 1 when it arrived and matches the hash. */
 static int magnet_peer(magnet_fetch*f,uint32_t ip,uint16_t port){
     static const char hello[]="d1:md11:ut_metadatai1eee";
     const uint8_t*hash=f->magnet->hash;
-    int err=0,result=0,remote=0;int fd=tr_tcp_open(ip,port,8000,&err);if(fd<0)return 0;
+    /* why names the step in progress, so the log line at the end says where the peer stopped. */
+    const char*why="handshake not sent";char peer[24];tr_addr_str(peer,ip,port);
+    int err=0,result=0,remote=0;int fd=tr_tcp_open(ip,port,8000,&err);
+    if(fd<0){magnet_peer_log(f,peer,"connect failed",err);return 0;}
     uint8_t hs[68]={19},*tr_msg=NULL,*info=NULL;size_t size=0,got=0;unsigned next=0;
     int64_t deadline=tr_now_ms()+MAGNET_PEER_MS;
     memcpy(hs+1,"BitTorrent protocol",19);hs[25]=0x10;memcpy(hs+28,hash,20);memcpy(hs+48,peer_id,20);
-    if(tr_send_wait(fd,hs,68,8000)||recv_wait(fd,hs,68,10000))goto out;
-    if(hs[0]!=19||memcmp(hs+1,"BitTorrent protocol",19)||memcmp(hs+28,hash,20)||!(hs[25]&0x10))goto out;
+    if(tr_send_wait(fd,hs,68,8000))goto out;
+    why="no handshake reply";
+    if(recv_wait(fd,hs,68,10000))goto out;
+    why="handshake is not BitTorrent";
+    if(hs[0]!=19||memcmp(hs+1,"BitTorrent protocol",19))goto out;
+    why="handshake names another torrent";
+    if(memcmp(hs+28,hash,20))goto out;
+    why="peer has no extension protocol";
+    if(!(hs[25]&0x10))goto out;
+    why="extension hello not sent";
     __atomic_add_fetch(&f->talked,1,__ATOMIC_RELAXED);
     tr_msg=malloc(META_PIECE+1024);
     if(!tr_msg||magnet_send(fd,0,hello,sizeof hello-1))goto out;
+    why="closed before its extension hello";
     while(!magnet_done(f)&&tr_now_ms()<deadline){
         uint8_t head[5];
         if(recv_wait(fd,head,4,20000))goto out;
@@ -160,28 +180,35 @@ static int magnet_peer(magnet_fetch*f,uint32_t ip,uint16_t port){
             int ok=id&&id->t=='i'&&id->i>0&&id->i<256&&total&&total->t=='i'&&total->i>0&&total->i<=(long long)MAX_META;
             if(ok&&!info){remote=(int)id->i;size=(size_t)total->i;info=malloc(size);}
             tr_bfree(d);
+            if(!ok)why="peer does not offer torrent details (no ut_metadata)";
             if(!ok||!info||magnet_request(fd,remote,0))goto out;
+            why="no reply to the details request";
         }else if(tr_msg[0]==1&&info){
             B*type=tr_bget(d,"msg_type"),*piece=tr_bget(d,"piece");
             long long kind=type&&type->t=='i'?type->i:-1,index=piece&&piece->t=='i'?piece->i:-1;
             tr_bfree(d);
             if(kind==0)continue;            /* the peer asks us; we have nothing to give */
+            if(kind==2)why="peer rejected the details request";
+            else if(kind!=1||index!=(long long)next)why="unexpected details reply";
             if(kind!=1||index!=(long long)next)goto out;
             size_t off=(size_t)next*META_PIECE,want=size-off>META_PIECE?META_PIECE:size-off;
-            if((size_t)(end-p)!=want)goto out;
+            if((size_t)(end-p)!=want){why="details piece has the wrong length";goto out;}
             memcpy(info+off,p,want);got+=want;next++;deadline=tr_now_ms()+MAGNET_PEER_MS;
             if(got==size){
                 uint8_t digest[20];tr_sha1(info,size,digest);
-                if(memcmp(digest,hash,20))goto out;
+                if(memcmp(digest,hash,20)){why="details do not match the magnet hash";goto out;}
                 pthread_mutex_lock(&f->lock);
                 if(!f->done){f->info=info;f->size=size;info=NULL;__atomic_store_n(&f->done,1,__ATOMIC_RELEASE);}
                 pthread_mutex_unlock(&f->lock);
                 result=1;goto out;
             }
             if(magnet_request(fd,remote,next))goto out;
+            why="details transfer stalled";
         }else tr_bfree(d);
     }
 out:
+    if(result)LOG("Magnet peer %s: sent the torrent details (%zu bytes)",peer,size);
+    else if(!magnet_done(f)&&!tr_quitting())magnet_peer_log(f,peer,why,0);
     close(fd);free(tr_msg);free(info);return result;
 }
 static void*magnet_worker(void*arg){
@@ -225,11 +252,17 @@ static int magnet_fetch_info(const magnet_t*m,uint8_t**out,size_t*out_len){
      for(int i=0;i<MAGNET_WORKERS;i++)if(!pthread_create(&workers[nworkers],&attr,magnet_worker,&f))nworkers++;
      pthread_attr_destroy(&attr);}
     if(!nworkers){tr_fail("Cannot start magnet lookup threads");goto cleanup;}
-    int64_t start=tr_now_ms(),last_report=0;
+    int64_t start=tr_now_ms(),last_report=0,last_log=start;
     while(!magnet_done(&f)){
         int64_t now=tr_now_ms();
         if(tr_stopped()){g_stopped=1;rc=1;LOG("Stop request observed during magnet lookup");break;}
         if(now-start>=MAGNET_TIMEOUT_MS){tr_fail("No peer supplied the torrent details for this magnet link. Retry later.");break;}
+        if(now-last_log>=30000){
+            last_log=now;pthread_mutex_lock(&st_lock);unsigned known=(unsigned)ncands;pthread_mutex_unlock(&st_lock);
+            LOG("Magnet lookup progress: %u peers known, %u tried, %u handshakes, %us left",known,
+                __atomic_load_n(&f.tried,__ATOMIC_RELAXED),__atomic_load_n(&f.talked,__ATOMIC_RELAXED),
+                (unsigned)((MAGNET_TIMEOUT_MS-(now-start))/1000));
+        }
         if(now-last_report>=1000){
             last_report=now;pthread_mutex_lock(&st_lock);unsigned known=(unsigned)ncands;pthread_mutex_unlock(&st_lock);
             if(callbacks&&callbacks->progress)callbacks->progress(callbacks->user,"Fetching torrent details",0,0,known);

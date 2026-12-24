@@ -109,9 +109,10 @@ class Magnets(unittest.TestCase):
                         quote('http://127.0.0.1/announce', safe='') + '\n')
         return meta, tracker
 
-    def run_engine(self, meta, dest, tracker, stop=0, stop_ms=0):
+    def run_engine(self, meta, dest, tracker, stop=0, stop_ms=0, log=False):
+        env = dict(os.environ, PORTAL_TORRENT_LOG='1') if log else None
         return subprocess.run([str(ROOT / 'build/torrent_driver'), str(meta), str(dest), str(tracker), str(stop), str(stop_ms)],
-                              capture_output=True, text=True, timeout=60)
+                              capture_output=True, text=True, timeout=60, env=env)
 
     def assertSavedTorrent(self, meta):
         saved = meta.read_bytes()
@@ -146,6 +147,34 @@ class Magnets(unittest.TestCase):
             self.assertSavedTorrent(meta)
             self.assertEqual(plain.metadata_requests, [])
             self.assertEqual(refuser.metadata_requests, [0])
+
+    def test_log_names_why_each_peer_failed(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d).resolve()
+            plain, liar, refuser = self.peer(extended=False), self.peer(corrupt=True), self.peer(reject=True)
+            closed = socket.socket()
+            closed.bind(('127.0.0.1', 0))
+            dead = type('Dead', (), {'server_address': closed.getsockname()})()
+            closed.close()
+            meta, tracker = self.setup(p, [plain, liar, refuser, dead])
+            r = self.run_engine(meta, p / 'out', tracker, stop_ms=4000, log=True)
+            self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+            def line(server, why):
+                self.assertIn('Magnet peer 127.0.0.1:%d: %s' % (server.server_address[1], why), r.stderr)
+            line(plain, 'peer has no extension protocol')
+            line(liar, 'details do not match the magnet hash')
+            line(refuser, 'peer rejected the details request')
+            line(dead, 'connect failed (errno ')
+            self.assertNotIn('sent the torrent details', r.stderr)
+
+    def test_log_names_the_peer_that_helped(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d).resolve()
+            good = self.peer()
+            meta, tracker = self.setup(p, [good])
+            r = self.run_engine(meta, p / 'out', tracker, log=True)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn('Magnet peer 127.0.0.1:%d: sent the torrent details (%d bytes)' % (good.server_address[1], len(self.info)), r.stderr)
 
     def test_stop_during_lookup_keeps_the_magnet(self):
         with tempfile.TemporaryDirectory() as d:
