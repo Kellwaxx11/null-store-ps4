@@ -197,7 +197,7 @@ bool Application::init()
         ui_->notice = "Archive extraction worker could not start.";
     }
     refresh_ = std::make_unique<CatalogRefresh>(data_);
-    update_ = std::make_unique<UpdateCheck>(data_, ps4InstallBackend());
+    update_ = std::make_unique<UpdateCheck>(data_);
     update_->start(false, true);
     displayedSources_ = sourceSnapshot();
     NS_LOG_INFO("Startup ready to draw the cached catalogue");
@@ -427,7 +427,7 @@ void Application::handleRequests()
 
     if (ui.updateRequest) {
         ui.updateRequest = false;
-        update_->start(ui.updateAvailable); // a second press installs what the first one found
+        update_->start(ui.updateAvailable); // a second press downloads what the first one found
     }
 
     if (ui.artworkChanged) {

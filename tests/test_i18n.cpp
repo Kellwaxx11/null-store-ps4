@@ -48,5 +48,13 @@ int main()
            "3 frissítve / 0 gyorsítótárból / 0 nem érhető el | A mentett katalógusok megmaradtak");
     assert(trMessage("Downloading from TorBox (1/2): game.pkg") == "Letöltés innen: TorBox (1/2): game.pkg");
 
+    assert(trMessage("Up to date  \xC2\xB7  build 38") == "Naprakész  \xC2\xB7  38. build");
+    assert(trMessage("Downloading build 39  \xC2\xB7  42%") == "39. build letöltése  \xC2\xB7  42%");
+    assert(trMessage("NULL_store build 39 is available. Open Settings to install it.") ==
+           "Elérhető a NULL_store 39. buildje. A telepítéshez nyisd meg a Beállításokat.");
+    assert(trMessage("Build 39 saved  \xC2\xB7  install it with Package Installer") ==
+           "39. build mentve  \xC2\xB7  telepítsd a Package Installerrel");
+    assert(std::string(tr("Language")) == "Nyelv" && std::string(tr("Checking\xE2\x80\xA6")) == "Ellenőrzés\xE2\x80\xA6");
+
     std::cout << "Translations: rows, filled rows and engine messages passed.\n";
 }

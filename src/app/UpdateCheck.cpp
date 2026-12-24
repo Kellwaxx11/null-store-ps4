@@ -13,7 +13,7 @@
 
 namespace ns {
 
-UpdateCheck::UpdateCheck(std::string dataPath, InstallBackend backend) : data_(std::move(dataPath)), backend_(backend) {
+UpdateCheck::UpdateCheck(std::string dataPath) : data_(std::move(dataPath)) {
     pthread_mutex_init(&lock_, nullptr);
 }
 
@@ -117,8 +117,13 @@ void UpdateCheck::run(bool install, bool announce) {
         return;
     }
 
-    const std::string dir = data_ + "/update", path = dir + "/NULL_store-update.pkg";
-    mkdir(dir.c_str(), 0777);
+    // The PS4 does not install a package over an installed application with the same
+    // content ID, and removing the running store closes it. So the verified package goes
+    // where the GoldHEN Package Installer finds it, and the user installs it from there.
+    const std::string saved = "/data/pkg/NULL_store-update.pkg", path = saved + ".part";
+    mkdir("/data/pkg", 0777);
+    unlink((data_ + "/update/NULL_store-update.pkg").c_str()); // left by earlier builds
+    rmdir((data_ + "/update").c_str());
     FILE* file = fopen(path.c_str(), "wb");
     if (!file) {
         finish("Could not save the update. Check internal storage.", true);
@@ -167,71 +172,21 @@ void UpdateCheck::run(bool install, bool announce) {
         return;
     }
 
-    set("Installing " + name + "\xE2\x80\xA6");
     InstallPackage package;
     if (!inspectPackage(path, package, error) || package.contentId != updateContentId()) {
         unlink(path.c_str());
         finish("The release is not a NULL_store package.", true);
         return;
     }
-    package.name = "NULL_store " + name;
-    int task = -1;
-    bool registered = backend_.registerTask && backend_.registerTask(package, task, error) && task >= 0;
-    if (!registered && error.find("0x80990088") != std::string::npos) {
-        // The PS4 refuses a package whose content ID is installed. Keep a copy where the
-        // GoldHEN Package Installer finds it, remove the installed store, then register again.
-        const std::string rescue = "/data/pkg/NULL_store-update.pkg";
-        const std::string manual = "Install " + rescue + " with the GoldHEN Package Installer.";
-        mkdir("/data/pkg", 0777);
-        bool copied = false;
-        if (FILE* in = fopen(path.c_str(), "rb")) {
-            if (FILE* out = fopen(rescue.c_str(), "wb")) {
-                static unsigned char block[1 << 16];
-                copied = true;
-                for (size_t n; (n = fread(block, 1, sizeof block, in)) > 0;)
-                    if (fwrite(block, 1, n, out) != n) { copied = false; break; }
-                if (ferror(in) || fflush(out) != 0 || fsync(fileno(out)) != 0) copied = false;
-                fclose(out);
-            }
-            fclose(in);
-        }
-        portalNetworkTrace("update install: already installed; rescue copy ok=%d", copied ? 1 : 0);
-        if (!copied) {
-            unlink(rescue.c_str());
-            finish("Could not save a rescue copy of the update; nothing was changed.", true);
-            return;
-        }
-        set("Removing the old build\xE2\x80\xA6");
-        std::string removal;
-        const bool removed = ps4UninstallStore(removal);
-        portalNetworkTrace("update install: store removal ok=%d %s", removed ? 1 : 0, removal.c_str());
-        if (!removed) {
-            finish(removal + " " + manual, true);
-            return;
-        }
-        for (int attempt = 0; attempt < 20 && !registered; ++attempt) {
-            if (attempt) { // the removal may still be settling
-                const timespec pause{0, 500000000};
-                nanosleep(&pause, nullptr);
-            }
-            error.clear();
-            task = -1;
-            registered = backend_.registerTask(package, task, error) && task >= 0;
-            portalNetworkTrace("update install: register after removal attempt=%d ok=%d %s", attempt, registered ? 1 : 0,
-                               error.c_str());
-        }
-        if (!registered) {
-            finish("The old build is removed, but the installer refused the new one. " + manual, false, manual);
-            return;
-        }
-    }
-    if (!registered || !backend_.startTask || !backend_.startTask(task, error)) {
-        portalNetworkTrace("update install failed: %s", error.c_str());
-        finish(error.empty() ? "The PS4 installer refused the update." : error, true);
+    if (rename(path.c_str(), saved.c_str()) != 0) {
+        unlink(path.c_str());
+        finish("Could not save the update. Check internal storage.", true);
         return;
     }
-    const std::string handed = "NULL_store " + name + " handed to the PS4 installer. Check Notifications, then reopen the store.";
-    finish("Installing " + name + "  \xC2\xB7  check Notifications", false, handed);
+    portalNetworkTrace("update saved: %s", saved.c_str());
+    finish("Build " + std::to_string(release.build) + " saved  \xC2\xB7  install it with Package Installer", false,
+           "NULL_store " + name + " is saved as " + saved +
+               ". Close the store and install it with the GoldHEN Package Installer.");
 }
 
 } // namespace ns

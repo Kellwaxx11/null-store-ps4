@@ -88,7 +88,11 @@ The interface supports English, Brazilian Portuguese, Spanish, Turkish, French, 
 
 ### Update the store
 
-Open **Settings** and choose **Check for updates**. The store reads the newest release of this repository and compares its `build-<number>` tag with its own build number, shown at the bottom of Settings. When a newer build exists, press **X** again: the store downloads the package, checks its size, SHA-256 and content ID, and hands it to the PS4 installer. Follow the installation in Notifications, then reopen the store. The store also checks once at startup. The PS4 does not install a package over an installed application with the same content ID, so the store first saves the verified package as `/data/pkg/NULL_store-update.pkg`, removes its installed copy and then registers the new one. Your settings, catalogue and downloads under `/data/null-store` stay. If the console closes the store during that step, install the saved package with the GoldHEN Package Installer.
+Open **Settings** and choose **Check for updates**. The store reads the newest release of this repository and compares its `build-<number>` tag with its own build number, shown at the bottom of Settings. When a newer build exists, press **X** again: the store downloads the package, checks its size, SHA-256 and content ID, and saves it as `/data/pkg/NULL_store-update.pkg`. Close the store and install that file with the GoldHEN Package Installer; your settings, catalogue and downloads stay. The PS4 does not install a package over a running application with the same content ID, so this last step is manual. The store also checks once at startup.
+
+### Language
+
+The store follows the language of the console. To choose another one, open **Settings** and press **X** on **Language** until it shows the one you want.
 
 ## Known limitations and test status
 

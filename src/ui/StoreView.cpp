@@ -985,7 +985,8 @@ void StoreView::settingRow(const Rect& rect, const std::string& label, const std
 
 void StoreView::drawSettings(const StoreState& s)
 {
-    const Rect frame = dialog(1160, 862, tr("Settings"));
+    const Rect frame = dialog(1160, 936, tr("Settings"));
+    static const char* const kLanguageNames[] = { "English", "Portugu\xC3\xAAs", "Espa\xC3\xB1ol", "T\xC3\xBCrk\xC3\xA7" "e", "Fran\xC3\xA7" "ais", "Italiano", "Magyar" };
     const float x = frame.x + 56.0f;
     const float width = frame.w - 112.0f;
     const std::string& key = s.debridKey();
@@ -1003,7 +1004,8 @@ void StoreView::drawSettings(const StoreState& s)
                                     tr("Seeding") + std::string(" ") + tr(s.torrent.label(TORRENT_SEED)) },
         { tr("Official artwork"), s.officialArt ? tr("On  \xC2\xB7  official icons") : tr("Off  \xC2\xB7  source covers") },
         { tr("Refresh catalogue"), trMessage(s.status) },
-        { tr("Check for updates"), s.updateStatus.empty() ? tr("Not checked") : s.updateStatus },
+        { tr("Check for updates"), s.updateStatus.empty() ? tr("Not checked") : trMessage(s.updateStatus) },
+        { tr("Language"), s.language > 0 && s.language <= static_cast<int>(Language::Count) ? kLanguageNames[s.language - 1] : tr("Automatic") },
     };
     for (int i = 0; i < SETTING_COUNT; ++i) {
         settingRow(box(x, frame.y + 120.0f + static_cast<float>(i) * 74.0f, width, 62.0f), rows[i][0], rows[i][1],
