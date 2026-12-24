@@ -221,7 +221,8 @@ inline std::vector<Game> parseListingWith(const SourceTable& table, const std::s
     std::vector<Game> games;
     const Source* source_ = table.at(source);
     if (!source_ || !source_->enabled || html.empty()) return games;
-    if (source_->kind != SourceKind::Custom) return parseBuiltInListing(table, html, source);
+    if (source_->kind != SourceKind::Custom && source_->kind != SourceKind::Listed)
+        return parseBuiltInListing(table, html, source);
     if (source_->shape.item.empty()) return games;
     size_t p = 0;
     while ((p = html.find('<', p)) != std::string::npos) {

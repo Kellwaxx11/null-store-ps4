@@ -10,7 +10,7 @@ static void expectOne(bool condition, const char* message) {
 
 int main() {
     const auto& builtins = builtInSources();
-    assert(sourceSnapshot()->items.size() == 3);
+    assert(sourceSnapshot()->items.size() == 4);
     assert(builtins.listingURL(2, 2) == "https://gametorrent.org/category/playstation-4/page/2/");
     assert(builtins.listingURL(3, 2) == "https://love-games1.net/load/igry_dlja_konsolej/igry_dlja_playstation_4/42-2");
     auto first = parseListingWith(builtins,
@@ -139,5 +139,24 @@ int main() {
 
     replaceSources({});
     expectOne(parseListing(readFile("tests/fixtures/store-listing.html"), 1).empty(), "no sources means no games");
+    {
+        // BitSearch: a built-in source read by its shape; the game page offers a magnet.
+        const int bit = builtins.indexForId("bitsearch");
+        assert(bit == 4 && builtins.at(bit)->kind == SourceKind::Listed);
+        assert(builtins.listingURL(bit, 1) == "https://bitsearch.eu/search?q=ps4&category=6");
+        assert(builtins.listingURL(bit, 3) == "https://bitsearch.eu/search?q=ps4&category=6&page=3");
+        auto cards = parseListingWith(builtins,
+            R"(<div class="torrent-result-card p-6"><div class="flex"><h3 class="text-base"> <a href="/torrent/5c39369ae4955f230abad2bb" class="hover">
+ [PS4] Game One - GRP </a></h3><div class="meta"><span>11.99 GB</span></div></div></div>
+<div class="torrent-result-card p-6"><h3><a href="https://elsewhere.example/torrent/1">Offsite</a></h3></div>
+<div class="torrent-result-card p-6"><h3><a href="/torrent/5c0ccbaf107a220f225c3a58">Game.Two.PS4-GRP</a></h3></div>)", bit);
+        assert(cards.size() == 2 && cards[0].title == "[PS4] Game One - GRP" && cards[1].title == "Game.Two.PS4-GRP");
+        assert(cards[0].url == "https://bitsearch.eu/torrent/5c39369ae4955f230abad2bb" && cards[0].id != cards[1].id);
+        auto offered = parseDownloadLinksWith(builtins,
+            R"(<a href="magnet:?xt&#x3D;urn:btih:6549ED491BE4FFB5F29AE86B1E24FDA0E723C0A4&amp;dn&#x3D;Game&amp;tr&#x3D;udp%3A%2F%2Ftracker.example%3A1337%2Fannounce">Magnet</a>
+<a href="/download/torrent/6549ED491BE4FFB5F29AE86B1E24FDA0E723C0A4?title=Game">Torrent</a><a href="https://other.example">Other</a>)", bit);
+        assert(offered.size() == 1);
+        assert(offered[0].url == "magnet:?xt=urn:btih:6549ED491BE4FFB5F29AE86B1E24FDA0E723C0A4&dn=Game&tr=udp%3A%2F%2Ftracker.example%3A1337%2Fannounce");
+    }
     std::cout << "Source model, generic listing, download detection, JSON round trip and rejection paths passed.\n";
 }

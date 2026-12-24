@@ -1,6 +1,6 @@
 # Sources
 
-PS4 Torrent, GameTorrent and Love Games are included. Their PS4 listings refresh automatically. Use the phone setup to add more sites with their own listing and download rules.
+PS4 Torrent, GameTorrent, Love Games and BitSearch are included. BitSearch is a public torrent index: the store reads its PS4 search results and downloads by magnet link. Their PS4 listings refresh automatically. Use the phone setup to add more sites with their own listing and download rules.
 
 ## Installing a source list
 
@@ -13,7 +13,7 @@ the page parses, then **Add source**. The running store picks up the new source 
 `NULL_store/sources.json` on the stick, insert it, and start NULL_store. The app copies it
 on first run, when it has no list of its own.
 
-The phone page writes the same file, so both routes mix freely. This file stores your additional sources. Clearing it returns the store to the three included sources.
+The phone page writes the same file, so both routes mix freely. This file stores your additional sources. Clearing it returns the store to the four included sources.
 
 ## Format
 

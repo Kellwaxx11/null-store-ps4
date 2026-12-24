@@ -23,7 +23,8 @@ struct SourceShape {
     std::vector<std::string> blocked;
 };
 
-enum class SourceKind { Custom, PS4Torrent, GameTorrent, LoveGames };
+// Listed: a built-in site read by its shape, like a custom source.
+enum class SourceKind { Custom, PS4Torrent, GameTorrent, LoveGames, Listed };
 
 struct Source {
     std::string id;                        // slug, used for cache file names
@@ -78,6 +79,20 @@ inline const SourceTable& builtInSources() {
         add(SourceKind::LoveGames, "love-games", "Love Games", "https://love-games1.net",
             "/load/igry_dlja_konsolej/igry_dlja_playstation_4/42",
             "/load/igry_dlja_konsolej/igry_dlja_playstation_4/42-{page}");
+        {
+            // Public torrent index. Its game pages carry a magnet link.
+            Source s;
+            s.kind = SourceKind::Listed;
+            s.id = "bitsearch";
+            s.label = "BitSearch";
+            s.base = "https://bitsearch.eu";
+            s.listing = "/search?q=ps4&category=6";
+            s.pageListing = "/search?q=ps4&category=6&page={page}";
+            s.maxPages = 20;  // the site serves no more than 20 result pages
+            s.shape.item = "div.torrent-result-card";
+            s.shape.title = "h3";
+            table.items.push_back(s);
+        }
         return table;
     }();
     return defaults;
