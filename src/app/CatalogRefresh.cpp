@@ -176,6 +176,7 @@ void CatalogRefresh::run()
         bool ok = true;
         std::vector<Game> part;
         std::set<int> ids;
+        std::string cursor;
         std::unordered_map<int, const Game*> old;
         for (const auto& game : next) old.emplace(game.id, &game);
         const bool needsPreview = std::none_of(next.begin(), next.end(),
@@ -185,13 +186,20 @@ void CatalogRefresh::run()
             setStatus(std::string("Refreshing ") + sources->label(source) + " " + std::to_string(page) + "/" +
                       std::to_string(pages));
             std::string html;
-            const auto url = sources->listingURL(source, page);
+            auto url = sources->listingURL(source, page);
             if (url.empty()) break;
+            // Cursor-paged sources name the next page in the previous answer.
+            const size_t slot = url.find("{cursor}");
+            if (slot != std::string::npos) {
+                if (cursor.empty()) break;
+                url.replace(slot, 8, cursor);
+            }
             if (!fetchPage(url, html)) {
                 ok = false;
                 break;
             }
             std::vector<Game> cards = parseListingWith(*sources, html, source);
+            cursor = provider.kind == SourceKind::Api ? apiNextCursor(html) : "";
             if (cards.empty()) {
                 if (builtIn) ok = false;
                 break;

@@ -107,6 +107,19 @@ inline const SourceTable& builtInSources() {
             s.maxPages = 1;
             table.items.push_back(s);
         }
+        {
+            // Torrents-CSV: an open torrent database with a JSON search API.
+            // Each answer names the cursor of the next page ("next").
+            Source s;
+            s.kind = SourceKind::Api;
+            s.id = "torrentscsv";
+            s.label = "Torrents-CSV";
+            s.base = "https://torrents-csv.com";
+            s.listing = "/service/search?q=ps4&size=25";
+            s.pageListing = "/service/search?q=ps4&size=25&after={cursor}";
+            s.maxPages = 20;
+            table.items.push_back(s);
+        }
         return table;
     }();
     return defaults;
@@ -289,8 +302,10 @@ inline std::string SourceTable::listingURL(int index, int page) const {
         path = source->pageListing;
         std::string token = "{page}";
         size_t at = path.find(token);
-        if (at == std::string::npos) return "";
-        path.replace(at, token.size(), std::to_string(page));
+        // A "{cursor}" template stays as it is: the refresh fills it from
+        // the previous answer.
+        if (at == std::string::npos && path.find("{cursor}") == std::string::npos) return "";
+        if (at != std::string::npos) path.replace(at, token.size(), std::to_string(page));
     }
     if (!path.empty() && path[0] == '/') return origin + path;
     return origin + "/" + path;

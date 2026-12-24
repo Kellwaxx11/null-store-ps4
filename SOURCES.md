@@ -1,6 +1,6 @@
 # Sources
 
-PS4 Torrent, GameTorrent, Love Games, BitSearch and The Pirate Bay are included. BitSearch and The Pirate Bay are public torrent indexes: the store reads their PS4 search results and downloads by magnet link. The Pirate Bay has no PS4 category, so its list is short (the "ps4" search in the PlayStation category). Their PS4 listings refresh automatically. Use the phone setup to add more sites with their own listing and download rules.
+PS4 Torrent, GameTorrent, Love Games, BitSearch, The Pirate Bay and Torrents-CSV are included. BitSearch, The Pirate Bay and Torrents-CSV are public torrent indexes: the store reads their PS4 search results and downloads by magnet link. The Pirate Bay has no PS4 category, so its list is short (the "ps4" search in the PlayStation category). Torrents-CSV is an open torrent database: the store reads up to 20 pages of its "ps4" search, and releases with the same name share one card. Their PS4 listings refresh automatically. Use the phone setup to add more sites with their own listing and download rules.
 
 ## Installing a source list
 
@@ -13,7 +13,7 @@ the page parses, then **Add source**. The running store picks up the new source 
 `NULL_store/sources.json` on the stick, insert it, and start NULL_store. The app copies it
 on first run, when it has no list of its own.
 
-The phone page writes the same file, so both routes mix freely. This file stores your additional sources. Clearing it returns the store to the five included sources.
+The phone page writes the same file, so both routes mix freely. This file stores your additional sources. Clearing it returns the store to the six included sources.
 
 ## Format
 

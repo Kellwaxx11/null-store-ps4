@@ -218,8 +218,13 @@ inline std::vector<Game> parseBuiltInListing(const SourceTable& table, const std
 }
 
 // --- JSON index (SourceKind::Api) -------------------------------------------
-// Rows look like {"id":"1","name":"...","info_hash":"<40 hex>","size":"123"}.
-// Numbers arrive as strings from the search endpoint and as numbers elsewhere.
+// Two answer shapes are known:
+//  - a plain array of rows {"id":"1","name":"...","info_hash":"<40 hex>","size":"123"};
+//    one row is also available alone at /t.php?id=<id> (The Pirate Bay).
+//  - {"torrents":[{"infohash":"<40 hex>","name":"...","size_bytes":123}],"next":456};
+//    there is no address for one row, so a game is found again by its name
+//    (Torrents-CSV).
+// Numbers arrive as strings from some endpoints and as numbers from others.
 
 inline std::string apiField(const JValue& row, const char* key) {
     const JValue* v = row.get(key);
@@ -250,23 +255,42 @@ inline std::string apiSizeText(const std::string& bytes) {
     return text;
 }
 
+inline std::string apiEncode(const std::string& raw) {
+    std::string out;
+    char hex[4];
+    for (unsigned char c : raw) {
+        if (isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~') out += (char)c;
+        else { snprintf(hex, sizeof hex, "%%%02X", c); out += hex; }
+    }
+    return out;
+}
+
 inline std::string apiMagnet(const std::string& hash, const std::string& name) {
     static const char* trackers[] = {
         "udp://tracker.opentrackr.org:1337/announce", "udp://open.stealth.si:80/announce",
         "udp://tracker.torrent.eu.org:451/announce", "udp://exodus.desync.com:6969/announce"};
-    auto encode = [](const std::string& raw) {
-        std::string out;
-        char hex[4];
-        for (unsigned char c : raw) {
-            if (isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~') out += (char)c;
-            else { snprintf(hex, sizeof hex, "%%%02X", c); out += hex; }
-        }
-        return out;
-    };
     std::string url = "magnet:?xt=urn:btih:" + hash;
-    if (!name.empty()) url += "&dn=" + encode(name.substr(0, 200));
-    for (const char* tracker : trackers) url += "&tr=" + encode(tracker);
+    if (!name.empty()) url += "&dn=" + apiEncode(name.substr(0, 200));
+    for (const char* tracker : trackers) url += "&tr=" + apiEncode(tracker);
     return url;
+}
+
+inline std::string apiRowHash(const JValue& row) {
+    const std::string hash = apiField(row, "info_hash");
+    return hash.empty() ? apiField(row, "infohash") : hash;
+}
+
+inline std::string apiRowSize(const JValue& row) {
+    const std::string size = apiField(row, "size");
+    return size.empty() ? apiField(row, "size_bytes") : size;
+}
+
+// Cursor of the next result page, or "" on the last page.
+inline std::string apiNextCursor(const std::string& text) {
+    JValue root;
+    if (!jsonParse(text, root) || root.type != JValue::Object) return "";
+    const std::string next = apiField(root, "next");
+    return next.find_first_not_of("0123456789") == std::string::npos ? next : "";
 }
 
 inline std::string apiGameURL(const Source& source, const std::string& id) {
@@ -276,33 +300,53 @@ inline std::string apiGameURL(const Source& source, const std::string& id) {
 inline std::vector<Game> parseApiListing(const Source& source, const std::string& text) {
     std::vector<Game> games;
     JValue root;
-    if (!jsonParse(text, root) || root.type != JValue::Array) return games;
+    if (!jsonParse(text, root)) return games;
+    const bool byName = root.type == JValue::Object;
+    const JValue* rows = byName ? root.list("torrents") : root.type == JValue::Array ? &root : 0;
+    if (!rows) return games;
     std::set<std::string> seen;
-    for (const JValue& row : root.items) {
+    for (const JValue& row : rows->items) {
         if (row.type != JValue::Object) continue;
         const std::string id = apiField(row, "id");
         const std::string name = apiField(row, "name");
-        if (id.empty() || id.size() > 12 || id.find_first_not_of("0123456789") != std::string::npos) continue;
-        if (name.empty() || !apiInfoHash(apiField(row, "info_hash")) || !seen.insert(id).second) continue;
+        if (name.empty() || name.size() > 300 || !apiInfoHash(apiRowHash(row))) continue;
         Game game;
-        game.url = apiGameURL(source, id);
+        if (byName) {
+            // Releases with one name share a card; the game page lists each of them.
+            game.url = trimmedOrigin(source.base) + "/service/search?q=" + apiEncode(name) + "&size=10";
+        } else {
+            if (id.empty() || id.size() > 12 || id.find_first_not_of("0123456789") != std::string::npos) continue;
+            game.url = apiGameURL(source, id);
+        }
+        if (!seen.insert(game.url).second) continue;
         game.id = gameIdFromURL(game.url);
         game.title = name;
-        game.size = apiSizeText(apiField(row, "size"));
+        game.size = apiSizeText(apiRowSize(row));
         games.push_back(std::move(game));
     }
     return games;
 }
 
-// The game "page" of an Api source is one JSON row; its hash becomes a magnet.
+// The game "page" of an Api source is one JSON row, or a short result list
+// for the name of the game. The hash of each row becomes a magnet.
 inline std::vector<TorrentLink> parseApiLinks(const std::string& text) {
     std::vector<TorrentLink> links;
-    JValue row;
-    if (!jsonParse(text, row) || row.type != JValue::Object) return links;
-    const std::string hash = apiField(row, "info_hash");
-    if (!apiInfoHash(hash)) return links;
-    const std::string name = apiField(row, "name");
-    links.push_back(TorrentLink{name.empty() ? "Magnet" : name, apiMagnet(hash, name)});
+    JValue root;
+    if (!jsonParse(text, root) || root.type != JValue::Object) return links;
+    const JValue* rows = root.list("torrents");
+    std::set<std::string> seen;
+    auto add = [&](const JValue& row) {
+        if (row.type != JValue::Object || links.size() >= 10) return;
+        const std::string hash = apiRowHash(row);
+        if (!apiInfoHash(hash) || !seen.insert(lower(hash)).second) return;
+        const std::string name = apiField(row, "name");
+        const std::string size = apiSizeText(apiRowSize(row));
+        std::string label = name.empty() ? "Magnet" : name;
+        if (rows && !size.empty()) label += " (" + size + ")";
+        links.push_back(TorrentLink{label, apiMagnet(hash, name)});
+    };
+    if (rows) for (const JValue& row : rows->items) add(row);
+    else add(root);
     return links;
 }
 

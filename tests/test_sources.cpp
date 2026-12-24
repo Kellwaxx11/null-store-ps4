@@ -10,7 +10,7 @@ static void expectOne(bool condition, const char* message) {
 
 int main() {
     const auto& builtins = builtInSources();
-    assert(sourceSnapshot()->items.size() == 5);
+    assert(sourceSnapshot()->items.size() == 6);
     assert(builtins.listingURL(2, 2) == "https://gametorrent.org/category/playstation-4/page/2/");
     assert(builtins.listingURL(3, 2) == "https://love-games1.net/load/igry_dlja_konsolej/igry_dlja_playstation_4/42-2");
     auto first = parseListingWith(builtins,
@@ -186,6 +186,43 @@ int main() {
         assert(isMagnetLink(magnet[0].url));
         assert(parseDownloadLinksWith(builtins, R"({"id":"0","name":"x","info_hash":"0000000000000000000000000000000000000000"})", bay).empty());
         assert(parseDownloadLinksWith(builtins, "[]", bay).empty() && parseDownloadLinksWith(builtins, "<a href=\"magnet:?xt=urn:btih:" + hash + "\">m</a>", bay).empty());
+    }
+    {
+        // Torrents-CSV: rows under "torrents", cursor paging, a game is found by name.
+        const int csv = builtins.indexForId("torrentscsv");
+        assert(csv == 6 && builtins.at(csv)->kind == SourceKind::Api);
+        assert(builtins.listingURL(csv, 1) == "https://torrents-csv.com/service/search?q=ps4&size=25");
+        assert(builtins.listingURL(csv, 2) == "https://torrents-csv.com/service/search?q=ps4&size=25&after={cursor}");
+        const std::string one = "3e8243d43458ad4e18c51ca84bac01ace913c5ad", two = "0bb324a77b30c7ab2ca91625fe45a56b0a684e7e";
+        const std::string page = R"({"torrents":[
+ {"infohash":")" + one + R"(","name":"Game.One.PS4-GRP","size_bytes":31725721446,"seeders":165,"id":8864},
+ {"infohash":")" + two + R"(","name":"Game.One.PS4-GRP","size_bytes":31532455813,"id":40946},
+ {"infohash":"584513f71f73ef685b85782363060ee6294b562d","name":"Game Two [PS4] & DLC","size_bytes":2415070285,"id":3},
+ {"infohash":"short","name":"Bad hash","size_bytes":1},
+ {"infohash":")" + one + R"(","size_bytes":1}],"next":469898})";
+        auto rows = parseListingWith(builtins, page, csv);
+        assert(rows.size() == 2);  // the two releases of Game.One share a card
+        assert(rows[0].title == "Game.One.PS4-GRP" && rows[0].size == "29.55 GB");
+        assert(rows[0].url == "https://torrents-csv.com/service/search?q=Game.One.PS4-GRP&size=10");
+        assert(rows[1].url == "https://torrents-csv.com/service/search?q=Game%20Two%20%5BPS4%5D%20%26%20DLC&size=10");
+        assert(builtins.owns(csv, rows[1].url) && rows[0].id != rows[1].id && rows[1].size == "2.25 GB");
+        assert(apiNextCursor(page) == "469898");
+        assert(apiNextCursor(R"({"torrents":[],"next":null})").empty() && apiNextCursor("[]").empty());
+        assert(apiNextCursor(R"({"next":"1&x=2"})").empty() && apiNextCursor("<html>").empty());
+        assert(parseListingWith(builtins, R"({"torrents":[],"next":null})", csv).empty());
+        assert(parseListingWith(builtins, R"({"error":"busy"})", csv).empty());
+        auto versions = parseDownloadLinksWith(builtins, page, csv);
+        assert(versions.size() == 3);  // the same hash is offered once
+        assert(versions[0].title == "Game.One.PS4-GRP (29.55 GB)" && versions[1].title == "Game.One.PS4-GRP (29.37 GB)");
+        assert(versions[0].url.compare(0, 60, "magnet:?xt=urn:btih:" + one) == 0 && isMagnetLink(versions[1].url));
+        assert(versions[1].url.find(two) != std::string::npos);
+        std::string many = "{\"torrents\":[";
+        for (int i = 0; i < 30; ++i) {
+            char hash[41];
+            snprintf(hash, sizeof hash, "%040x", i + 1);
+            many += std::string(i ? "," : "") + "{\"infohash\":\"" + hash + "\",\"name\":\"n\"}";
+        }
+        assert(parseDownloadLinksWith(builtins, many + "]}", csv).size() == 10);
     }
     std::cout << "Source model, generic listing, download detection, JSON round trip and rejection paths passed.\n";
 }
