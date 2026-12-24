@@ -73,5 +73,28 @@ int main(){replaceSources({});registerTestSource("one","https://example.org");re
     // An inaccessible primary must not be replaced by an empty or stale queue.
     if(getuid()!=0){assert(chmod((root+"/downloads.tsv").c_str(),0000)==0);{DownloadManager m(root,fetch);assert(!m.startupError().empty()&&!m.start());assert(!m.enqueue(g,links[0],why)&&why==m.startupError());}assert(!saveQueue(root+"/downloads.tsv",states,0644));assert(chmod((root+"/downloads.tsv").c_str(),0644)==0);assert(loadQueue(root+"/downloads.tsv")==canonical);}
     remove((root+"/downloads.tsv.bak").c_str());assert(writeFile(root+"/downloads.tsv","corrupt queue kept for recovery"));{DownloadManager m(root,fetch);assert(!m.start()&&!m.enqueue(g,links[0],why));}assert(readFile(root+"/downloads.tsv")=="corrupt queue kept for recovery");
+    {
+        // Magnet rows survive a restart, so a later job never reuses their number or files.
+        char dir[] = "/tmp/nullstore-magnet-XXXXXX";
+        assert(mkdtemp(dir));
+        const std::string r = dir;
+        TorrentLink first = {"Magnet", "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=One"};
+        TorrentLink second = {"Magnet", "magnet:?xt=urn:btih:89abcdef0123456789abcdef0123456789abcdef&dn=Two"};
+        {DownloadManager m(r, fetch); assert(m.enqueue(g, first, why));}
+        {
+            DownloadManager m(r, fetch);
+            stamp = 0;
+            assert(m.snapshot(stamp, jobs) && jobs.size() == 1 && jobs[0].id == 1 && jobs[0].url == first.url);
+            assert(writeFile(r + "/torrents/2.torrent", "left by a lost row"));
+            assert(writeFile(r + "/torrents/2.torrent.resume", "left by a lost row"));
+            assert(m.enqueue(g, second, why));
+            stamp = 0;
+            assert(m.snapshot(stamp, jobs) && jobs.size() == 2 && jobs[1].id == 2 && jobs[1].url == second.url);
+            struct stat st;
+            assert(stat((r + "/torrents/2.torrent").c_str(), &st) != 0);
+            assert(stat((r + "/torrents/2.torrent.resume").c_str(), &st) != 0);
+        }
+        assert(system(("rm -rf " + r).c_str()) == 0);
+    }
     remove((root+"/downloads.tsv").c_str());rmdir((root+"/torrents").c_str());rmdir((root+"/downloads").c_str());rmdir(root.c_str());std::cout<<"Portal torrent links, queue persistence, pause/resume, duplicate prevention, async discovery and failure handling passed.\n";
 }

@@ -61,7 +61,7 @@ DownloadManager::DownloadManager(std::string p,DownloadFetch f):root(p),fetch(f)
         DownloadRow j;j.id=atoi(v[0].c_str());j.gameId=atoi(v[1].c_str());j.title=v[2];j.url=v[3];
         int state=atoi(v[4].c_str());
         if(j.id<=0||j.id>1000000||j.gameId<=0||
-           (j.url.compare(0,8,"https://")!=0||urlHost(j.url).empty()||
+           ((!isMagnetLink(j.url)&&(j.url.compare(0,8,"https://")!=0||urlHost(j.url).empty()))||
             j.url.find_first_of("\r\n\t ")!=std::string::npos)||state<0||state>7)continue;
         bool duplicate=false;for(auto&other:jobs)if(other.id==j.id)duplicate=true;
         if(duplicate)continue;
@@ -147,6 +147,10 @@ bool DownloadManager::enqueue(const Game& game, const TorrentLink& link, std::st
                 existing->error.clear();
                 why = "Restored the existing download instead of adding a duplicate.";
             } else {
+                // A new job must not inherit files a lost queue row left under the same number.
+                if (metadata.empty())
+                    for (const char* suffix : {".resume.tmp", ".resume", ".debrid", ".debrid.tmp", ""})
+                        unlink((path + suffix).c_str());
                 std::string base = destination.empty() ? readFile(root + "/download-location.txt") : destination;
                 while (!base.empty() && (base.back() == '\n' || base.back() == '\r')) base.pop_back();
                 base = migratedDownloadPath(root, base);
