@@ -39,5 +39,14 @@ int main()
     setLanguage(Language::French);
     assert(trMessage("Verifying saved pieces: 50%") == "Vérification des parties enregistrées : 50 %");
 
+    assert(languageFromConsole(24) == Language::Hungarian && languageFromName("hu") == Language::Hungarian);
+    setLanguage(Language::Hungarian);
+    assert(std::string(tr("Settings")) == "Beállítások");
+    assert(trf("SEARCH: \"{0}\"", "GOD") == "KERESÉS: \"GOD\"");
+    assert(trMessage("Connecting to peers: 3 connected, 40 known") == "Csatlakozás a peerekhez: 3 csatlakozott, 40 ismert");
+    assert(trMessage("3 updated / 0 cached / 0 unavailable | Saved catalogues retained") ==
+           "3 frissítve / 0 gyorsítótárból / 0 nem érhető el | A mentett katalógusok megmaradtak");
+    assert(trMessage("Downloading from TorBox (1/2): game.pkg") == "Letöltés innen: TorBox (1/2): game.pkg");
+
     std::cout << "Translations: rows, filled rows and engine messages passed.\n";
 }

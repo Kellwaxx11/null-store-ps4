@@ -84,7 +84,7 @@ PS4 Torrent, GameTorrent, Love Games, BitSearch, The Pirate Bay and Torrents-CSV
 
 The store uses **BitTorrent** to download games from peers. Speed depends on which peers are reachable. If you use Real-Debrid, AllDebrid, Premiumize, TorBox or Debrid-Link, choose the service in **Settings** and enter your own API key. NULL_store can then send the torrent to the service and fetch the resulting files over HTTPS. Resolved Real-Debrid `.pkg` files are queued directly through the PS4 system downloader and appear in **Notifications → Downloads**; archives and other files continue through NULL_store.
 
-The interface supports English, Brazilian Portuguese, Spanish, Turkish, French and Italian. [PS4 test guide](TESTING.md)
+The interface supports English, Brazilian Portuguese, Spanish, Turkish, French, Italian and Hungarian. [PS4 test guide](TESTING.md)
 
 ### Update the store
 

@@ -16,13 +16,13 @@
 // -----------------------------------------------------------------------------
 namespace ns {
 
-enum class Language { English, Portuguese, Spanish, Turkish, French, Italian, Count };
+enum class Language { English, Portuguese, Spanish, Turkish, French, Italian, Hungarian, Count };
 
 void setLanguage(Language language);
 Language currentLanguage();
 // The console's language setting (ORBIS_SYSTEM_SERVICE_PARAM_ID_LANG).
 Language languageFromConsole(int code);
-// "en", "pt", "es", "tr", "fr", "it" (the PC preview).
+// "en", "pt", "es", "tr", "fr", "it", "hu" (the PC preview).
 Language languageFromName(const std::string& name);
 
 const char* tr(const char* english);
