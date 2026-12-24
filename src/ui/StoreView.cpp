@@ -892,10 +892,11 @@ void StoreView::drawInstallPicker(const StoreState& s)
         spinner(x + 15, frame.y + 220, 12);
         r_.text(tr("Checking downloaded PKG files..."), x + 46, frame.y + 230.0f, kFontBody, kText);
     } else if (s.packages.empty()) {
-        r_.textLines(trMessage(s.installError), x, frame.y + 230.0f, kFontBody, kError, width, 6);
+        r_.textLines(s.archiveFiles.empty() ? trMessage(s.installError) : tr("No complete .pkg files found. Extract an archive to find packages."),
+                     x, frame.y + 230.0f, kFontBody, kError, width, 3);
     } else {
-        const int start = s.installSelected / 4 * 4;
-        for (int i = start; i < std::min(start + 4, int(s.packages.size())); ++i) {
+        const int start = s.installSelected / 3 * 3;
+        for (int i = start; i < std::min(start + 3, int(s.packages.size())); ++i) {
             const InstallPackage& package = s.packages[i];
             const Rect row(x, frame.y + 152.0f + static_cast<float>(i - start) * 118.0f, width, 106.0f);
             const bool focused = i == s.installSelected;
@@ -908,6 +909,19 @@ void StoreView::drawInstallPicker(const StoreState& s)
                        kAccentBright, width - 52.0f);
             r_.textFit(installStatusText(package), row.x + 26.0f, row.y + 94.0f, kFontSmall, kMuted, width - 52.0f);
         }
+    }
+    if (!s.archiveFiles.empty()) {
+        const float archiveTop = frame.y + (s.packages.empty() ? 390.0f : 520.0f);
+        r_.text(tr("Archives in this download"), x, archiveTop, kFontLabel, kAccentBright);
+        const int shown = std::min(5, int(s.archiveFiles.size()));
+        for (int i = 0; i < shown; ++i) {
+            const auto& archive = s.archiveFiles[i];
+            r_.textFit(archive.name + kDot + bytesText(archive.bytes), x, archiveTop + 35.0f + i * 27.0f,
+                       kFontSmall, kMuted, width);
+        }
+        if (int(s.archiveFiles.size()) > shown)
+            r_.textFit("+" + std::to_string(s.archiveFiles.size() - shown) + " more archive files", x,
+                       archiveTop + 35.0f + shown * 27.0f, kFontSmall, kMuted, width);
     }
     if (!s.installError.empty() && !s.packages.empty()) {
         r_.textLines(trMessage(s.installError), x, frame.bottom() - 132.0f, kFontSmall, kError, width, 2);

@@ -447,6 +447,7 @@ void Application::handleRequests()
         if (!installerReady_) installerReady_ = installer_->start();
         if (installerReady_) {
             installer_->scan(ui.installJob, ui.installPath, ui.torrent.choice[TORRENT_EXTRACT_ARCHIVES] != 0);
+            ui.archiveFiles = scanArchiveFiles(data_, ui.installJob, ui.installPath);
         } else {
             ui.installLoading = false;
             ui.installError = "Installer worker could not start. Restart NULL_store.";
@@ -643,9 +644,9 @@ void Application::syncWorkers()
                                 std::to_string(progress.entriesTotal));
             } else if (progress.state == ArchiveState::Complete) {
                 if (progress.entriesTotal != 0) job.phase = tr("Archives extracted");
-                if (progress.entriesTotal != 0 && ui.installPicker && ui.installJob == job.id && installerReady_ &&
-                    archiveScanNotified_.insert(job.id).second) {
-                    installer_->scan(job.id, directory, true);
+                if (ui.installPicker && ui.installJob == job.id && archiveScanNotified_.insert(job.id).second) {
+                    ui.archiveFiles = scanArchiveFiles(data_, job.id, directory);
+                    if (installerReady_) installer_->scan(job.id, directory, true);
                 }
             } else if (progress.state == ArchiveState::Cancelled) {
                 job.phase = "Extraction cancelled";

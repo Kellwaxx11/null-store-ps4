@@ -258,6 +258,7 @@ struct StoreState {
     int installJob = 0, installSelected = 0;
     std::string installPath, installError;
     std::vector<InstallPackage> packages;
+    std::vector<ArchiveFile> archiveFiles;
     InstallBatchProgress installBatch;
 
     StoreState(std::string basePath, std::string dataPath) : base(std::move(basePath)), data(std::move(dataPath))
@@ -1011,6 +1012,7 @@ struct StoreState {
                                                                                   : defaultDownloadDir(data, installJob);
                 installSelected = 0;
                 packages.clear();
+                archiveFiles.clear();
                 installPicker = installLoading = installScanRequest = true;
                 installError.clear();
                 return;

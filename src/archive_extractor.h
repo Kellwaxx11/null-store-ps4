@@ -1,6 +1,7 @@
 #pragma once
 
 #include <pthread.h>
+#include <cstdint>
 
 #include <map>
 #include <memory>
@@ -18,6 +19,13 @@ struct ArchiveProgress {
     size_t entriesTotal = 0;
     std::string error;
 };
+
+struct ArchiveFile {
+    std::string path, name;
+    uint64_t bytes = 0;
+};
+
+std::vector<ArchiveFile> scanArchiveFiles(const std::string& root, int jobId, const std::string& directory);
 
 class ArchiveExtractor {
     struct Job {

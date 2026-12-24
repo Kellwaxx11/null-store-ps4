@@ -355,6 +355,22 @@ bool markerExists(const SavedState& state, const std::string& archiveKey, const 
 
 } // namespace
 
+std::vector<ArchiveFile> scanArchiveFiles(const std::string& root, int jobId, const std::string& directory)
+{
+    std::vector<ArchiveFile> result;
+    if (jobId <= 0 || !validDownloadDir(root, jobId, directory) || !downloadDirectoryChain(directory)) return result;
+    std::vector<std::string> paths;
+    size_t visited = 0;
+    collectArchiveFiles(root, directory, directory, jobId, paths, 0, visited);
+    std::sort(paths.begin(), paths.end());
+    for (const auto& path : paths) {
+        struct stat info {};
+        if (lstat(path.c_str(), &info) != 0 || !S_ISREG(info.st_mode) || info.st_size < 0) continue;
+        result.push_back({path, path.substr(directory.size() + 1), static_cast<uint64_t>(info.st_size)});
+    }
+    return result;
+}
+
 ArchiveExtractor::ArchiveExtractor(std::string root) : root_(std::move(root))
 {
     pthread_mutex_init(&mutex_, nullptr);
