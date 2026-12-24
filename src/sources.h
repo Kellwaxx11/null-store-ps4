@@ -249,6 +249,16 @@ inline std::vector<Game> parseListingWith(const SourceTable& table, const std::s
         if (game.title.empty()) game.title = attr(anchor, "title");
         game.image = firstImage(table, block, source_->shape, source);
         game.size = elementText(block, source_->shape.size);
+        game.version = attr(tag, "data-nullstore-version");
+        game.region = attr(tag, "data-nullstore-region");
+        game.languages = attr(tag, "data-nullstore-languages");
+        game.edition = attr(tag, "data-nullstore-edition");
+        game.platform = attr(tag, "data-nullstore-platform");
+        game.titleId = attr(tag, "data-nullstore-title-id");
+        game.flags = attr(tag, "data-nullstore-flags");
+        game.notes = attr(tag, "data-nullstore-notes");
+        game.extra = attr(tag, "data-nullstore-extra");
+        if (game.size.empty()) game.size = attr(tag, "data-nullstore-size");
         if (game.title.empty()) continue;
         games.push_back(game);
     }

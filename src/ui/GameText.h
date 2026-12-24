@@ -167,6 +167,8 @@ inline GameText describe(const Game& game)
 {
     GameText out;
     std::string title = game.title;
+    out.version = game.version;
+    out.titleId = game.titleId;
 
     // Everything in square brackets is a tag: "[PS4]", "[Repack]", "[FW 9.00]";
     // a version such as "[1.54]" is kept as the version.

@@ -30,11 +30,12 @@ inline std::string displayGameTitle(const std::string& title) {
 }
 struct ListingDetails {
     std::string titleId,version,firmware,region,genres,developer,publisher,company,screen,audio,size,year;
+    std::vector<std::pair<std::string,std::string>> fields;
     int seeds=-1,leeches=-1;
     bool empty() const {
         return titleId.empty()&&version.empty()&&firmware.empty()&&region.empty()&&genres.empty()&&
                developer.empty()&&publisher.empty()&&company.empty()&&screen.empty()&&audio.empty()&&
-               size.empty()&&year.empty()&&seeds<0&&leeches<0;
+               size.empty()&&year.empty()&&fields.empty()&&seeds<0&&leeches<0;
     }
 };
 inline std::string detailField(const std::string& html,const std::string& label) {
@@ -111,6 +112,24 @@ inline int swarmCount(const std::string& value) {
 inline ListingDetails parseListingDetails(const std::string& html,int source) {
     ListingDetails d;
     if(source<1)return d;
+    const Source* provider = sourceSnapshot()->at(source);
+    if (provider && provider->kind == SourceKind::Custom) {
+        size_t at = 0;
+        while (d.fields.size() < 64 && (at = html.find("<meta", at)) != std::string::npos) {
+            const size_t end = html.find('>', at);
+            if (end == std::string::npos) break;
+            const std::string tag = html.substr(at, end - at + 1);
+            at = end + 1;
+            if (attr(tag, "name") != "nullstore-field") continue;
+            const std::string label = attr(tag, "data-label");
+            const std::string value = attr(tag, "content");
+            if (label.empty() || value.empty() || label.size() > 64 || value.size() > 512) continue;
+            d.fields.emplace_back(label, value);
+            if (label == "Version") d.version = value;
+            if (label == "Disc code" && value.size() == 9) d.titleId = value;
+        }
+        return d;
+    }
     // Match only field labels followed by markup so a commentary or SEO tag
     // cannot accidentally populate structured fields.
     const auto field=[&](std::initializer_list<const char*> labels){return detailFieldAny(html,labels);};

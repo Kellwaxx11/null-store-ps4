@@ -180,6 +180,15 @@ void CatalogRefresh::run()
                     if (game.image.empty()) game.image = found->second->image;
                     if (game.year.empty()) game.year = found->second->year;
                     if (game.size.empty()) game.size = found->second->size;
+                    if (game.version.empty()) game.version = found->second->version;
+                    if (game.region.empty()) game.region = found->second->region;
+                    if (game.languages.empty()) game.languages = found->second->languages;
+                    if (game.edition.empty()) game.edition = found->second->edition;
+                    if (game.platform.empty()) game.platform = found->second->platform;
+                    if (game.titleId.empty()) game.titleId = found->second->titleId;
+                    if (game.flags.empty()) game.flags = found->second->flags;
+                    if (game.notes.empty()) game.notes = found->second->notes;
+                    if (game.extra.empty()) game.extra = found->second->extra;
                 }
                 part.push_back(game);
             }

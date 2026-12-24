@@ -84,6 +84,11 @@ GameText StoreView::textOf(const StoreState& s, const Game& game) const
             text.titleId = learnt->second;
         }
     }
+    const auto detail = s.listingDetails.find(game.url);
+    if (detail != s.listingDetails.end()) {
+        if (text.titleId.empty()) text.titleId = detail->second.titleId;
+        if (text.version.empty()) text.version = detail->second.version;
+    }
     if (!text.titleId.empty()) {
         const auto official = s.officialNames.find(text.titleId);
         if (official != s.officialNames.end() && !official->second.empty() && !hasNonLatin(official->second)) {
@@ -250,12 +255,12 @@ void StoreView::drawTabBar(const StoreState& s)
     ui::key(r_, Key::L1, kTabFirstX - 64.0f, centerY - kKeySize * 0.5f, kKeySize);
     tabX_.set(kTabFirstX + static_cast<float>(s.tab) * kTabPitch);
     r_.roundedRect(box(tabX_.update(dt_), kTabTop, kTabWidth, kTabHeight), kTabHeight * 0.5f, kFocusFill);
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < 3; ++i) {
         const float x = kTabFirstX + static_cast<float>(i) * kTabPitch;
         r_.textCentered(tr(kTabs[i]), x + kTabWidth * 0.5f, ui::baseline(r_, centerY, kFontBody), kFontBody,
                         i == s.tab ? kInk : kMuted);
     }
-    ui::key(r_, Key::R1, kTabFirstX + 3.0f * kTabPitch + kTabWidth + 22.0f, centerY - kKeySize * 0.5f, kKeySize);
+    ui::key(r_, Key::R1, kTabFirstX + 2.0f * kTabPitch + kTabWidth + 22.0f, centerY - kKeySize * 0.5f, kKeySize);
 }
 
 // -- Catalogue -------------------------------------------------------------------
@@ -556,13 +561,13 @@ void StoreView::drawGamePage(StoreState& s, float amount)
         lineY += 145;
     }
     auto detail = s.listingDetails.find(chosen.url);
+    auto field = [&](const std::string& value) {
+        if (value.empty() || lineY > kHintTop - 24) return;
+        r_.textFit(value, art.x, lineY, kFontLabel, kMuted, art.w);
+        lineY += 35;
+    };
     if (detail != s.listingDetails.end()) {
         const auto& d = detail->second;
-        auto field = [&](const std::string& value) {
-            if (value.empty() || lineY > kHintTop - 24) return;
-            r_.textFit(value, art.x, lineY, kFontLabel, kMuted, art.w);
-            lineY += 35;
-        };
         std::string swarm;
         if (d.seeds >= 0) swarm = "Seeds " + std::to_string(d.seeds);
         if (d.leeches >= 0) swarm += (swarm.empty() ? "" : "   ") + std::string("Leechers ") + std::to_string(d.leeches);
@@ -571,7 +576,15 @@ void StoreView::drawGamePage(StoreState& s, float amount)
         field(d.publisher.empty() ? d.company : d.publisher);
         if (!d.screen.empty()) field("Text: " + d.screen);
         if (!d.audio.empty()) field("Audio: " + d.audio);
+        for (const auto& entry : d.fields) field(entry.first + ": " + entry.second);
     }
+    if (!chosen.platform.empty()) field("Platform: " + chosen.platform);
+    if (!chosen.edition.empty()) field("Edition: " + chosen.edition);
+    if (!chosen.region.empty()) field("Region: " + chosen.region);
+    if (!chosen.languages.empty()) field("Languages: " + chosen.languages);
+    if (!chosen.flags.empty()) field(chosen.flags);
+    if (!chosen.notes.empty()) field("Note: " + chosen.notes);
+    if (!chosen.extra.empty()) field(chosen.extra);
     const float x = 660.0f;
     const float top = 240.0f + slide;
     r_.text(std::string(sourceName(sourceForURL(chosen.url))) + kDot + tr("GAME DETAILS"), x, top, kFontLabel,
@@ -665,6 +678,8 @@ void StoreView::drawVersionPicker(const StoreState& s)
         const GameText text = describe(game);
         std::string label = sourceName(sourceForURL(game.url));
         label += kDot + (text.version.empty() ? std::string(tr("Version not given")) : "v" + text.version);
+        for (const auto& fact : { game.region, game.languages, game.edition, game.platform, game.flags, game.notes, game.extra })
+            if (!fact.empty()) label += kDot + fact;
         if (!game.size.empty()) {
             if (game.size != "Size on page") label += kDot + tr(game.size);
         }
