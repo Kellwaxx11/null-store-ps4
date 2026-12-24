@@ -62,7 +62,9 @@ void ListingLookup::fetch() {
     if (wantSize || wantSwarm) {
         auto links = parseDownloadLinksWith(*table, html, source);
         std::string metadata;
-        if (links.size() == 1 && portalNetworkFetch(links[0].url, metadata, 8*1024*1024, game_.url)) {
+        // A magnet carries no size or swarm numbers before its metadata is fetched.
+        if (links.size() == 1 && !isMagnetLink(links[0].url) &&
+            portalNetworkFetch(links[0].url, metadata, 8*1024*1024, game_.url)) {
             const auto* raw = reinterpret_cast<const unsigned char*>(metadata.data());
             bytes = torrent_metadata_size(raw, metadata.size());
             if (bytes) writeFile(cacheFile, prefix + std::to_string(bytes));

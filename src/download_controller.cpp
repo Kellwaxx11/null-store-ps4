@@ -133,7 +133,9 @@ void DownloadController::loop(){
             pthread_mutex_lock(&mutex);if(sourceGame.id==gameToRead.id){sources=found;sourceError=error;sourceReady=true;}sourceBusy=false;pthread_mutex_unlock(&mutex);
         }else if(doEnqueue){
             std::string metadata,reason;
-            bool fetched=fetch(enqueueItem.link.url,metadata,8*1024*1024,enqueueItem.game.url)&&!metadata.empty()&&metadata[0]=='d';
+            // A magnet is its own metadata until the worker reads the real thing from peers.
+            const bool magnet=isMagnetLink(enqueueItem.link.url);if(magnet)metadata=enqueueItem.link.url;
+            bool fetched=magnet||(fetch(enqueueItem.link.url,metadata,8*1024*1024,enqueueItem.game.url)&&!metadata.empty()&&metadata[0]=='d');
 #ifndef PORTAL_HOST
             portalNetworkTrace("app torrent-file result game=%d ok=%d bytes=%zu",enqueueItem.game.id,fetched?1:0,metadata.size());
 #endif

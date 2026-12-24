@@ -1,6 +1,7 @@
 #include "debrid.h"
 
 #include "catalog.h"
+#include "source_model.h"
 #include "json_lite.h"
 #include "path_info.h"
 #include "shared_dir.h"
@@ -1610,6 +1611,10 @@ DebridConfig debridConfig(const std::string& dataRoot)
 
 std::string debridMagnet(const std::string& metainfo)
 {
+    if (isMagnetLink(metainfo)) {
+        const auto end = metainfo.find_last_not_of(" \t\r\n");
+        return metainfo.substr(0, end + 1);
+    }
     char hash[41];
     if (torrent_identity(reinterpret_cast<const unsigned char*>(metainfo.data()), metainfo.size(), hash) != 0) {
         return std::string();

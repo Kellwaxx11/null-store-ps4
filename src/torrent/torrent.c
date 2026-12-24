@@ -1,5 +1,14 @@
 // Public entry point.
 #include "internal.h"
+#include "../torrent_magnet.h"
+
+int tr_magnet_identity(const unsigned char *data, size_t length, char out[41]) {
+    return magnet_identity(data, length, out);
+}
+
+int torrent_is_magnet(const unsigned char *data, size_t length) {
+    return magnet_is_uri(data, length);
+}
 
 /* Every piece is verified: make the files whole on disk. Nonzero on failure. */
 int tr_finish_files(torrent_t *t) {
@@ -140,9 +149,24 @@ int torrent_run(const char *metainfo, const char *destination, const torrent_cal
     for (int i = 8; i < 20; i++)
         peer_id[i] = 'a' + tr_session_random() % 26;
     torrent_t t;
-    int r = tr_load_torrent(&t, d, n);
-    if (r)
-        LOG("Cannot load torrent: %s", last_error[0] ? last_error : "invalid metadata");
+    memset(&t, 0, sizeof t);
+    size_t dn = (size_t)n;
+    int converted = 0;
+    /* A magnet URI is replaced by the torrent metadata fetched from peers; anything else passes through. */
+    int r = magnet_resolve(metainfo, &d, &dn, &converted);
+    if (converted) {
+        /* The magnet lookup aborts the resolvers on its way out; the transfer needs fresh ones. */
+        tr_platform_close(rids);
+        if (tr_platform_open(rids)) {
+            tr_fail("Cannot restart torrent DNS resolver");
+            r = -1;
+        }
+    }
+    if (!r) {
+        r = tr_load_torrent(&t, d, dn);
+        if (r)
+            LOG("Cannot load torrent: %s", last_error[0] ? last_error : "invalid metadata");
+    }
     if (!r) {
         tr_resume_init(&t, metainfo);
         r = download(&t);

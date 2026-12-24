@@ -103,6 +103,14 @@ inline void replaceSources(const SourceTable& next) {
     registry.current = std::move(copy);
 }
 
+// A magnet link names a torrent by hash; the engine reads its metadata from peers.
+inline bool isMagnetLink(const std::string& url) {
+    static const char prefix[] = "magnet:?";
+    if (url.size() <= 8 || url.size() > 4096) return false;
+    for (size_t i = 0; i < 8; ++i) if (tolower((unsigned char)url[i]) != prefix[i]) return false;
+    return url.find("xt=urn:btih:") != std::string::npos || url.find("xt=URN:BTIH:") != std::string::npos;
+}
+
 inline std::string urlHost(const std::string& url) {
     size_t scheme = url.find("://");
     if (scheme == std::string::npos) return "";

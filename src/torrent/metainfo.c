@@ -114,6 +114,7 @@ done:
     return total;
 }
 int torrent_identity(const unsigned char *data, size_t length, char out[41]) {
+    if (!tr_magnet_identity(data, length, out)) return 0;
     const uint8_t *p = data;
     B *root = tr_bparse(&p, data + length, 0);
     B *info = tr_bget(root, "info");

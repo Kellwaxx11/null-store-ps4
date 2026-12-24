@@ -123,7 +123,7 @@ bool DownloadManager::enqueue(const Game& game, const TorrentLink& link, std::st
     const bool retry = existing && existing->state == DownloadState::Failed && !metadata.empty();
     bool ok = false;
     if (!loadError.empty()) why = loadError;
-    else if (!sourceURL(link.url) && !isDiagnosticTorrent(link.url))
+    else if (!sourceURL(link.url) && !isMagnetLink(link.url) && !isDiagnosticTorrent(link.url))
         why = "Only torrents from your sources, or the built-in connection probe, can be queued.";
     else if (existing && existing->deleteFiles) why = "File deletion is still in progress for this download.";
     else if (existing && !existing->removed && !retry) why = "Already in Downloads. Resume the existing entry with X.";
@@ -262,7 +262,14 @@ void DownloadManager::loop(WorkerContext*worker){for(;;){pthread_mutex_lock(&mut
     int result=-1;
     if(safe)meta=readFile(path);
     else error(worker,"Download folder is unavailable or unsafe. Reconnect its drive and retry.");
-    if(safe && meta.empty() && !sourceURL(job.url) && !isDiagnosticTorrent(job.url)) {
+    if (safe && meta.empty() && isMagnetLink(job.url)) {
+        // The engine replaces this file with real metadata once a peer supplies it.
+        meta = job.url;
+        if (!durableReplace(path, meta, 0644)) {
+            error(worker, "Cannot save torrent metadata to disk");
+            meta.clear();
+        }
+    } else if(safe && meta.empty() && !sourceURL(job.url) && !isDiagnosticTorrent(job.url)) {
         error(worker,"Restore this catalogue source in Settings to fetch the torrent file.");
     } else if (safe && meta.empty() && !stopped(worker)) {
         if (!fetch(job.url, meta, 8 * 1024 * 1024, job.page)) {

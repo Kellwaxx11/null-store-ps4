@@ -25,7 +25,7 @@ test-sony-art: build/test_sony_art
 # The torrent engine as a host library: one object per module, built under ASan/UBSan.
 TORRENT_HOST_FLAGS := -D_DEFAULT_SOURCE -DPORTAL_HOST -D_POSIX_C_SOURCE=200809L -std=c11 -O1 -g -fsanitize=address,undefined
 TORRENT_HOST_OBJS := $(patsubst src/torrent/%.c,build/torrent_host/%.o,$(TORRENT_SRC_HOST))
-TORRENT_HOST_DEPS := src/torrent/internal.h src/torrent.h src/path_info.h src/net_compat.h src/torrent/platform.h
+TORRENT_HOST_DEPS := src/torrent/internal.h src/torrent.h src/torrent_magnet.h src/path_info.h src/net_compat.h src/torrent/platform.h
 build/torrent_host/%.o: src/torrent/%.c $(TORRENT_HOST_DEPS)
 	@mkdir -p $(@D)
 	$(HOST_CC) $(TORRENT_HOST_FLAGS) -c $< -o $@

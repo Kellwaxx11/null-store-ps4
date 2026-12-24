@@ -26,6 +26,15 @@ int main() {
     auto files = parseDownloadLinksWith(builtins,
         R"(<b class="dl__title">Base game</b><a class="dl__btn" href="/base.torrent">Get</a><a data-gt-gated="1" href="/other.torrent">Get</a>)", 1);
     assert(files.size()==1 && files.front().title=="Base game");
+    const std::string magnetHash = "0123456789abcdef0123456789abcdef01234567";
+    auto magnets = parseDownloadLinksWith(builtins,
+        "<a href=\"magnet:?xt=urn:btih:" + magnetHash + "&amp;dn=Game&amp;tr=udp%3A%2F%2Ftracker.example%3A1337\">Magnet</a>"
+        "<a href=\"magnet:?xt=urn:btih:" + magnetHash + "&amp;dn=Game&amp;tr=udp%3A%2F%2Ftracker.example%3A1337\">Again</a>"
+        "<a data-gt-gated=\"1\" href=\"magnet:?xt=urn:btih:" + magnetHash + "\">Gated</a>"
+        "<a href=\"magnet:?dn=no-hash\">Broken</a><a href=\"https://elsewhere.example/a.torrent\">Offsite</a>", 1);
+    assert(magnets.size()==1 && magnets.front().title=="Magnet");
+    assert(magnets.front().url=="magnet:?xt=urn:btih:" + magnetHash + "&dn=Game&tr=udp%3A%2F%2Ftracker.example%3A1337");
+    assert(isMagnetLink(magnets.front().url) && !isMagnetLink("magnet:?dn=x") && !isMagnetLink("https://ps4torrent.net/a.torrent"));
 
     SourceTable table;
     std::string error;

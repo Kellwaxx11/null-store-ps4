@@ -282,21 +282,24 @@ inline std::vector<TorrentLink> parseDownloadLinksWith(const SourceTable& table,
         if (source_->kind != SourceKind::Custom && hasClass(tag, "dl__title"))
             title = plain(html.substr(p, html.find("</", p) - p));
         if (tag.size() > 2 && tag[1] == 'a' && (isspace((unsigned char)tag[2]) || tag[2] == '>')) {
-            std::string url = table.resolve(source, attr(tag, "href"));
-            if (!table.owns(source, url) || blockedLink(tag, source_->shape)) continue;
-            bool download = false;
+            const std::string href = attr(tag, "href");
+            const bool magnet = isMagnetLink(href);
+            std::string url = magnet ? href : table.resolve(source, href);
+            if ((!magnet && !table.owns(source, url)) || blockedLink(tag, source_->shape)) continue;
+            // A magnet on a source's own game page is a download wherever it points.
+            bool download = magnet;
             for (size_t i = 0; i < source_->shape.linkClasses.size() && !download; ++i)
                 download = hasClass(tag, source_->shape.linkClasses[i]);
             std::string path = lower(url);
             for (size_t i = 0; i < source_->shape.linkMarkers.size() && !download; ++i)
                 download = path.find(lower(source_->shape.linkMarkers[i])) != std::string::npos;
             if (!download) continue;
-            if (source_->shape.linkMarkers.empty() && source_->shape.linkClasses.empty()) continue;
+            if (!magnet && source_->shape.linkMarkers.empty() && source_->shape.linkClasses.empty()) continue;
             if (!seen.insert(url).second) continue;
             size_t textEnd = html.find("</a>", close + 1);
             std::string label = title.empty() ? plain(html.substr(close + 1, textEnd == std::string::npos ? 0 : textEnd - close - 1)) : title;
             if (label.empty()) label = attr(tag, "title");
-            if (label.empty()) label = "Torrent " + std::to_string(links.size() + 1);
+            if (label.empty()) label = (magnet ? "Magnet " : "Torrent ") + std::to_string(links.size() + 1);
             links.push_back(TorrentLink{label, url});
         }
     }

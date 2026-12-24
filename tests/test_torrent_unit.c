@@ -1,6 +1,7 @@
 #define _DARWIN_C_SOURCE
 #define PORTAL_HOST
 #include "../src/torrent/internal.h"
+#include "../src/torrent_magnet.h"
 #include <assert.h>
 static unsigned char* sample_swarm(void* payload,const char* url,size_t* size){
     assert(strstr(url,"http://tracker.opentrackr.org:1337/scrape?info_hash=")==url);
@@ -78,5 +79,24 @@ int main(int argc,char**argv){
 #ifdef __APPLE__
     assert(address.sin_len==sizeof address);
 #endif
+    {
+        /* Magnet URIs: hex and base32 hashes, trackers, and what is not a magnet. */
+        const char*hex="magnet:?xt=urn:btih:0123456789ABCDEF0123456789abcdef01234567&dn=Some+Game%21&tr=udp%3A%2F%2Fa.example%3A1337%2Fannounce&tr.1=http://b.example/announce&tr=udp%3A%2F%2Fa.example%3A1337%2Fannounce&tr=ftp://c.example&ws=https://d.example\n";
+        magnet_t magnet;assert(!magnet_parse((const uint8_t*)hex,strlen(hex),&magnet));
+        assert(magnet.hash[0]==0x01&&magnet.hash[19]==0x67&&!strcmp(magnet.name,"Some Game!"));
+        assert(magnet.ntrackers==2&&!strcmp(magnet.trackers[0],"udp://a.example:1337/announce")&&!strcmp(magnet.trackers[1],"http://b.example/announce"));
+        const uint8_t sample[]="d6:lengthi1e4:name1:xe";size_t built_len=0;uint8_t*built=magnet_build(&magnet,sample,sizeof sample-1,&built_len);
+        assert(built);torrent_t rebuilt;assert(tr_load_torrent(&rebuilt,built,built_len)==-1||rebuilt.ntrackers==2);
+        const uint8_t*cursor=built;B*root=tr_bparse(&cursor,built+built_len,0);assert(root&&cursor==built+built_len);
+        B*info=tr_bget(root,"info");assert(info&&(size_t)(info->en-info->st)==sizeof sample-1&&!memcmp(info->st,sample,sizeof sample-1));
+        assert(tr_bget(root,"announce")&&tr_bget(root,"announce-list")->cnt==2);tr_bfree(root);tr_free_torrent(&rebuilt);free(built);magnet_free(&magnet);
+        char id[41];assert(!torrent_identity((const unsigned char*)hex,strlen(hex),id)&&!strcmp(id,"0123456789abcdef0123456789abcdef01234567"));
+        const char*b32="magnet:?dn=x&xt=urn:btih:AERUKZ4JVPG66AJDIVTYTK6N54ASGRLH";
+        assert(!torrent_identity((const unsigned char*)b32,strlen(b32),id)&&!strcmp(id,"0123456789abcdef0123456789abcdef01234567"));
+        assert(torrent_is_magnet((const unsigned char*)b32,strlen(b32)));
+        const char*bad[]={"magnet:?dn=x","magnet:?xt=urn:btih:0123","magnet:?xt=urn:sha1:0123456789abcdef0123456789abcdef01234567","http://x/?xt=urn:btih:0123456789abcdef0123456789abcdef01234567","magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef0123456z",""};
+        for(size_t i=0;i<sizeof bad/sizeof bad[0];i++)assert(!torrent_is_magnet((const unsigned char*)bad[i],strlen(bad[i])));
+        assert(!torrent_is_magnet((const unsigned char*)preview,strlen(preview)));
+    }
     uint8_t wire[]={0xff,0xff,0xff,0xff};assert(be32(wire)==UINT32_MAX);puts("Torrent parser, 20000 malformed inputs, SHA1 and path checks passed.");
 }

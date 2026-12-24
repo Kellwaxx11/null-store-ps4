@@ -361,6 +361,8 @@ void tr_init_locks(void);
 int tr_init_socket_transport(void);
 int tr_io_range(torrent_t *t, uint64_t off, uint8_t *buf, size_t n, int wr);
 int tr_load_torrent(torrent_t *t, const uint8_t *data, size_t len);
+/* Magnet URIs are identified by the hash they name; defined in torrent.c with the magnet code. */
+int tr_magnet_identity(const unsigned char *data, size_t length, char out[41]);
 void tr_log_close(void);
 int tr_mkpath(const char *path);
 void tr_msg(conn_t *c, uint8_t id, const void *payload, uint32_t n);

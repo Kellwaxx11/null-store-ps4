@@ -45,7 +45,10 @@ typedef struct {
 typedef unsigned char *(*torrent_preview_fetch)(void*,const char*,size_t*);
 int torrent_swarm_preview(const unsigned char*,size_t,torrent_preview_fetch,void*,int*,int*);
 uint64_t torrent_metadata_size(const unsigned char*,size_t);
+/* Also accepts a magnet URI, which is identified by the hash it names. */
 int torrent_identity(const unsigned char*,size_t,char out[41]);
+/* 1 when the bytes are a magnet URI. torrent_run() fetches its metadata from peers. */
+int torrent_is_magnet(const unsigned char*,size_t);
 int torrent_run(const char *metainfo, const char *destination, const torrent_callbacks *callbacks);
 #ifdef __cplusplus
 }
