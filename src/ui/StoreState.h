@@ -103,7 +103,7 @@ inline const char* sortName(int sort)
 }
 
 // Collections of the side bar; Downloads is a screen of its own.
-enum Tab { TAB_ALL = 0, TAB_FAVORITES = 1, TAB_RECENT = 2, TAB_DOWNLOADS = 3 };
+enum Tab { TAB_ALL = 0, TAB_FAVORITES = 1, TAB_DOWNLOADS = 2 };
 
 struct StoreState {
     // The catalogue grid: eight tiles per row, three rows in view.
@@ -533,7 +533,7 @@ struct StoreState {
         for (size_t i = 0; i < games.size(); ++i) {
             const Game& game = games[i];
             const int source = table->indexForURL(game.url);
-            if ((sourceFilter && sourceFilter != source) || (tab == TAB_RECENT && atoi(game.year.c_str()) < 2024))
+            if (sourceFilter && sourceFilter != source)
                 continue;
             if (sort == 1 || !search.empty()) {
                 auto name = lower(game.title);
@@ -1015,7 +1015,7 @@ struct StoreState {
                 return;
             }
             if (a == TAB_PREV || a == TAB_NEXT) {
-                tab = a == TAB_NEXT ? TAB_ALL : TAB_RECENT;
+                tab = TAB_ALL;
                 filter();
                 return;
             }
@@ -1105,7 +1105,7 @@ struct StoreState {
             return;
         }
         if (a == TAB_PREV || a == TAB_NEXT) {
-            tab = (tab + (a == TAB_NEXT ? 1 : 3)) % 4;
+            tab = (tab + (a == TAB_NEXT ? 1 : 2)) % 3;
             selected = 0;
             filter();
             return;

@@ -15,8 +15,8 @@ namespace {
 static_assert(kGridColumns == StoreState::kGridColumns, "The grid's layout and its navigation must agree");
 static_assert(kGridColumns * kGridRows == StoreState::kGridPage, "A page jump moves one screen of covers");
 
-const char* const kTabs[] = { "All games", "Favorites", "2024 & newer", "Downloads" };
-const char* const kCollections[] = { "ALL GAMES", "FAVORITES", "2024 & NEWER", "DOWNLOADS" };
+const char* const kTabs[] = { "All games", "Favorites", "Downloads" };
+const char* const kCollections[] = { "ALL GAMES", "FAVORITES", "DOWNLOADS" };
 const char* const kDot = "  \xC2\xB7  "; // middle dot between two facts
 
 constexpr float kHintCenter = kHintTop + kKeySize * 0.5f;
