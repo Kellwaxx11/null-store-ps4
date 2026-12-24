@@ -120,7 +120,7 @@ void UpdateCheck::run(bool install, bool announce) {
     // The PS4 does not install a package over an installed application with the same
     // content ID, and removing the running store closes it. So the verified package goes
     // where the GoldHEN Package Installer finds it, and the user installs it from there.
-    const std::string saved = "/data/pkg/NULL_store-update.pkg", path = saved + ".part";
+    const std::string target = "/data/pkg/NULL_store-update.pkg", path = target + ".part";
     mkdir("/data/pkg", 0777);
     unlink((data_ + "/update/NULL_store-update.pkg").c_str()); // left by earlier builds
     rmdir((data_ + "/update").c_str());
@@ -178,14 +178,14 @@ void UpdateCheck::run(bool install, bool announce) {
         finish("The release is not a NULL_store package.", true);
         return;
     }
-    if (rename(path.c_str(), saved.c_str()) != 0) {
+    if (rename(path.c_str(), target.c_str()) != 0) {
         unlink(path.c_str());
         finish("Could not save the update. Check internal storage.", true);
         return;
     }
-    portalNetworkTrace("update saved: %s", saved.c_str());
+    portalNetworkTrace("update saved: %s", target.c_str());
     finish("Build " + std::to_string(release.build) + " saved  \xC2\xB7  install it with Package Installer", false,
-           "NULL_store " + name + " is saved as " + saved +
+           "NULL_store " + name + " is saved as " + target +
                ". Close the store and install it with the GoldHEN Package Installer.");
 }
 
