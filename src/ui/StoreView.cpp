@@ -561,30 +561,45 @@ void StoreView::drawGamePage(StoreState& s, float amount)
         lineY += 145;
     }
     auto detail = s.listingDetails.find(chosen.url);
-    auto field = [&](const std::string& value) {
-        if (value.empty() || lineY > kHintTop - 24) return;
-        r_.textFit(value, art.x, lineY, kFontLabel, kMuted, art.w);
-        lineY += 35;
+    std::vector<std::string> facts;
+    const auto add = [&](const std::string& label, const std::string& value) {
+        if (value.empty()) return;
+        if (!label.empty()) {
+            std::string wanted = lower(label);
+            if (!wanted.empty() && wanted.back() == 's') wanted.pop_back();
+            for (const auto& present : facts) {
+                const size_t colon = present.find(':');
+                if (colon != std::string::npos && lower(present.substr(0, colon)).find(wanted) != std::string::npos)
+                    return;
+            }
+        }
+        facts.push_back(label.empty() ? value : label + ": " + value);
     };
     if (detail != s.listingDetails.end()) {
         const auto& d = detail->second;
-        std::string swarm;
-        if (d.seeds >= 0) swarm = "Seeds " + std::to_string(d.seeds);
-        if (d.leeches >= 0) swarm += (swarm.empty() ? "" : "   ") + std::string("Leechers ") + std::to_string(d.leeches);
-        field(swarm);
-        field(d.genres);
-        field(d.publisher.empty() ? d.company : d.publisher);
-        if (!d.screen.empty()) field("Text: " + d.screen);
-        if (!d.audio.empty()) field("Audio: " + d.audio);
-        for (const auto& entry : d.fields) field(entry.first + ": " + entry.second);
+        if (!d.fields.empty()) {
+            for (const auto& entry : d.fields) add(entry.first, entry.second);
+        } else {
+            if (d.seeds >= 0) add("Seeds", std::to_string(d.seeds));
+            if (d.leeches >= 0) add("Leechers", std::to_string(d.leeches));
+            add("", d.genres);
+            add("", d.publisher.empty() ? d.company : d.publisher);
+            add("Text", d.screen);
+            add("Audio", d.audio);
+        }
     }
-    if (!chosen.platform.empty()) field("Platform: " + chosen.platform);
-    if (!chosen.edition.empty()) field("Edition: " + chosen.edition);
-    if (!chosen.region.empty()) field("Region: " + chosen.region);
-    if (!chosen.languages.empty()) field("Languages: " + chosen.languages);
-    if (!chosen.flags.empty()) field(chosen.flags);
-    if (!chosen.notes.empty()) field("Note: " + chosen.notes);
-    if (!chosen.extra.empty()) field(chosen.extra);
+    add("Platform", chosen.platform);
+    add("Edition", chosen.edition);
+    add("Region", chosen.region);
+    add("Languages", chosen.languages);
+    add("", chosen.flags);
+    add("Note", chosen.notes);
+    add("", chosen.extra);
+    for (const auto& fact : facts) {
+        if (lineY > kHintTop - 22) break;
+        r_.textFit(fact, art.x, lineY, kFontSmall, kMuted, art.w);
+        lineY += 21.0f;
+    }
     const float x = 660.0f;
     const float top = 240.0f + slide;
     r_.text(std::string(sourceName(sourceForURL(chosen.url))) + kDot + tr("GAME DETAILS"), x, top, kFontLabel,
@@ -676,15 +691,20 @@ void StoreView::drawVersionPicker(const StoreState& s)
         const int place = first + row;
         const Game& game = s.games[(*group)[place]];
         const GameText text = describe(game);
-        std::string label = sourceName(sourceForURL(game.url));
-        label += kDot + (text.version.empty() ? std::string(tr("Version not given")) : "v" + text.version);
-        for (const auto& fact : { game.region, game.languages, game.edition, game.platform, game.flags, game.notes, game.extra })
-            if (!fact.empty()) label += kDot + fact;
-        if (!game.size.empty()) {
-            if (game.size != "Size on page") label += kDot + tr(game.size);
-        }
-        settingRow(box(frame.x + 56.0f, frame.y + 120.0f + row * 70.0f, frame.w - 112.0f, 58.0f), label,
-                   withoutEmptyBrackets(latinOnly(game.title)), place == chosen);
+        const Rect entry(frame.x + 56.0f, frame.y + 118.0f + row * 70.0f, frame.w - 112.0f, 64.0f);
+        const bool focused = place == chosen;
+        ui::surface(r_, entry, kRowRadius, focused);
+        if (focused) ui::selectionReflection(r_, entry, kRowRadius, reflection_, 1.0f);
+        const Color ink = focused ? kInk : kText;
+        const Color muted = focused ? Color(kInk.r, kInk.g, kInk.b, 0.72f) : kMuted;
+        const std::string title = withoutEmptyBrackets(latinOnly(game.title));
+        r_.textFit(title, entry.x + 20.0f, entry.y + 25.0f, kFontLabel, ink, entry.w - 40.0f);
+        std::string metadata = sourceName(sourceForURL(game.url));
+        metadata += kDot + (text.version.empty() ? std::string(tr("Version not given")) : "v" + text.version);
+        for (const auto& fact : { game.size, game.region, game.languages, game.edition, game.platform, game.flags,
+                                  game.notes, game.extra })
+            if (!fact.empty() && fact != "Size on page") metadata += kDot + tr(fact);
+        r_.textFit(metadata, entry.x + 20.0f, entry.y + 51.0f, kFontSmall, muted, entry.w - 40.0f);
     }
     if (count > kShown) {
         textFitRight(std::to_string(chosen + 1) + " / " + std::to_string(count), frame.right() - 56.0f,
