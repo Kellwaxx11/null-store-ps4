@@ -86,6 +86,10 @@ The store uses **BitTorrent** to download games from peers. Speed depends on whi
 
 The interface supports English, Brazilian Portuguese, Spanish, Turkish, French and Italian. [PS4 test guide](TESTING.md)
 
+### Update the store
+
+Open **Settings** and choose **Check for updates**. The store reads the newest release of this repository and compares its `build-<number>` tag with its own build number, shown at the bottom of Settings. When a newer build exists, press **X** again: the store downloads the package, checks its size, SHA-256 and content ID, and hands it to the PS4 installer. Follow the installation in Notifications, then reopen the store. The store also checks once at startup.
+
 ## Known limitations and test status
 
 - The store groups matching listings. Titles with different names and no shared title ID can still appear separately.
