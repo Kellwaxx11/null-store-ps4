@@ -222,6 +222,7 @@ struct StoreState {
     TorrentSettings torrent;                 // the torrent client, in <data>/torrent.txt
     bool torrentSettings = false;            // its screen, opened from Settings
     int torrentSelected = 0;
+    int torrentPage = 0;                     // 0: torrent engine, 1: direct downloads
     bool debridKeyRequest = false;           // the console's keyboard asks for the key
     bool noticeStays = false;                // the notice stays until it is cleared
     bool officialArt = true; // game tiles from orbispatches.com when it has the title
@@ -871,12 +872,20 @@ struct StoreState {
             return;
         }
         if (torrentSettings) {
+            if (a == TAB_PREV || a == TAB_NEXT) {
+                torrentPage = a == TAB_NEXT ? 1 : 0;
+                torrentSelected = torrentPage == 0 ? std::min(torrentSelected, TORRENT_NO_PEERS) :
+                                                      std::max(TORRENT_DIRECT_STREAMS, torrentSelected);
+                return;
+            }
             if (a == BACK || a == SETTINGS) {
                 torrentSettings = false;
                 return;
             }
-            if (a == UP) torrentSelected = std::max(0, torrentSelected - 1);
-            if (a == DOWN) torrentSelected = std::min(TORRENT_COUNT - 1, torrentSelected + 1);
+            const int first = torrentPage == 0 ? TORRENT_ACTIVE : TORRENT_DIRECT_STREAMS;
+            const int last = torrentPage == 0 ? TORRENT_NO_PEERS : TORRENT_COUNT - 1;
+            if (a == UP) torrentSelected = std::max(first, torrentSelected - 1);
+            if (a == DOWN) torrentSelected = std::min(last, torrentSelected + 1);
             if (a == CONFIRM || ((a == LEFT || a == RIGHT) && torrentNumeric(torrentSelected))) {
                 if (a == CONFIRM) {
                     torrent.next(torrentSelected);
@@ -924,6 +933,7 @@ struct StoreState {
                     break;
                 case SETTING_TORRENT:
                     torrentSettings = true;
+                    torrentPage = 0;
                     torrentSelected = 0;
                     break;
                 case SETTING_ARTWORK:
@@ -970,7 +980,7 @@ struct StoreState {
         }
         if (tab == TAB_DOWNLOADS) {
             if (a == MANAGE) { workerMenu = true; menuChoice = 0; return; }
-            if (a == SETTINGS) { torrentSettings = true; torrentSelected = 0; return; } // OPTIONS: the torrent client
+            if (a == SETTINGS) { torrentSettings = true; torrentPage = 0; torrentSelected = 0; return; } // OPTIONS: advanced settings
             const DownloadRow* job = jobs.empty() ? nullptr : &jobs[std::min(jobSelected, int(jobs.size()) - 1)];
             const auto archive = job ? archiveProgress.find(job->id) : archiveProgress.end();
             const bool extracting = archive != archiveProgress.end() &&

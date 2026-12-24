@@ -937,7 +937,7 @@ void StoreView::drawSettings(const StoreState& s)
         { tr("Download location"), tr(s.downloadLocationName()) },
         { tr("Debrid service"), tr(debridName(s.debrid)) },
         { tr("Debrid API key"), keyText },
-        { tr("Torrent client"), tr("Upload") + std::string(" ") + tr(s.torrent.label(TORRENT_UPLOAD)) + kDot +
+        { tr("Advanced settings"), tr("Upload") + std::string(" ") + tr(s.torrent.label(TORRENT_UPLOAD)) + kDot +
                                     tr("Seeding") + std::string(" ") + tr(s.torrent.label(TORRENT_SEED)) },
         { tr("Official artwork"), s.officialArt ? tr("On  \xC2\xB7  official icons") : tr("Off  \xC2\xB7  source covers") },
         { tr("Refresh catalogue"), trMessage(s.status) },
@@ -958,14 +958,19 @@ void StoreView::drawSettings(const StoreState& s)
 
 void StoreView::drawTorrentSettings(const StoreState& s)
 {
-    const Rect frame = dialog(1160, 960, tr("Torrent client"));
+    const Rect frame = dialog(1160, 820, tr("Advanced settings"));
     const float x = frame.x + 56.0f;
     const float width = frame.w - 112.0f;
-    for (int i = 0; i < TORRENT_COUNT; ++i) {
-        settingRow(box(x, frame.y + 100.0f + static_cast<float>(i) * 60.0f, width, 52.0f), tr(torrentSetting(i).title),
+    const int first = s.torrentPage == 0 ? TORRENT_ACTIVE : TORRENT_DIRECT_STREAMS;
+    const int last = s.torrentPage == 0 ? TORRENT_NO_PEERS : TORRENT_COUNT - 1;
+    r_.textCentered(s.torrentPage == 0 ? tr("Torrent client") : tr("Direct downloads"),
+                    frame.x + frame.w * 0.5f, frame.y + 88.0f, kFontSmall, kMuted);
+    for (int i = first; i <= last; ++i) {
+        settingRow(box(x, frame.y + 126.0f + static_cast<float>(i - first) * 58.0f, width, 50.0f), tr(torrentSetting(i).title),
                    tr(s.torrent.label(i)), i == s.torrentSelected);
     }
-    dialogHints(frame, { { { Key::Cross }, tr("Change") }, { { Key::Circle }, tr("Back") } });
+    dialogHints(frame, { { { Key::L1 }, tr("Torrent client") }, { { Key::R1 }, tr("Direct downloads") },
+                         { { Key::Cross }, tr("Change") }, { { Key::Circle }, tr("Back") } });
 }
 
 void StoreView::drawLocationPicker(const StoreState& s)
