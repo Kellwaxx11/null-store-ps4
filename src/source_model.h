@@ -25,7 +25,8 @@ struct SourceShape {
 
 // Listed: a built-in site read by its shape, like a custom source.
 // Api: a built-in index that answers with JSON rows (name, info_hash, size).
-enum class SourceKind { Custom, PS4Torrent, GameTorrent, LoveGames, Listed, Api };
+// Rss: a built-in index that answers with an RSS feed of magnet links.
+enum class SourceKind { Custom, PS4Torrent, GameTorrent, LoveGames, Listed, Api, Rss };
 
 struct Source {
     std::string id;                        // slug, used for cache file names
@@ -117,6 +118,35 @@ inline const SourceTable& builtInSources() {
             s.base = "https://torrents-csv.com";
             s.listing = "/service/search?q=ps4&size=25";
             s.pageListing = "/service/search?q=ps4&size=25&after={cursor}";
+            s.maxPages = 20;
+            table.items.push_back(s);
+        }
+        {
+            // BTDigg: a DHT search engine. It counts result pages from 0 and
+            // its torrent pages carry the magnet link. It knows no seeder counts.
+            Source s;
+            s.kind = SourceKind::Listed;
+            s.id = "btdigg";
+            s.label = "BTDigg";
+            s.base = "https://btdig.com";
+            s.listing = "/search?q=ps4+pkg&p=0&order=0";
+            s.pageListing = "/search?q=ps4+pkg&p={page0}&order=0";
+            s.maxPages = 20;
+            s.shape.item = "div.one_result";
+            s.shape.title = "div.torrent_name";
+            s.shape.size = "span.torrent_size";
+            table.items.push_back(s);
+        }
+        {
+            // BT4G: a DHT search engine. Only its RSS feed is open to the
+            // console; each item is a release name with its magnet link.
+            Source s;
+            s.kind = SourceKind::Rss;
+            s.id = "bt4g";
+            s.label = "BT4G";
+            s.base = "https://bt4gprx.com";
+            s.listing = "/search?q=ps4+pkg&page=rss";
+            s.pageListing = "/search?q=ps4+pkg&page=rss&p={page}";
             s.maxPages = 20;
             table.items.push_back(s);
         }
@@ -304,8 +334,15 @@ inline std::string SourceTable::listingURL(int index, int page) const {
         size_t at = path.find(token);
         // A "{cursor}" template stays as it is: the refresh fills it from
         // the previous answer.
-        if (at == std::string::npos && path.find("{cursor}") == std::string::npos) return "";
-        if (at != std::string::npos) path.replace(at, token.size(), std::to_string(page));
+        // "{page0}" counts from 0: page 2 is 1.
+        const std::string zero = "{page0}";
+        const size_t at0 = path.find(zero);
+        if (at0 != std::string::npos) {
+            path.replace(at0, zero.size(), std::to_string(page - 1));
+        } else {
+            if (at == std::string::npos && path.find("{cursor}") == std::string::npos) return "";
+            if (at != std::string::npos) path.replace(at, token.size(), std::to_string(page));
+        }
     }
     if (!path.empty() && path[0] == '/') return origin + path;
     return origin + "/" + path;

@@ -10,7 +10,7 @@ static void expectOne(bool condition, const char* message) {
 
 int main() {
     const auto& builtins = builtInSources();
-    assert(sourceSnapshot()->items.size() == 6);
+    assert(sourceSnapshot()->items.size() == 8);
     assert(builtins.listingURL(2, 2) == "https://gametorrent.org/category/playstation-4/page/2/");
     assert(builtins.listingURL(3, 2) == "https://love-games1.net/load/igry_dlja_konsolej/igry_dlja_playstation_4/42-2");
     auto first = parseListingWith(builtins,
@@ -223,6 +223,62 @@ int main() {
             many += std::string(i ? "," : "") + "{\"infohash\":\"" + hash + "\",\"name\":\"n\"}";
         }
         assert(parseDownloadLinksWith(builtins, many + "]}", csv).size() == 10);
+    }
+    {
+        // BTDigg: listed by shape, result pages count from 0.
+        const SourceTable& all = builtInSources();
+        const int dig = all.indexForId("btdigg");
+        assert(dig > 0 && all.at(dig)->kind == SourceKind::Listed);
+        assert(all.listingURL(dig, 1) == "https://btdig.com/search?q=ps4+pkg&p=0&order=0");
+        assert(all.listingURL(dig, 2) == "https://btdig.com/search?q=ps4+pkg&p=1&order=0");
+        const std::string hash = "750dca485f53aa6180bdd487b5a6d6ff763b0f90";
+        const auto rows = parseListingWith(all,
+            "<div class=\"one_result\"><div><div class=\"torrent_name\"><a href=\"https://btdig.com/" + hash +
+            "/ghost\">Ghost of Tsushima PS4 -PSN</a></div></div><div><span class=\"torrent_files\">84</span>"
+            "<span class=\"torrent_size\">41.04 GB</span></div></div>"
+            "<div class=\"one_result\"><div class=\"torrent_name\"><a href=\"https://elsewhere.example/x\">Off</a></div></div>", dig);
+        assert(rows.size() == 1 && rows[0].title == "Ghost of Tsushima PS4 -PSN" && rows[0].size == "41.04 GB");
+        assert(rows[0].url == "https://btdig.com/" + hash + "/ghost" && all.owns(dig, rows[0].url));
+        const auto links = parseDownloadLinksWith(all,
+            "<a href=\"magnet:?xt=urn:btih:" + hash + "&amp;dn=Ghost&amp;tr=udp://t.example:80\">Magnet</a>", dig);
+        assert(links.size() == 1 && links[0].url == "magnet:?xt=urn:btih:" + hash + "&dn=Ghost&tr=udp://t.example:80");
+
+        // BT4G: an RSS feed; games only, found again by name.
+        const int b4 = all.indexForId("bt4g");
+        assert(b4 > 0 && all.at(b4)->kind == SourceKind::Rss);
+        assert(all.listingURL(b4, 1) == "https://bt4gprx.com/search?q=ps4+pkg&page=rss");
+        assert(all.listingURL(b4, 3) == "https://bt4gprx.com/search?q=ps4+pkg&page=rss&p=3");
+        const std::string one = "magnet:?xt=urn:btih:d824208344f8378100096b273d6fb9a4c1b30668";
+        const std::string feed =
+            "<?xml version=\"1.0\"?><rss><channel><title>ps4</title><link>https://bt4gprx.com</link>"
+            "<item><title>Dragons.Crown.Pro.PS4-DUPLEX</title><link>" + one + "&amp;dn=Dragons&amp;tr=udp%3A%2F%2Ft.example%3A80</link>"
+            "<description><![CDATA[Dragons.Crown.Pro.PS4-DUPLEX<br>5.52GB<br>Archive file<br>d8]]></description></item>"
+            "<item><title>wipeout-omega-collection-ps4-pc-port</title><link>" + one + "1</link></item>"
+            "<item><title>Some.Movie.2020</title><link>" + one + "2</link></item>"
+            "<item><title>Gang.Beast.PS4</title><link>https://bt4gprx.com/not-a-magnet</link></item>"
+            "<item><title>Dragons.Crown.Pro.PS4-DUPLEX</title><link>" + one + "&amp;dn=Again</link></item>"
+            "<item><title>Broken.PS4</title><link>" + one;
+        const auto games = parseListingWith(all, feed, b4);
+        assert(games.size() == 1 && games[0].title == "Dragons.Crown.Pro.PS4-DUPLEX" && games[0].size == "5.52 GB");
+        assert(games[0].url == "https://bt4gprx.com/search?q=Dragons.Crown.Pro.PS4-DUPLEX&page=rss" && all.owns(b4, games[0].url));
+        const auto magnets = parseDownloadLinksWith(all, feed, b4);
+        assert(magnets.size() == 1 && magnets[0].url == one + "&dn=Dragons&tr=udp%3A%2F%2Ft.example%3A80");
+        assert(magnets[0].title.find("5.52 GB") != std::string::npos);
+        assert(parseListingWith(all, "<html>blocked</html>", b4).empty() && parseDownloadLinksWith(all, "", b4).empty());
+        assert(rssSize("x<br>805.9MB<br>y") == "805.9 MB" && rssSize("x") == "" && rssSize("x<br>Archive") == "");
+    }
+    {
+        // One torrent linked twice: one link with the trackers of both.
+        std::vector<TorrentLink> links = {
+            {"A", "magnet:?xt=urn:btih:ABCDEF0123456789ABCDEF0123456789ABCDEF01&dn=A&tr=udp%3A%2F%2Fone&tr=udp%3A%2F%2Ftwo"},
+            {"File", "https://example.org/a.torrent"},
+            {"B", "magnet:?xt=urn:btih:abcdef0123456789abcdef0123456789abcdef01&tr=udp%3A%2F%2Ftwo&tr=udp%3A%2F%2Fthree&dn=B"},
+            {"C", "magnet:?xt=urn:btih:1111111111111111111111111111111111111111&tr=udp%3A%2F%2Fone"},
+            {"File", "https://example.org/a.torrent"}};
+        mergeMagnetTrackers(links);
+        assert(links.size() == 4 && links[0].title == "A" && links[2].title == "C" && links[3].title == "File");
+        assert(links[0].url == "magnet:?xt=urn:btih:ABCDEF0123456789ABCDEF0123456789ABCDEF01&dn=A&tr=udp%3A%2F%2Fone&tr=udp%3A%2F%2Ftwo&tr=udp%3A%2F%2Fthree");
+        assert(::magnetHash("https://example.org/btih:x") == "" && ::magnetHash("magnet:?dn=x") == "");
     }
     std::cout << "Source model, generic listing, download detection, JSON round trip and rejection paths passed.\n";
 }

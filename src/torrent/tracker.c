@@ -399,9 +399,15 @@ static void tracker_host(const char *url, char out[64]) {
     out[n] = 0;
 }
 int tr_setup_trackers(torrent_t *t, int priv) {
+    /* Public trackers that answered a real announce on 2026-12-25, busiest first.
+       A dead one costs the UDP thread about ten seconds, so the list stays short. */
     static const char *defaults[] = {"udp://tracker.opentrackr.org:1337/announce", "udp://open.stealth.si:80/announce",
                                      "udp://tracker.torrent.eu.org:451/announce",
-                                     "udp://exodus.desync.com:6969/announce", "udp://open.demonii.com:1337/announce"};
+                                     "udp://open.tracker.cl:1337/announce", "udp://open.demonii.com:1337/announce",
+                                     "udp://explodie.org:6969/announce", "udp://tracker-udp.gbitt.info:80/announce",
+                                     "udp://tracker.theoks.net:6969/announce", "udp://tracker.filemail.com:6969/announce",
+                                     "udp://tracker.gmi.gd:6969/announce", "udp://tracker.startwork.cv:1337/announce",
+                                     "udp://tracker.bittor.pw:1337/announce"};
     size_t nd = sizeof defaults / sizeof defaults[0];
 #ifdef PORTAL_HOST
     nd = 0;

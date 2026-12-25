@@ -171,7 +171,8 @@ void CatalogRefresh::run()
             continue;
         }
         const auto& provider = *sources->at(source);
-        const bool builtIn = provider.kind != SourceKind::Custom && provider.kind != SourceKind::Listed && provider.kind != SourceKind::Api;
+        const bool builtIn = provider.kind != SourceKind::Custom && provider.kind != SourceKind::Listed && provider.kind != SourceKind::Api &&
+                             provider.kind != SourceKind::Rss;
         int pages = builtIn ? 1 : provider.maxPages;
         bool ok = true;
         std::vector<Game> part;
