@@ -275,6 +275,8 @@ int tr_swarm(torrent_t *t) {
             }
             if (c->state == PS_HANDSHAKE && now - c->last_recv > 10000) {
                 stats.hs_fail++;
+                if (!c->incoming && !c->use_mse && !c->rlen)
+                    c->mse_hint = 1; // a peer that wants encryption stays silent on a plain handshake
                 tr_conn_kill(c, K_FAIL, "handshake timed out after 10s without data");
                 continue;
             }

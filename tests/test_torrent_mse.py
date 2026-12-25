@@ -94,6 +94,13 @@ class EncryptedSeed(socketserver.BaseRequestHandler):
             if first == b'\x13BitTorrent protocol':
                 server.plain_attempts += 1
                 if not server.plain_ok:
+                    if server.silent:  # many clients just ignore a plain handshake
+                        sock.settimeout(30)
+                        try:
+                            sock.recv(1 << 16)
+                            sock.recv(1 << 16)
+                        except OSError:
+                            pass
                     return  # clients that insist on encryption simply hang up
                 hs = first + base.exact(sock, 48)
                 sock.sendall(bittorrent_handshake(server.ihash))
@@ -143,6 +150,7 @@ class Mse(unittest.TestCase):
         server.payload, server.plen, server.ihash, server.requested = payload, plain_server.plen, info_hash, []
         server.plain_ok = options.get('plain_ok', False)
         server.choose_plain = options.get('choose_plain', False)
+        server.silent = options.get('silent', False)
         server.plain_attempts = server.encrypted_connections = 0
         server.selected = []
         threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -166,6 +174,14 @@ class Mse(unittest.TestCase):
         self.assertGreaterEqual(server.encrypted_connections, 1)
         self.assertEqual(set(server.selected), {2})
         self.assertIn('encryption handshake done (RC4)', result.stderr)
+
+    def test_peer_that_ignores_a_plain_handshake_is_retried_with_encryption(self):
+        folder, meta, tracker, server, payload = self.fixture(silent=True)
+        result = self.run_engine(folder, meta, tracker)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual((folder / 'out/generated-sample.bin').read_bytes(), payload)
+        self.assertGreaterEqual(server.plain_attempts, 1, 'plaintext is tried first')
+        self.assertGreaterEqual(server.encrypted_connections, 1)
 
     def test_plaintext_payload_after_the_key_exchange(self):
         folder, meta, tracker, server, payload = self.fixture(choose_plain=True)
