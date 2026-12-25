@@ -146,7 +146,8 @@ class Magnets(unittest.TestCase):
             self.assertEqual((p / 'out/generated-sample.bin').read_bytes(), self.payload)
             self.assertSavedTorrent(meta)
             self.assertEqual(plain.metadata_requests, [])
-            self.assertEqual(refuser.metadata_requests, [0])
+            # The lookup workers run in parallel: the good peer may answer before the refuser is asked at all.
+            self.assertIn(refuser.metadata_requests, ([], [0]))
 
     def test_log_names_why_each_peer_failed(self):
         with tempfile.TemporaryDirectory() as d:
