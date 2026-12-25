@@ -407,10 +407,20 @@ bool ArchiveExtractor::enqueue(int jobId, const std::string& directory, int mode
         !downloadDirectoryChain(directory))
         return false;
 
+    const bool archivesPresent = !collectArchiveSets(root_, directory, jobId).empty();
     pthread_mutex_lock(&mutex_);
-    if (jobs_.count(jobId)) {
-        pthread_mutex_unlock(&mutex_);
-        return true;
+    auto existing = jobs_.find(jobId);
+    if (existing != jobs_.end()) {
+        const ArchiveProgress& progress = existing->second->progress;
+        const bool running = progress.state == ArchiveState::Queued || progress.state == ArchiveState::Extracting ||
+                             progress.state == ArchiveState::Paused;
+        if (running ||
+            (progress.state == ArchiveState::Complete && (progress.entriesTotal != 0 || !archivesPresent)) ||
+            !archivesPresent) {
+            pthread_mutex_unlock(&mutex_);
+            return true;
+        }
+        jobs_.erase(existing);
     }
 
     auto job = std::make_shared<Job>();
@@ -422,7 +432,12 @@ bool ArchiveExtractor::enqueue(int jobId, const std::string& directory, int mode
         job->progress.state = ArchiveState::Failed;
         job->progress.error = "Could not read extraction progress.";
     } else if (saved.complete) {
-        job->progress.state = ArchiveState::Complete;
+        if (archivesPresent && saved.completedEntries.empty()) {
+            job->progress.state = ArchiveState::Queued;
+            pending_.push_back(jobId);
+        } else {
+            job->progress.state = ArchiveState::Complete;
+        }
     } else if (saved.cancelled) {
         job->progress.state = ArchiveState::Cancelled;
     } else {

@@ -446,8 +446,18 @@ void Application::handleRequests()
         ui.installScanRequest = false;
         if (!installerReady_) installerReady_ = installer_->start();
         if (installerReady_) {
-            installer_->scan(ui.installJob, ui.installPath, ui.torrent.choice[TORRENT_EXTRACT_ARCHIVES] != 0);
             ui.archiveFiles = scanArchiveFiles(data_, ui.installJob, ui.installPath);
+            // A saved external output path can go stale after a storage remount.
+            // The default per-job folder is also app-managed and safe to scan.
+            const std::string fallback = defaultDownloadDir(data_, ui.installJob);
+            if (ui.archiveFiles.empty() && fallback != ui.installPath) {
+                auto fallbackArchives = scanArchiveFiles(data_, ui.installJob, fallback);
+                if (!fallbackArchives.empty()) {
+                    ui.installPath = fallback;
+                    ui.archiveFiles = fallbackArchives;
+                }
+            }
+            installer_->scan(ui.installJob, ui.installPath, ui.torrent.choice[TORRENT_EXTRACT_ARCHIVES] != 0);
         } else {
             ui.installLoading = false;
             ui.installError = "Installer worker could not start. Restart NULL_store.";
