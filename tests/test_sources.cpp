@@ -105,6 +105,14 @@ int main() {
     expectOne(!parseSourcesJSON("{", empty, error), "truncated JSON rejected");
     expectOne(!parseSourcesJSON("{\"sources\":{}}", empty, error), "non-array sources rejected");
     expectOne(!parseSourcesJSON("{\"sources\":[{\"base\":\"http://x.test\",\"shape\":{\"item\":\".c\"}}]}", empty, error), "http base rejected");
+    expectOne(parseSourcesJSON("{\"sources\":[{\"id\":\"local\",\"label\":\"Local bridge\",\"base\":\"http://192.168.1.40:8099\",\"shape\":{\"item\":\".card\"}}]}", empty, error), "private LAN HTTP source accepted");
+    expectOne(empty.items.size() == 1, "local HTTP source parsed");
+    replaceSources(empty);
+    expectOne(sourceForURL("http://192.168.1.40:8099/secret/rt/games/") == 1, "private HTTP source URLs are owned");
+    expectOne(sourceForURL("https://192.168.1.40:8099/secret/rt/games/") == 0, "HTTP source does not accept HTTPS alias");
+    expectOne(!parseSourcesJSON("{\"sources\":[{\"base\":\"http://8.8.8.8\",\"shape\":{\"item\":\".c\"}}]}", empty, error), "public HTTP source rejected");
+    expectOne(!parseSourcesJSON("{\"sources\":[{\"base\":\"http://localhost:8099\",\"shape\":{\"item\":\".c\"}}]}", empty, error), "console-localhost source rejected");
+    replaceSources(table);
     expectOne(!parseSourcesJSON("{\"sources\":[{\"base\":\"https://x.test\"}]}", empty, error), "missing shape rejected");
     expectOne(parseSourcesJSON("{\"sources\":[]}", empty, error), "empty source list allowed");
     expectOne(empty.items.empty(), "empty table stays empty");

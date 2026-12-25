@@ -121,6 +121,41 @@ inline std::string urlOrigin(const std::string& url) {
     return end == std::string::npos ? url : url.substr(0, end);
 }
 
+inline bool localHttpHost(std::string host) {
+    for (char& c : host) c = (char)tolower((unsigned char)c);
+    if (host.find('@') != std::string::npos || host.empty()) return false;
+    // HTTP is accepted only for literal private/loopback IPv4 addresses.
+    const auto colon = host.rfind(':');
+    if (colon != std::string::npos) {
+        if (host.find(':') != colon) return false; // no unbracketed IPv6
+        host.resize(colon);
+    }
+    unsigned octets[4] = {};
+    size_t pos = 0;
+    for (int i = 0; i < 4; ++i) {
+        if (pos >= host.size() || !isdigit((unsigned char)host[pos])) return false;
+        unsigned value = 0;
+        while (pos < host.size() && isdigit((unsigned char)host[pos])) {
+            value = value * 10 + (unsigned)(host[pos++] - '0');
+            if (value > 255) return false;
+        }
+        octets[i] = value;
+        if (i < 3) {
+            if (pos >= host.size() || host[pos++] != '.') return false;
+        }
+    }
+    if (pos != host.size()) return false;
+    return octets[0] == 10 || octets[0] == 127 ||
+           (octets[0] == 172 && octets[1] >= 16 && octets[1] <= 31) ||
+           (octets[0] == 192 && octets[1] == 168) ||
+           (octets[0] == 169 && octets[1] == 254);
+}
+
+inline bool supportedSourceOrigin(const std::string& origin) {
+    if (origin.compare(0, 8, "https://") == 0) return !urlHost(origin).empty();
+    return origin.compare(0, 7, "http://") == 0 && localHttpHost(urlHost(origin));
+}
+
 inline std::string trimmedOrigin(std::string base) {
     while (!base.empty() && base.back() == '/') base.pop_back();
     for (char& c : base) c = (char)tolower((unsigned char)c);
@@ -159,10 +194,14 @@ inline int stableGameId(const std::string& url) {
 }
 
 inline int SourceTable::indexForURL(const std::string& url) const {
-    if (url.compare(0, 8, "https://") != 0) return 0;
+    const bool https = url.compare(0, 8, "https://") == 0;
+    const bool http = url.compare(0, 7, "http://") == 0;
+    if (!https && !http) return 0;
     std::string host = urlHost(url);
     for (size_t i = 0; i < items.size(); ++i) {
         if (!items[i].enabled) continue;
+        const bool sourceHttps = items[i].base.compare(0, 8, "https://") == 0;
+        if (sourceHttps != https) continue;
         if (sameHost(host, urlHost(items[i].base))) return (int)i + 1;
     }
     return 0;
@@ -208,7 +247,11 @@ inline std::string SourceTable::listingURL(int index, int page) const {
 
 inline std::string SourceTable::resolve(int index, const std::string& reference) const {
     if (reference.empty()) return "";
-    if (reference.compare(0, 2, "//") == 0) return "https:" + reference;
+    if (reference.compare(0, 2, "//") == 0) {
+        const auto origin = this->origin(index);
+        const auto colon = origin.find(':');
+        return colon == std::string::npos ? std::string() : origin.substr(0, colon + 1) + reference;
+    }
     if (reference.find("://") != std::string::npos) return reference;
     std::string origin = this->origin(index);
     if (origin.empty()) return "";

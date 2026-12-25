@@ -366,7 +366,10 @@ inline bool sourceFromJSON(const JValue& value, Source& source, std::string& err
     source.maxPages = value.integer("maxPages", 20);
     source.enabled = value.boolean("enabled", true);
     if (source.id.empty()) source.id = sourceSlug(source.label);
-    if (source.base.compare(0, 8, "https://") != 0) { error = "base must start with https://"; return false; }
+    if (!supportedSourceOrigin(source.base)) {
+        error = "use HTTPS, or HTTP for a private LAN address";
+        return false;
+    }
     if (urlHost(source.base).empty()) { error = "base has no host"; return false; }
     if (source.id.empty()) { error = "id and label are both empty"; return false; }
     if (source.maxPages < 1) source.maxPages = 1;

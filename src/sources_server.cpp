@@ -79,7 +79,7 @@ button.ghost{background:#1f4436;color:#e8f5ee}
 <h2>Your additional sources</h2><div class="card" id="list"></div>
 <div class="card">
   <label>Name</label><input id="label" placeholder="My store">
-  <label>Site address</label><input id="base" placeholder="https://games.example.org">
+  <label>Site address</label><input id="base" placeholder="https://games.example.org or http://192.168.1.40:8099">
   <label>Listing path for page 1</label><input id="listing" placeholder="/games/">
   <label>Listing path for later pages (optional)</label><input id="pageListing" placeholder="/games/page/{page}/">
   <label>Card element</label><input id="item" placeholder="article.card">
