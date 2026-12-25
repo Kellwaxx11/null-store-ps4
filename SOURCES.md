@@ -24,7 +24,7 @@ The phone page writes the same file, so both routes mix freely. This file stores
     {
       "id": "example",
       "label": "Example Store",
-      "base": "https://games.example.org",
+      "base": "http://yazan-minipc.local:8099",
       "listing": "/games/",
       "pageListing": "/games/page/{page}/",
       "maxPages": 20,
@@ -47,7 +47,7 @@ The phone page writes the same file, so both routes mix freely. This file stores
 |---|---|
 | `id` | Short slug. Names the cache file, so keep it stable. |
 | `label` | Name shown in the console UI. |
-| `base` | Site origin. Must be `https://`. A port is allowed. |
+| `base` | Site origin. Use HTTPS, or HTTP for a private IPv4 address or a `.local` hostname. A port is allowed. |
 | `listing` | Path of listing page 1, resolved against `base`. |
 | `pageListing` | Path template for later pages; `{page}` is replaced. Omit it for single-page sources. |
 | `maxPages` | Hard stop, default 20. The scan also stops at the first empty page. |
@@ -71,6 +71,7 @@ descendant or pseudo selectors.
 - Responses are not decompressed, so a server that ignores `Accept-Encoding: identity`
   cannot be parsed.
 - Redirects are followed up to six hops.
+- Plain HTTP sources are accepted only for private IPv4 addresses and `.local` hostnames. Use the host computer's LAN name or IP, not `localhost` (that would point back to the PS4).
 - A game id is derived from its page URL, so it survives restarts and reordering.
 - Downloads need a `.torrent` file. Magnet links are not supported.
 
@@ -80,7 +81,7 @@ Press **Test** on the phone page: it fetches page 1 and reports how many cards m
 a wrong selector shows up as `0 games found` before you save anything.
 
 On the console, choose **Settings → Refresh catalogue** and watch the status line. `0 updated / 0 cached / 1 failed` with an empty
-library means the page was fetched but no card matched `shape.item`, or the URL was not
-`https://` on that host. A working source reports `1 updated` and fills the grid.
+library means the page was fetched but no card matched `shape.item`, or the URL did not
+match the source host and allowed scheme. A working source reports `1 updated` and fills the grid.
 
 Only add sources you are allowed to use, and respect each site's terms.

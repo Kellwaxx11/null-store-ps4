@@ -124,11 +124,25 @@ inline std::string urlOrigin(const std::string& url) {
 inline bool localHttpHost(std::string host) {
     for (char& c : host) c = (char)tolower((unsigned char)c);
     if (host.find('@') != std::string::npos || host.empty()) return false;
-    // HTTP is accepted only for literal private/loopback IPv4 addresses.
+    // HTTP is accepted only for private/loopback IPv4 addresses and mDNS
+    // names in the reserved .local namespace.
     const auto colon = host.rfind(':');
     if (colon != std::string::npos) {
         if (host.find(':') != colon) return false; // no unbracketed IPv6
         host.resize(colon);
+    }
+    if (host.size() > 6 && host.compare(host.size() - 6, 6, ".local") == 0) {
+        bool labelStart = true;
+        for (char c : host) {
+            if (c == '.') {
+                if (labelStart) return false;
+                labelStart = true;
+            } else if (isalnum((unsigned char)c) || c == '-') {
+                if (labelStart && c == '-') return false;
+                labelStart = false;
+            } else return false;
+        }
+        return !labelStart && host[host.size() - 7] != '-';
     }
     unsigned octets[4] = {};
     size_t pos = 0;

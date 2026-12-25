@@ -12,6 +12,7 @@
 // name is kept for SNI, the certificate check and the Host header.
 
 #include "network_ps4.h"
+#include "source_model.h"
 
 #include "core/Platform.h"
 #include "net/Socket.h"
@@ -58,6 +59,7 @@ struct Addresses {
     uint32_t ip[4];
     int count = 0;    // public addresses found
     bool tried = false;
+    bool allowPrivate = false;
     uint64_t until = 0; // process microseconds; 0 = not cached
 };
 
@@ -97,6 +99,15 @@ bool publicIp(uint32_t address)
     return b[0] != 0 && b[0] != 10 && b[0] != 127 && b[0] < 224 &&
         !(b[0] == 169 && b[1] == 254) && !(b[0] == 172 && b[1] >= 16 && b[1] <= 31) &&
         !(b[0] == 192 && b[1] == 168) && !(b[0] == 100 && b[1] >= 64 && b[1] <= 127);
+}
+
+bool privateIp(uint32_t address)
+{
+    const auto* b = reinterpret_cast<const uint8_t*>(&address);
+    return b[0] == 10 || b[0] == 127 ||
+        (b[0] == 169 && b[1] == 254) ||
+        (b[0] == 172 && b[1] >= 16 && b[1] <= 31) ||
+        (b[0] == 192 && b[1] == 168);
 }
 
 bool publicIpv4Text(const char* text, uint32_t* out)
@@ -191,7 +202,7 @@ bool dnsRaw(uint32_t server, const char* host, uint32_t* ip)
 
 // Resolves `host` into up to `limit` public addresses. `bypass` says whether
 // the public fallback servers may be asked when the system resolver fails.
-int resolveHost(const char* host, uint32_t* out, int limit, bool bypass)
+int resolveHost(const char* host, uint32_t* out, int limit, bool bypass, bool allowPrivate)
 {
     if (strlen(host) >= sizeof cache[0].host) {
         return 0;
@@ -199,7 +210,8 @@ int resolveHost(const char* host, uint32_t* out, int limit, bool bypass)
     uint64_t now = dusk::platform::nowMicros();
     pthread_mutex_lock(&dnsMutex);
     for (int i = 0; i < 32; i++) {
-        if (cache[i].host[0] && !strcmp(cache[i].host, host) && cache[i].until > now) {
+        if (cache[i].host[0] && !strcmp(cache[i].host, host) &&
+            cache[i].allowPrivate == allowPrivate && cache[i].until > now) {
             const int count = cache[i].count < limit ? cache[i].count : limit;
             for (int k = 0; k < count; k++) {
                 out[k] = cache[i].ip[k];
@@ -220,7 +232,7 @@ int resolveHost(const char* host, uint32_t* out, int limit, bool bypass)
         if (result < 0) {
             result = sceNetResolverStartNtoa(resolver, host, &address, 5, 2, 0);
         }
-        if (result >= 0 && publicIp(address.s_addr) && found < limit) {
+        if (result >= 0 && (publicIp(address.s_addr) || (allowPrivate && privateIp(address.s_addr))) && found < limit) {
             out[found++] = address.s_addr;
         }
         pthread_mutex_unlock(&resolveMutex);
@@ -244,6 +256,7 @@ int resolveHost(const char* host, uint32_t* out, int limit, bool bypass)
     }
     entry.count = found;
     entry.tried = true;
+    entry.allowPrivate = allowPrivate;
     entry.until = ttl;
     pthread_mutex_unlock(&dnsMutex);
     return found ? found : -1;
@@ -593,7 +606,11 @@ bool exchangeOnce(const dusk::net::Url& url, const Exchange& ex, const std::func
     if (dusk::net::parseIpv4(url.host, addresses[0])) {
         count = 1;
     } else {
-        count = resolveHost(url.host.c_str(), addresses, 4, true);
+        std::string origin = url.scheme + "://" + url.host;
+        if ((url.scheme == "http" && url.port != 80) || (url.scheme == "https" && url.port != 443))
+            origin += ":" + std::to_string(url.port);
+        const bool localHttpSource = url.scheme == "http" && sourceURL(origin + "/");
+        count = resolveHost(url.host.c_str(), addresses, 4, !localHttpSource, localHttpSource);
     }
     if (count <= 0) {
         why = "dns_unavailable";

@@ -112,6 +112,12 @@ int main() {
     expectOne(sourceForURL("https://192.168.1.40:8099/secret/rt/games/") == 0, "HTTP source does not accept HTTPS alias");
     expectOne(!parseSourcesJSON("{\"sources\":[{\"base\":\"http://8.8.8.8\",\"shape\":{\"item\":\".c\"}}]}", empty, error), "public HTTP source rejected");
     expectOne(!parseSourcesJSON("{\"sources\":[{\"base\":\"http://localhost:8099\",\"shape\":{\"item\":\".c\"}}]}", empty, error), "console-localhost source rejected");
+    expectOne(parseSourcesJSON("{\"sources\":[{\"id\":\"local-mdns\",\"label\":\"Local bridge\",\"base\":\"http://yazan-minipc.local:8099\",\"shape\":{\"item\":\".card\"}}]}", empty, error), "private .local HTTP source accepted");
+    replaceSources(empty);
+    expectOne(sourceForURL("http://yazan-minipc.local:8099/secret/rt/games/") == 1, ".local HTTP source URLs are owned");
+    expectOne(sourceSnapshot()->resolve(1, "//yazan-minipc.local:8099/secret/rt/games/") ==
+              "http://yazan-minipc.local:8099/secret/rt/games/", ".local source keeps HTTP for protocol-relative links");
+    expectOne(!parseSourcesJSON("{\"sources\":[{\"base\":\"http://yazan-minipc.loca:8099\",\"shape\":{\"item\":\".c\"}}]}", empty, error), "incomplete .local hostname rejected");
     replaceSources(table);
     expectOne(!parseSourcesJSON("{\"sources\":[{\"base\":\"https://x.test\"}]}", empty, error), "missing shape rejected");
     expectOne(parseSourcesJSON("{\"sources\":[]}", empty, error), "empty source list allowed");
