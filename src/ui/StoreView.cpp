@@ -582,8 +582,15 @@ void StoreView::drawGamePage(StoreState& s, float amount)
         } else {
             if (d.seeds >= 0) add("Seeds", std::to_string(d.seeds));
             if (d.leeches >= 0) add("Leechers", std::to_string(d.leeches));
-            add("", d.genres);
-            add("", d.publisher.empty() ? d.company : d.publisher);
+            add("Disc code", d.titleId);
+            add("Version", d.version);
+            add("Minimum firmware", d.firmware);
+            add("Region", d.region);
+            add("Genre", d.genres);
+            add("Developer", d.developer);
+            add("Publisher", d.publisher.empty() ? d.company : d.publisher);
+            add("Year", d.year);
+            add("Size", d.size);
             add("Text", d.screen);
             add("Audio", d.audio);
         }
@@ -642,7 +649,13 @@ void StoreView::drawGamePage(StoreState& s, float amount)
     ui::pillButton(r_, download, action, kFontBody, downloadFocused);
     if (!downloadReady) r_.popOpacity();
 
-    const float mediaY = std::max(buttonY + 116.0f, 660.0f);
+    float mediaY = std::max(buttonY + 116.0f, 660.0f);
+    if (detail != s.listingDetails.end() && !detail->second.description.empty()) {
+        const float descriptionY = buttonY + 92.0f;
+        r_.text(tr("Description"), x, descriptionY, kFontLabel, kText);
+        r_.textLines(detail->second.description, x, descriptionY + 28.0f, kFontSmall, kMuted, 1150.0f, 8);
+        mediaY = std::max(mediaY, descriptionY + 205.0f);
+    }
     if (s.officialArt && !s.mediaCount() && art_.loadingMedia(text.titleId)) {
         spinner(x + 13, mediaY - 6, 10);
         r_.text(tr("Loading media…"), x + 43, mediaY, kFontLabel, kMuted);

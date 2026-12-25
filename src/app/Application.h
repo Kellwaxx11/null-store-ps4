@@ -80,6 +80,8 @@ private:
     uint64_t downloadVersion_ = 0;
     ListingLookup lookup_;
     std::set<std::string> sizeAttempts_, detailAttempts_;
+    bool detailWasOpen_ = false;
+    std::string detailPageUrl_;
     uint64_t nextLookup_ = 0, nextSetupAddressCheck_ = 0;
     void updateDetails(bool refreshed);
     uint64_t installVersion_ = 0;

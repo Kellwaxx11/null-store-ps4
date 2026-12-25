@@ -1,5 +1,6 @@
 #define PORTAL_HOST
 #include "../src/sources.h"
+#include "../src/game_details.h"
 #include <cassert>
 #include <iostream>
 
@@ -33,6 +34,18 @@ int main() {
     expectOne(table.items[0].id == "example", "slug kept");
     expectOne(table.items[0].shape.imageAttributes.size() == 2, "image attribute defaults kept");
     expectOne(table.items[0].shape.blocked.size() == 1, "blocked rule parsed");
+    replaceSources(table);
+
+    auto details = parseListingDetails(
+        R"(<meta name="nullstore-description" content="A translated game description."><meta name="nullstore-field" data-label="Version" content="1.02"><meta name="nullstore-field" data-label="Size" content="8.84 GB">)", 1);
+    expectOne(details.description == "A translated game description." && details.version == "1.02" &&
+              details.fields.size() == 2, "custom source exposes translated description and fields");
+    replaceSources(builtins);
+    auto builtInDetails = parseListingDetails(
+        R"(<b>Версия игры:</b> 1.20<br><b>Код диска:</b> CUSA27305<br><b>Язык интерфейса:</b> Английский<br><b>Описание:</b><p>First paragraph.</p><p>Second paragraph.</p><b>Дополнительная информация:</b> Credits)", 3);
+    expectOne(builtInDetails.version == "1.20" && builtInDetails.titleId == "CUSA27305" &&
+              builtInDetails.screen == "English" && builtInDetails.description == "First paragraph. Second paragraph.",
+              "built-in Love Games details include fields and full description");
     replaceSources(table);
 
     auto bridged = parseListingWith(table,

@@ -710,6 +710,10 @@ void Application::syncWorkers()
 void Application::updateDetails(bool refreshed)
 {
     auto& ui = *ui_;
+    if (!ui.detail) {
+        detailWasOpen_ = false;
+        detailPageUrl_.clear();
+    }
     std::string url;
     ListingDetails facts;
     if (lookup_.take(url, facts) && !facts.empty()) {
@@ -729,6 +733,12 @@ void Application::updateDetails(bool refreshed)
     nextLookup_ = now + 500000;
     if (ui.detail) {
         const auto* game = ui.variant();
+        if (game && (!detailWasOpen_ || detailPageUrl_ != game->url)) {
+            if (detailWasOpen_ && !detailPageUrl_.empty()) detailAttempts_.erase(detailPageUrl_);
+            detailWasOpen_ = true;
+            detailPageUrl_ = game->url;
+            detailAttempts_.erase(game->url);
+        }
         if (game && !detailAttempts_.count(game->url) && lookup_.start(*game, true, data_ + "/game-sizes"))
             detailAttempts_.insert(game->url);
         return;
