@@ -108,6 +108,9 @@ void UpdateCheck::run(bool install, bool announce) {
     portalNetworkTrace("update check: running=%d newest=%d bytes=%llu", NULLSTORE_BUILD, release.build,
                        static_cast<unsigned long long>(release.bytes));
     if (release.build <= NULLSTORE_BUILD) {
+        // The saved package of this or an older build is of no more use.
+        unlink("/data/pkg/NULL_store-update.pkg");
+        unlink("/data/pkg/NULL_store-update.pkg.part");
         finish("Up to date  \xC2\xB7  build " + std::to_string(NULLSTORE_BUILD), false);
         return;
     }

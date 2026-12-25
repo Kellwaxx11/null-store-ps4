@@ -7,6 +7,7 @@
 #include "core/Log.h"
 #include "providers.h"
 #include "sony_art.h"
+#include "network_ps4.h"
 #include "ui/GameText.h"
 #include "ui/OfficialArt.h"
 
@@ -364,6 +365,7 @@ void CoverCache::setOfficialArt(bool on)
 void CoverCache::enableDownloads(Fetch fetch)
 {
 #ifndef NS_HOST
+    sony::lastStatus = portalNetworkLastStatus;
     if (!fetch || fetch_ || !shared_->decoding) {
         return;
     }
@@ -512,7 +514,10 @@ void CoverCache::fetchAll(const Request& request) const
     const bool useOfficial = shared_->official;
     shared_->unlock();
     std::string titleId = useOfficial ? titleIdOf(request) : std::string(kNoTitleId);
-    if (titleId.empty() && sourceURL(request.pageUrl)) {
+    // The page of a torrent index names no title ID; do not read it.
+    const auto table = sourceSnapshot();
+    const Source* pageSource = table->at(table->indexForURL(request.pageUrl));
+    if (titleId.empty() && sourceURL(request.pageUrl) && !(pageSource && pageSource->index)) {
         std::string page;
         if (fetch_(request.pageUrl, page, kMaxPageBytes, "")) {
             titleId = findPs4TitleId(page);
@@ -566,6 +571,8 @@ void CoverCache::fetchAll(const Request& request) const
                 if (!background.empty() && !official::fileExists(folder + "/pic0.txt")) {
                     writeFile(folder + "/pic0.txt", background + "\n");
                 }
+            } else if (available && portalNetworkLastStatus() == 404) {
+                siteNamedNone = true; // the site knows no such title
             } else if (available && std::chrono::steady_clock::now() - started >= std::chrono::seconds(5)) {
                 shared_->lock();
                 shared_->retryArtworkSite = std::chrono::steady_clock::now() + std::chrono::seconds(45);

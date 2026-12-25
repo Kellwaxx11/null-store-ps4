@@ -36,6 +36,13 @@ struct Source {
     std::string pageListing;               // path template for page N, "{page}"
     int maxPages = 20;
     bool enabled = true;
+    // A torrent index: its game pages hold no picture, title ID or size
+    // that the listing does not have, so the store does not read them.
+    bool index = false;
+    int pageDelayMs = 350;                 // pause between two listing pages
+    // Searches to run instead of pages: page N puts queries[N-1] in the
+    // "{query}" token of the listing path.
+    std::vector<std::string> queries;
     SourceShape shape;
     SourceKind kind = SourceKind::Custom;
 };
@@ -102,6 +109,7 @@ inline const SourceTable& builtInSources() {
             Source s;
             s.kind = SourceKind::Api;
             s.id = "piratebay";
+            s.index = true;
             s.label = "The Pirate Bay";
             s.base = "https://apibay.org";
             s.listing = "/q.php?q=ps4&cat=403";
@@ -114,6 +122,7 @@ inline const SourceTable& builtInSources() {
             Source s;
             s.kind = SourceKind::Api;
             s.id = "torrentscsv";
+            s.index = true;
             s.label = "Torrents-CSV";
             s.base = "https://torrents-csv.com";
             s.listing = "/service/search?q=ps4&size=25";
@@ -131,7 +140,11 @@ inline const SourceTable& builtInSources() {
             s.base = "https://btdig.com";
             s.listing = "/search?q=ps4+pkg&p=0&order=0";
             s.pageListing = "/search?q=ps4+pkg&p={page0}&order=0";
-            s.maxPages = 20;
+            // The site answers with a CAPTCHA page (HTTP 200) after about 60
+            // requests in a short time: few pages, read slowly.
+            s.maxPages = 10;
+            s.pageDelayMs = 1500;
+            s.index = true;
             s.shape.item = "div.one_result";
             s.shape.title = "div.torrent_name";
             s.shape.size = "span.torrent_size";
@@ -145,9 +158,14 @@ inline const SourceTable& builtInSources() {
             s.id = "bt4g";
             s.label = "BT4G";
             s.base = "https://bt4gprx.com";
-            s.listing = "/search?q=ps4+pkg&page=rss";
-            s.pageListing = "/search?q=ps4+pkg&page=rss&p={page}";
-            s.maxPages = 20;
+            // The feed has one page of 15 items per search, so the store
+            // runs several searches.
+            s.listing = "/search?q={query}&page=rss";
+            s.queries = {"ps4+pkg", "ps4+pkg&orderby=seeders", "ps4+cusa", "PS4-DUPLEX", "PS4-PRELUDE",
+                         "PS4-UNLiMiTED", "SuperPSX+ps4"};
+            s.maxPages = static_cast<int>(s.queries.size());
+            s.pageDelayMs = 1000;
+            s.index = true;
             table.items.push_back(s);
         }
         return table;
@@ -327,7 +345,11 @@ inline std::string SourceTable::listingURL(int index, int page) const {
     if (!source) return "";
     std::string origin = trimmedOrigin(source->base);
     std::string path = source->listing.empty() ? "/" : source->listing;
-    if (page > 1) {
+    if (!source->queries.empty()) {
+        const size_t at = path.find("{query}");
+        if (page < 1 || page > static_cast<int>(source->queries.size()) || at == std::string::npos) return "";
+        path.replace(at, 7, source->queries[page - 1]);
+    } else if (page > 1) {
         if (source->pageListing.empty()) return "";
         path = source->pageListing;
         std::string token = "{page}";

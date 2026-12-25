@@ -407,12 +407,15 @@ inline std::vector<Game> parseRssListing(const Source& source, const std::string
     std::vector<Game> games;
     std::set<int> seen;
     rssItems(text, [&](const std::string& title, const std::string&, const std::string& size) {
-        if (!rssIsGame(title)) return;
+        // A file address with a download token is no release name.
+        if (!rssIsGame(title) || title.find("?token=") != std::string::npos) return;
         Game game;
         game.url = trimmedOrigin(source.base) + "/search?q=" + apiEncode(title) + "&page=rss";
         game.id = gameIdFromURL(game.url);
         if (!seen.insert(game.id).second) return;
         game.title = title;
+        if (game.title.size() > 4 && lower(game.title.substr(game.title.size() - 4)) == ".pkg")
+            game.title.erase(game.title.size() - 4);
         game.size = size;
         games.push_back(std::move(game));
     });
@@ -427,6 +430,31 @@ inline std::vector<TorrentLink> parseRssLinks(const std::string& text) {
         if (links.size() >= 10 || !rssIsGame(title) || !seen.insert(link.substr(0, 60)).second) return;
         links.push_back(TorrentLink{size.empty() ? title : title + " (" + size + ")", link});
     });
+    return links;
+}
+
+// A DHT index lists every torrent that holds a matching file, also those
+// named "III" or "ok". A name needs four letters or digits to be a title.
+inline bool indexTitleOk(const std::string& title) {
+    int count = 0;
+    for (unsigned char c : title)
+        if (isalnum(c) || c >= 0x80) ++count;
+    return count >= 4;
+}
+
+// An index whose game address carries the info-hash needs no page read:
+// "https://btdig.com/<40 hex>/name" is the magnet itself.
+inline std::vector<TorrentLink> linksFromPageURL(const SourceTable& table, const std::string& url, int source,
+                                                 const std::string& title) {
+    std::vector<TorrentLink> links;
+    const Source* source_ = table.at(source);
+    if (!source_ || !source_->index || source_->kind != SourceKind::Listed) return links;
+    const std::string origin = trimmedOrigin(source_->base) + "/";
+    if (url.compare(0, origin.size(), origin) != 0 || url.size() < origin.size() + 40) return links;
+    if (url.size() > origin.size() + 40 && url[origin.size() + 40] != '/') return links;
+    const std::string hash = url.substr(origin.size(), 40);
+    if (!apiInfoHash(hash)) return links;
+    links.push_back(TorrentLink{title.empty() ? std::string("Magnet 1") : title, apiMagnet(hash, title)});
     return links;
 }
 
@@ -475,7 +503,7 @@ inline std::vector<Game> parseListingWith(const SourceTable& table, const std::s
         game.notes = attr(tag, "data-nullstore-notes");
         game.extra = attr(tag, "data-nullstore-extra");
         if (game.size.empty()) game.size = attr(tag, "data-nullstore-size");
-        if (game.title.empty()) continue;
+        if (game.title.empty() || (source_->index && !indexTitleOk(game.title))) continue;
         games.push_back(game);
     }
     return games;
@@ -558,7 +586,8 @@ inline void mergeMagnetTrackers(std::vector<TorrentLink>& links) {
             const size_t found = kept.find(tracker);
             const bool whole = found != std::string::npos &&
                                (found + tracker.size() == kept.size() || kept[found + tracker.size()] == '&');
-            if (!whole && kept.size() + tracker.size() < 6000) kept += tracker;
+            // isMagnetLink accepts at most 4096 characters.
+            if (!whole && kept.size() + tracker.size() < 4000) kept += tracker;
         }
     }
     links.swap(merged);

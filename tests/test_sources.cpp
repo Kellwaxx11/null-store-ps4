@@ -251,7 +251,23 @@ int main() {
         const int b4 = all.indexForId("bt4g");
         assert(b4 > 0 && all.at(b4)->kind == SourceKind::Rss);
         assert(all.listingURL(b4, 1) == "https://bt4gprx.com/search?q=ps4+pkg&page=rss");
-        assert(all.listingURL(b4, 3) == "https://bt4gprx.com/search?q=ps4+pkg&page=rss&p=3");
+        // The feed has no pages: page N is the N-th search.
+        assert(all.listingURL(b4, 3) == "https://bt4gprx.com/search?q=ps4+cusa&page=rss");
+        assert(all.listingURL(b4, all.at(b4)->maxPages + 1).empty());
+        const auto named = parseListingWith(all,
+            "<item><title>Dino.Frontier.VR.PS4-DUPLEX.pkg</title><link>magnet:?xt=urn:btih:" + hash +
+            "</link></item><item><title>%5BX%5D-Game-PS4.pkg?token=abc</title><link>magnet:?xt=urn:btih:" + hash +
+            "</link></item>", b4);
+        assert(named.size() == 1 && named[0].title == "Dino.Frontier.VR.PS4-DUPLEX");
+        // A BTDigg address is the magnet: no page read is needed.
+        const auto direct = linksFromPageURL(all, "https://btdig.com/" + hash + "/ghost", dig, "Ghost");
+        assert(direct.size() == 1 && direct[0].title == "Ghost" &&
+               direct[0].url.compare(0, 60, "magnet:?xt=urn:btih:" + hash) == 0);
+        assert(linksFromPageURL(all, "https://btdig.com/search?q=ps4", dig, "x").empty());
+        assert(linksFromPageURL(all, "https://btdig.com/" + hash + "x/ghost", dig, "x").empty());
+        assert(linksFromPageURL(all, "https://bt4gprx.com/" + hash, b4, "x").empty());
+        assert(indexTitleOk("Must Have") && !indexTitleOk("III") && !indexTitleOk("ok") && !indexTitleOk(" - . "));
+        assert(all.at(dig)->index && all.at(dig)->maxPages == 10 && all.at(dig)->pageDelayMs == 1500);
         const std::string one = "magnet:?xt=urn:btih:d824208344f8378100096b273d6fb9a4c1b30668";
         const std::string feed =
             "<?xml version=\"1.0\"?><rss><channel><title>ps4</title><link>https://bt4gprx.com</link>"

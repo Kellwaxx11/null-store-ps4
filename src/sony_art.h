@@ -240,6 +240,15 @@ inline bool latinName(const std::string& name)
     return !name.empty();
 }
 
+// Set by the app: the HTTP status of the calling thread's last fetch. A 404
+// is an answer ("no such title"), not a failure to ask.
+inline int (*lastStatus)() = nullptr;
+inline bool notFound()
+{
+    const int status = lastStatus ? lastStatus() : 0;
+    return status == 404 || status == 410;
+}
+
 // Asks the store for the title's pictures: the user's own region first, then
 // the US, European, Asian and Japanese stores (a title ID belongs to one
 // region; a European or Asian release is not in the American store). True when the store answered (with or without
@@ -272,6 +281,8 @@ inline bool titleArt(bool (*fetch)(const std::string&, std::string&, size_t, con
             }
             // The store answered and named no usable picture: try the other
             // region before telling the caller there is none.
+        } else if (notFound()) {
+            answered = true;
         }
     }
     return answered;
@@ -412,7 +423,10 @@ inline std::string searchTitleId(bool (*fetch)(const std::string&, std::string&,
     for (const std::string& query : searchQueries(release)) {
         for (const char* region : { "US/en", "GB/en" }) {
             std::string page;
-            if (!fetch(searchURL(query, region), page, 1024 * 1024, kStore)) continue;
+            if (!fetch(searchURL(query, region), page, 1024 * 1024, kStore)) {
+                answered = answered || notFound();
+                continue;
+            }
             answered = true;
             const std::string titleId = titleIdFromSearch(page, query);
             if (!titleId.empty()) return titleId;

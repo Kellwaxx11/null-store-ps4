@@ -107,9 +107,9 @@ static void serve_uploads(torrent_t *t, conn_t *c) {
 }
 
 // A request is only lost once the peer has had time to send everything queued ahead of it: at least
-// REQUEST_TIMEOUT_MIN_MS, longer for a slow peer with a deep queue, and the old 60 seconds while its speed is unknown.
+// REQUEST_TIMEOUT_MIN_MS, longer for a slow peer with a deep queue, and 20 seconds while its speed is unknown.
 #define REQUEST_TIMEOUT_MIN_MS 20000
-#define REQUEST_TIMEOUT_MAX_MS 60000
+#define REQUEST_TIMEOUT_MAX_MS 20000
 static int64_t request_timeout_ms(const conn_t *c) {
     int64_t timeout = REQUEST_TIMEOUT_MAX_MS;
     if (c->rate > 1024)
@@ -268,9 +268,9 @@ int tr_swarm(torrent_t *t) {
             tr_conn_connect_finish(c, now);
             if (c->dead)
                 continue;
-            if (c->state == PS_CONNECTING && now - c->t_open > 10000) {
+            if (c->state == PS_CONNECTING && now - c->t_open > 6000) {
                 stats.timeout++;
-                tr_conn_kill(c, K_FAIL, "connect timed out after 10s");
+                tr_conn_kill(c, K_FAIL, "connect timed out after 6s");
                 continue;
             }
             if (c->state == PS_HANDSHAKE && now - c->last_recv > 10000) {

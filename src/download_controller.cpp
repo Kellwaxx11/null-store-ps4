@@ -124,8 +124,9 @@ void DownloadController::loop(){
 #ifndef PORTAL_HOST
             portalNetworkTrace("app game-page start game=%d source=%d",gameToRead.id,source);
 #endif
-            bool ok=source&&fetch(gameToRead.url,html,4*1024*1024,table->origin(source)+"/");
-            auto found=ok?parseDownloadLinksWith(*table,html,source):std::vector<TorrentLink>{};
+            auto found=linksFromPageURL(*table,gameToRead.url,source,gameToRead.title);
+            bool ok=!found.empty()||(source&&fetch(gameToRead.url,html,4*1024*1024,table->origin(source)+"/"));
+            if(ok&&found.empty())found=parseDownloadLinksWith(*table,html,source);
             std::string error=!ok?"Could not read the game page. Check internet and retry.":found.empty()?"No public torrent link found on this game page.":"";
 #ifndef PORTAL_HOST
             portalNetworkTrace("app game-page result game=%d ok=%d bytes=%zu links=%zu result=%s",gameToRead.id,ok?1:0,html.size(),found.size(),error.empty()?"ok":error.c_str());

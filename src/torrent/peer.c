@@ -108,7 +108,7 @@ static void handle_ext(torrent_t *t, conn_t *c, const uint8_t *m, uint32_t n) {
     } else if (m[1] == 1 && !g_private) {
         B *ad = tr_bget(d, "added");
         if (ad && ad->t == 's') {
-            size_t lim = ad->n > 300 ? 300 : ad->n;
+            size_t lim = ad->n > 1200 ? 1200 : ad->n;
             unsigned k = tr_add_compact(ad->s, lim - lim % 6, SRC_PEX);
             if (k)
                 PLOG("Peer %s: PEX gave %u new peers", c->addr, k);

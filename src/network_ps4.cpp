@@ -32,7 +32,7 @@ void portalNetworkTrace(const char*format,...){char message[768];va_list args;va
 #if defined(PORTAL_SERVICE_DAEMON) && !defined(PORTAL_HOST)
  SERVICE_LOG("network-fetch: %s",message);
 #elif !defined(PORTAL_HOST)
- char line[896];int n=snprintf(line,sizeof line,"[NETWORK 1.1][pid %d][%lld] %s\n",getpid(),(long long)time(0),message);if(n<=0)return;size_t size=(size_t)n<sizeof line?(size_t)n:sizeof line-1;const char*root=nullStoreDataRoot();char path[128];snprintf(path,sizeof path,"%s/network.log",root);int fd=open(path,O_WRONLY|O_CREAT|O_APPEND,0666);if(fd<0){snprintf(path,sizeof path,"/user%s/network.log",root);fd=open(path,O_WRONLY|O_CREAT|O_APPEND,0666);}if(fd>=0){size_t offset=0;while(offset<size){ssize_t wrote=write(fd,line+offset,size-offset);if(wrote<=0)break;offset+=(size_t)wrote;}close(fd);}
+ char line[896];int n=snprintf(line,sizeof line,"[NETWORK 1.1][pid %d][%lld] %s\n",getpid(),(long long)time(0),message);if(n<=0)return;size_t size=(size_t)n<sizeof line?(size_t)n:sizeof line-1;const char*root=nullStoreDataRoot();char path[128];snprintf(path,sizeof path,"%s/network.log",root);int fd=open(path,O_WRONLY|O_CREAT|O_APPEND,0666);if(fd<0){snprintf(path,sizeof path,"/user%s/network.log",root);fd=open(path,O_WRONLY|O_CREAT|O_APPEND,0666);}if(fd>=0){struct stat st;if(!fstat(fd,&st)&&st.st_size>2*1024*1024){close(fd);const std::string old=std::string(path)+".1";rename(path,old.c_str());fd=open(path,O_WRONLY|O_CREAT|O_APPEND,0666);}}if(fd>=0){size_t offset=0;while(offset<size){ssize_t wrote=write(fd,line+offset,size-offset);if(wrote<=0)break;offset+=(size_t)wrote;}close(fd);}
 #endif
 }
 bool portalNetworkInit(){
@@ -303,8 +303,18 @@ bool portalNetworkDownload(const std::string&initial,PortalStream&stream,std::st
  return false;
 }
 
+int portalNetworkLastStatus(){
+#if !defined(PORTAL_HOST)
+ return portalSocketLastStatus();
+#else
+ return 0;
+#endif
+}
 bool portalNetworkFetch(const std::string&initial,std::string&out,size_t cap,const std::string&referer){
  out.clear();
+#if !defined(PORTAL_HOST)
+ portalSocketSetStatus(0);
+#endif
  if(!portalNetworkInit()){portalNetworkTrace("GET failed host=%s reason=network_init",networkHost(initial).c_str());return false;}
 #if !defined(PORTAL_HOST)
  // Catalog/source page fetches stay on the socket client. Debrid payload

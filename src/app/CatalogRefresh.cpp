@@ -202,7 +202,14 @@ void CatalogRefresh::run()
             std::vector<Game> cards = parseListingWith(*sources, html, source);
             cursor = provider.kind == SourceKind::Api ? apiNextCursor(html) : "";
             if (cards.empty()) {
-                if (builtIn) ok = false;
+                // One search without results does not end the others.
+                if (!provider.queries.empty()) {
+                    sceKernelUsleep(provider.pageDelayMs * 1000);
+                    continue;
+                }
+                // A site that stops at once (a CAPTCHA page with status 200)
+                // has not been read: no time stamp, so the next start retries.
+                if (builtIn || (provider.index && page <= 2 && pages > 2)) ok = false;
                 break;
             }
             if (builtIn) pages = std::max(pages, builtInLastPage(html, provider.kind));
@@ -213,7 +220,7 @@ void CatalogRefresh::run()
                 }
                 // Keep what an earlier refresh knew and this listing omits.
                 const auto found = old.find(game.id);
-                if (found != old.end()) {
+                if (found != old.end() && found->second->url == game.url) {
                     if (game.image.empty()) game.image = found->second->image;
                     if (game.year.empty()) game.year = found->second->year;
                     if (game.size.empty()) game.size = found->second->size;
@@ -234,8 +241,11 @@ void CatalogRefresh::run()
                 preview.insert(preview.end(), part.begin(), part.end());
                 publish(preview, false);
             }
-            if (ids.size() == previousCount) break;
-            sceKernelUsleep(350000);
+            if (ids.size() == previousCount && provider.queries.empty()) {
+                if (provider.index && page <= 2 && pages > 2) ok = false;
+                break;
+            }
+            if (page < pages) sceKernelUsleep(provider.pageDelayMs * 1000);
         }
         if (sources->at(source)->kind == SourceKind::Custom && bridgeNeedsCookieUpdate(*sources, source)) {
             cookieWarning = true;
@@ -247,7 +257,7 @@ void CatalogRefresh::run()
         }
         // Retain previous listings if the source stopped early or its pagination changed.
         for (const auto& game : next)
-            if (sources->owns(source, game.url) && ids.insert(game.id).second) part.push_back(game);
+            if (part.size() < 3000 && sources->owns(source, game.url) && ids.insert(game.id).second) part.push_back(game);
         const bool saved = saveProviderCache(data_, source, part, ok, time(nullptr), *sources);
         if (ok && saved) ++updated;
         else ++unavailable;

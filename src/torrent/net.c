@@ -198,7 +198,7 @@ static void *connect_worker(void *arg) {
     connect_job *j = arg;
     struct sockaddr_in sa;
     portalAddress4(&sa, j->ip, j->port);
-    int64_t began = tr_connect_clock(), end = began + 10000;
+    int64_t began = tr_connect_clock(), end = began + 6000;
     int r = connect(j->fd, (struct sockaddr *)&sa, sizeof sa), e = r < 0 ? errno : 0;
     if (r < 0 && (e == EINPROGRESS || e == EINTR || e == EALREADY || e == EAGAIN || e == EWOULDBLOCK)) {
         while (tr_connect_clock() < end) {

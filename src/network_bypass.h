@@ -13,6 +13,9 @@
 
 // GET; true for a 200 answer of at most `cap` bytes.
 bool portalSocketFetch(const std::string& url, std::string& out, size_t cap, const std::string& referer);
+// HTTP status of this thread's last portalSocketFetch; 0 = no answer.
+int portalSocketLastStatus();
+void portalSocketSetStatus(int status);
 
 struct PortalRequest {
     std::string method = "GET";       // GET, POST, PUT, DELETE

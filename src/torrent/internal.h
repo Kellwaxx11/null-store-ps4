@@ -194,8 +194,8 @@ static inline void put32(uint8_t *p, uint32_t v) {
 }
 
 #define MAX_CAND 2000
-#define STARVED_REANNOUNCE_S 45
-#define MIN_USEFUL_PEERS 5
+#define STARVED_REANNOUNCE_S 120
+#define MIN_USEFUL_PEERS 20
 #define MIN_ELIGIBLE_PEERS 10
 enum { SRC_TRACKER = 0, SRC_DHT = 1, SRC_PEX = 2, SRC_CACHE = 3, SRC_COUNT = 4 };
 enum { C_IDLE = 0, C_ACTIVE = 1, C_BANNED = 2 };

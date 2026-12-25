@@ -73,11 +73,11 @@ int tr_checkpoint_restore(torrent_t *t) {
             if (cands[j].ip == p->ip && cands[j].port == p->port) {
                 cand_t *c = &cands[j];
                 c->worked = p->worked;
-                c->fails = p->fails;
+                c->fails = p->fails > 1 ? 1 : p->fails;
                 c->seen = p->seen;
                 uint32_t wait = p->retry > wall ? p->retry - wall : 0;
-                if (wait > 600)
-                    wait = 600;
+                if (wait > 60)
+                    wait = 60;
                 c->retry_at = now + (int64_t)wait * 1000;
                 if (p->banned && wait)
                     c->state = C_BANNED;

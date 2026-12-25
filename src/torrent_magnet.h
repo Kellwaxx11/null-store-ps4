@@ -2,7 +2,7 @@
    A magnet names a torrent by info-hash only, so the info dictionary is fetched from
    peers (BEP 9 over the BEP 10 extension protocol), checked against that hash and
    written out as an ordinary .torrent. The transfer engine then starts from a file. */
-#define MAGNET_WORKERS 8
+#define MAGNET_WORKERS 16
 #define MAGNET_TRACKERS 24
 #define MAGNET_TIMEOUT_MS (10*60*1000)
 #define MAGNET_PEER_MS 90000
@@ -141,8 +141,9 @@ static int magnet_peer(magnet_fetch*f,uint32_t ip,uint16_t port){
     const uint8_t*hash=f->magnet->hash;
     /* why names the step in progress, so the log line at the end says where the peer stopped. */
     const char*why="handshake not sent";char peer[24];tr_addr_str(peer,ip,port);
-    int err=0,result=0,remote=0;int fd=tr_tcp_open(ip,port,8000,&err);
-    if(fd<0){magnet_peer_log(f,peer,"connect failed",err);return 0;}
+    int err=0,result=0,remote=0;int fd=tr_tcp_open(ip,port,4000,&err);
+    /* A lookup that has ended interrupts the open connects: that is no peer failure. */
+    if(fd<0){if(!magnet_done(f)&&!tr_quitting())magnet_peer_log(f,peer,"connect failed",err);return 0;}
     uint8_t hs[68]={19},*tr_msg=NULL,*info=NULL;size_t size=0,got=0;unsigned next=0;
     int64_t deadline=tr_now_ms()+MAGNET_PEER_MS;
     memcpy(hs+1,"BitTorrent protocol",19);hs[25]=0x10;memcpy(hs+28,hash,20);memcpy(hs+48,peer_id,20);

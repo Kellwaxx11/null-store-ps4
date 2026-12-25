@@ -771,14 +771,33 @@ Sink keep(std::string& out, size_t cap)
 
 } // namespace
 
+// The HTTP status of the calling thread's last fetch; 0 when no answer came.
+static pthread_once_t gStatusOnce = PTHREAD_ONCE_INIT;
+static pthread_key_t gStatusKey;
+static void makeStatusKey() { pthread_key_create(&gStatusKey, nullptr); }
+
+void portalSocketSetStatus(int status)
+{
+    pthread_once(&gStatusOnce, makeStatusKey);
+    pthread_setspecific(gStatusKey, reinterpret_cast<void*>(static_cast<intptr_t>(status)));
+}
+
+int portalSocketLastStatus()
+{
+    pthread_once(&gStatusOnce, makeStatusKey);
+    return static_cast<int>(reinterpret_cast<intptr_t>(pthread_getspecific(gStatusKey)));
+}
+
 bool portalSocketFetch(const std::string& url, std::string& out, size_t cap, const std::string& referer)
 {
     out.clear();
     Exchange ex;
     ex.referer = referer;
     int status = 0;
-    return exchange(url, ex, [](const Head& head) { return head.status == 200; }, keep(out, cap),
-                    [&out] { out.clear(); }, status);
+    const bool ok = exchange(url, ex, [](const Head& head) { return head.status == 200; }, keep(out, cap),
+                             [&out] { out.clear(); }, status);
+    portalSocketSetStatus(status);
+    return ok;
 }
 
 bool portalSocketRequest(const std::string& url, const PortalRequest& request, std::string& out, size_t cap,

@@ -54,6 +54,8 @@ void ListingLookup::fetch() {
     if (cached.compare(0, prefix.size(), prefix) == 0)
         bytes = strtoull(cached.c_str() + prefix.size(), nullptr, 10);
     if (bytes && !swarm_) { details_.size = bytesText(bytes); return; }
+    // The page of a torrent index says nothing the listing did not.
+    if (table->at(source)->index) return;
     std::string html;
     if (!portalNetworkFetch(game_.url, html, 4*1024*1024, table->origin(source) + "/")) return;
     details_ = parseListingDetails(html, source);

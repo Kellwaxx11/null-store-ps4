@@ -83,6 +83,9 @@ DownloadManager::DownloadManager(std::string p,DownloadFetch f):root(p),fetch(f)
         if(recovered)j.error="Recovered saved queue from backup";
         jobs.push_back(j);nextId=std::max(nextId,j.id+1);
     }
+    // Removed rows stay so that the same link restores its download, but the
+    // list holds 512 rows: when it fills, the oldest removed rows go.
+    for(size_t i=0;jobs.size()>400&&i<jobs.size();){if(jobs[i].removed&&!jobs[i].deleteFiles)jobs.erase(jobs.begin()+i);else ++i;}
 }
 DownloadManager::~DownloadManager(){pthread_mutex_lock(&mutex);quitting=true;pthread_cond_broadcast(&changed);pthread_mutex_unlock(&mutex);if(started){for(int i=0;i<workerCount;i++)pthread_join(workers[i],0);pthread_join(sourceWorker,0);}if(saveStarted){pthread_mutex_lock(&mutex);saveStopping=true;pthread_cond_broadcast(&changed);pthread_mutex_unlock(&mutex);pthread_join(saveWorker,0);}pthread_cond_destroy(&changed);pthread_mutex_destroy(&mutex);}
 bool DownloadManager::start(){if(!loadError.empty())return false;if(started)return true;quitting=false;saveStopping=false;if(pthread_create(&saveWorker,0,saveEntry,this))return false;saveStarted=true;
@@ -248,7 +251,7 @@ void DownloadManager::sourceLoop(){for(;;){pthread_mutex_lock(&mutex);while(!dis
 #ifndef PORTAL_HOST
 portalNetworkTrace("game-page start game=%d source=%d",g.id,source);
 #endif
-bool ok=source&&fetch(g.url,s,4*1024*1024,table->origin(source)+"/");auto found=ok?parseDownloadLinksWith(*table,s,source):std::vector<TorrentLink>{};std::string result=!ok?"Could not read the game page. Check internet and retry.":found.empty()?"No public torrent link found on this game page.":"ok";
+auto found=linksFromPageURL(*table,g.url,source,g.title);bool ok=!found.empty()||(source&&fetch(g.url,s,4*1024*1024,table->origin(source)+"/"));if(ok&&found.empty())found=parseDownloadLinksWith(*table,s,source);std::string result=!ok?"Could not read the game page. Check internet and retry.":found.empty()?"No public torrent link found on this game page.":"ok";
 #ifndef PORTAL_HOST
 portalNetworkTrace("game-page fetched game=%d source=%d ok=%d bytes=%zu links=%zu result=%s",g.id,source,ok?1:0,s.size(),found.size(),result.c_str());
 #endif
@@ -297,7 +300,7 @@ void DownloadManager::loop(WorkerContext*worker){for(;;){pthread_mutex_lock(&mut
             if (auto* current = findLocked(id)) {
                 current->infoHash = hash;
                 for (auto& other : jobs) {
-                    if (other.id == id || other.infoHash != hash) continue;
+                    if (other.id == id || other.infoHash != hash || other.deleteFiles) continue;
                     if ((other.removed || other.state == DownloadState::Failed) && !other.deleteFiles) {
                         const auto oldPath = root + "/torrents/" + std::to_string(other.id) + ".torrent";
                         if (other.state != DownloadState::Complete && !durableReplace(oldPath, meta, 0644)) {

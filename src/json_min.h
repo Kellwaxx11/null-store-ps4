@@ -3,6 +3,7 @@
 // (with escapes), numbers, true/false/null. No streaming, no comments, no
 // duplicate-key detection: a later duplicate simply overwrites the earlier one.
 #include <string>
+#include <utility>
 #include <vector>
 #include <map>
 #include <cctype>
@@ -125,7 +126,7 @@ inline bool jsonParseValue(const std::string& s, size_t& p, JValue& out, int dep
             ++p;
             JValue value;
             if (!jsonParseValue(s, p, value, depth + 1)) return false;
-            out.fields[key] = value;
+            out.fields[key] = std::move(value);
             jsonSkipSpace(s, p);
             if (p < s.size() && s[p] == ',') { ++p; continue; }
             if (p < s.size() && s[p] == '}') { ++p; return true; }
@@ -140,7 +141,7 @@ inline bool jsonParseValue(const std::string& s, size_t& p, JValue& out, int dep
         for (;;) {
             JValue value;
             if (!jsonParseValue(s, p, value, depth + 1)) return false;
-            out.items.push_back(value);
+            out.items.push_back(std::move(value));
             jsonSkipSpace(s, p);
             if (p < s.size() && s[p] == ',') { ++p; continue; }
             if (p < s.size() && s[p] == ']') { ++p; return true; }
