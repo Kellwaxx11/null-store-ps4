@@ -242,6 +242,10 @@ int main() {
         const auto links = parseDownloadLinksWith(all,
             "<a href=\"magnet:?xt=urn:btih:" + hash + "&amp;dn=Ghost&amp;tr=udp://t.example:80\">Magnet</a>", dig);
         assert(links.size() == 1 && links[0].url == "magnet:?xt=urn:btih:" + hash + "&dn=Ghost&tr=udp://t.example:80");
+        // The site prints the magnet address as the link text: it is no label.
+        const auto bare = parseDownloadLinksWith(all,
+            "<a href=\"magnet:?xt=urn:btih:" + hash + "\">magnet:?xt=urn:btih:" + hash + "</a>", dig);
+        assert(bare.size() == 1 && bare[0].title == "Magnet 1");
 
         // BT4G: an RSS feed; games only, found again by name.
         const int b4 = all.indexForId("bt4g");

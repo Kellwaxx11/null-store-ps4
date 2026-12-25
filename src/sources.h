@@ -517,6 +517,8 @@ inline std::vector<TorrentLink> parseDownloadLinksRaw(const SourceTable& table, 
             size_t textEnd = html.find("</a>", close + 1);
             std::string label = title.empty() ? plain(html.substr(close + 1, textEnd == std::string::npos ? 0 : textEnd - close - 1)) : title;
             if (label.empty()) label = attr(tag, "title");
+            // Some sites print the magnet address itself as the link text.
+            if (isMagnetLink(label)) label.clear();
             if (label.empty()) label = (magnet ? "Magnet " : "Torrent ") + std::to_string(links.size() + 1);
             links.push_back(TorrentLink{label, url});
         }
