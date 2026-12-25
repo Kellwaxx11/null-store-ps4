@@ -67,7 +67,7 @@ static int conn_has_req(conn_t *c, uint32_t idx, uint32_t off) {
             return 1;
     return 0;
 }
-static int pick(torrent_t *t, conn_t *c, uint32_t *idx, uint32_t *off, uint32_t *len) {
+static int pick(torrent_t *t, conn_t *c, int64_t now, uint32_t *idx, uint32_t *off, uint32_t *len) {
     for (int a = 0; a < nact; a++) {
         active_t *p = &act[a];
         if (!bit(c->bf, p->idx))
@@ -112,6 +112,33 @@ static int pick(torrent_t *t, conn_t *c, uint32_t *idx, uint32_t *off, uint32_t 
                     return 1;
                 }
         }
+    /* Every block of the active pieces is asked for. Do not wait for a slow peer:
+       ask again for a block that a peer at most half as fast has held for 5 s.
+       The first answer wins and the other request is cancelled. */
+    for (int k = 0; k < MAX_CONN; k++) {
+        conn_t *o = &conns[k];
+        if (o == c || o->state != PS_ACTIVE || o->dead || o->rate * 2 > c->rate)
+            continue;
+        for (int i = 0; i < o->nrq; i++) {
+            preq_t *r = &o->rq[i];
+            if (now - r->sent < 5000 || !bit(c->bf, r->piece))
+                continue;
+            int a = tr_act_find(r->piece);
+            if (a < 0)
+                continue;
+            uint32_t b = r->off / BLOCK;
+            if (b >= act[a].nblocks || act[a].got[b] || act[a].rq[b] >= 2 || conn_has_req(c, r->piece, r->off))
+                continue;
+            if (!o->overtaken)
+                PLOG("Peer %s: slow; %s takes over its old requests", o->addr, c->addr);
+            o->overtaken = 1;
+            *idx = r->piece;
+            *off = r->off;
+            *len = r->len;
+            act[a].rq[b]++;
+            return 1;
+        }
+    }
     return 0;
 }
 void tr_fill_requests(torrent_t *t, conn_t *c, int64_t now) {
@@ -132,7 +159,7 @@ void tr_fill_requests(torrent_t *t, conn_t *c, int64_t now) {
         uint32_t i, o, l;
         if (opts.down_limit && down_tokens <= 0)
             break; /* the speed limit: asking again once the budget has refilled */
-        if (!pick(t, c, &i, &o, &l)) {
+        if (!pick(t, c, now, &i, &o, &l)) {
             c->pick_retry = now + 1000;
             break;
         }

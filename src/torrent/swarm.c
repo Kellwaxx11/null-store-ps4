@@ -143,9 +143,9 @@ int tr_swarm(torrent_t *t) {
     peer_log_budget = 60;
     size_t bl = (t->npieces + 7) / 8;
     g_maxmsg = (uint32_t)((1 + bl > 9 + 131072 ? 1 + bl : 9 + 131072) + 16);
-    act_cap = (int)(16u * 1024 * 1024 / t->plen);
-    if (act_cap < 1)
-        act_cap = 1;
+    act_cap = (int)(32u * 1024 * 1024 / t->plen);
+    if (act_cap < 2)
+        act_cap = 2;
     if (act_cap > 64)
         act_cap = 64;
     pthread_mutex_lock(&st_lock);

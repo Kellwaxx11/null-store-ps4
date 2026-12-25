@@ -265,6 +265,7 @@ typedef struct {
     uint32_t wanted, npeer;
     int peer_choking, am_interested, peer_interested, am_choking, optimistic, request_window;
     int64_t t_open, last_recv, last_send, since_choked, last_interest, last_block, pick_retry;
+    int overtaken;
     uint64_t got, sent, rate_mark;
     double rate;
     preq_t rq[MAX_REQ];
@@ -312,7 +313,7 @@ struct resume_state {
     resume_block *blocks;
     uint32_t nblocks, npeers;
     resume_peer peers[RESUME_PEERS];
-    int valid, first_piece_saved, warned;
+    int valid, first_piece_saved, warned, timed;
     int64_t save_at;
 };
 

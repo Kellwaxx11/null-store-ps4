@@ -99,7 +99,11 @@ int tr_checkpoint_save(torrent_t *t, int force) {
     int64_t now = tr_now_ms();
     if (!force && now < r->save_at)
         return 0;
-    r->save_at = now + 5000;
+    /* The first timed save comes after 5 s, so an early crash loses little.
+       After that every 15 s: a save hashes and syncs on the socket thread. */
+    r->save_at = now + (r->timed ? 15000 : 5000);
+    if (!force)
+        r->timed = 1;
     resume_block *blocks = calloc(RESUME_BLOCKS, sizeof *blocks);
     if (!blocks)
         return -1;

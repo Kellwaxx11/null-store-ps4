@@ -36,6 +36,8 @@ def serve_pieces(sock, cfg, stats):
         if m and m[0] == 6:
             piece, offset, length = struct.unpack('>III', m[1:13])
             if piece not in pieces: continue
+            stats['asked'] = stats.get('asked', 0) + 1
+            if cfg.get('stall'): continue  # stays connected and unchoked, sends nothing
             start = piece * PLEN + offset; data = PAYLOAD[start:start + length]
             stats['served'] += 1
             sock.sendall(struct.pack('>I', len(data) + 9) + b'\x07' + struct.pack('>II', piece, offset) + data)
@@ -119,6 +121,34 @@ class Swarm(unittest.TestCase):
             self.assertLog('connection refused', r)
             self.assertLog('not a plain BitTorrent handshake', r)
             self.assertLog('unchoked us after 1', r)
+
+    def use_torrent(self, size, plen):
+        """Swaps the module's sample for one test."""
+        global PLEN, PAYLOAD, NPIECES, INFO, IHASH
+        saved = (PLEN, PAYLOAD, NPIECES, INFO, IHASH)
+        def restore():
+            global PLEN, PAYLOAD, NPIECES, INFO, IHASH
+            PLEN, PAYLOAD, NPIECES, INFO, IHASH = saved
+        self.addCleanup(restore)
+        PLEN = plen; PAYLOAD = (bytes(range(256)) * 4099 + os.urandom(4099))[:4099 * 251] * (size // (4099 * 251) + 1); PAYLOAD = PAYLOAD[:size]
+        NPIECES = (size + plen - 1) // plen
+        INFO = {'name': 'generated-sample.bin', 'length': size, 'piece length': plen,
+                'pieces': b''.join(hashlib.sha1(PAYLOAD[i:i + plen]).digest() for i in range(0, size, plen))}
+        IHASH = hashlib.sha1(enc(INFO)).digest()
+
+    def test_fast_peer_takes_over_from_stalled_peer(self):
+        # 16 MiB pieces: two are active at a time. Each stalled peer holds blocks of one
+        # of them, and more than two pieces are left, so the end-game rule does not apply.
+        self.use_torrent(3 * 16 * 1024 * 1024 + 77, 16 * 1024 * 1024)
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d).resolve()
+            stalled = self.peer(stall=True, pieces=[0]); second = self.peer(stall=True, pieces=[1]); good = self.peer(unchoke_delay=1)
+            url, _ = self.tracker(b''.join(compact(x.server_address[1]) for x in (stalled, second, good)))
+            r = self.engine(p, url, timeout=150)
+            self.assertComplete(p, r)
+            self.assertGreater(stalled.stats.get('asked', 0), 0, 'the stalled peer was never asked')
+            self.assertLog('takes over its old requests', r)
+            self.assertNotIn('request timed out', r.stderr)
 
     def test_combines_partial_seeds(self):
         with tempfile.TemporaryDirectory() as d:

@@ -95,9 +95,9 @@ void tr_resume_init(torrent_t *t, const char *metainfo) {
         p += t->npieces;
         unsigned pieces = 0, blocks_in_piece = 0;
         uint32_t previous = UINT32_MAX, prevblock = 0;
-        unsigned maxpieces = 16u * 1024 * 1024 / t->plen;
-        if (maxpieces < 1)
-            maxpieces = 1;
+        unsigned maxpieces = 32u * 1024 * 1024 / t->plen;
+        if (maxpieces < 2)
+            maxpieces = 2;
         if (maxpieces > 64)
             maxpieces = 64;
         for (uint32_t i = 0; i < nb; i++, p += 28) {
