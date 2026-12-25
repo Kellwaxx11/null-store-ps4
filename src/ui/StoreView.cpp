@@ -691,20 +691,13 @@ void StoreView::drawVersionPicker(const StoreState& s)
         const int place = first + row;
         const Game& game = s.games[(*group)[place]];
         const GameText text = describe(game);
-        const Rect entry(frame.x + 56.0f, frame.y + 118.0f + row * 70.0f, frame.w - 112.0f, 64.0f);
-        const bool focused = place == chosen;
-        ui::surface(r_, entry, kRowRadius, focused);
-        if (focused) ui::selectionReflection(r_, entry, kRowRadius, reflection_, 1.0f);
-        const Color ink = focused ? kInk : kText;
-        const Color muted = focused ? Color(kInk.r, kInk.g, kInk.b, 0.72f) : kMuted;
-        const std::string title = withoutEmptyBrackets(latinOnly(game.title));
-        r_.textFit(title, entry.x + 20.0f, entry.y + 25.0f, kFontLabel, ink, entry.w - 40.0f);
         std::string metadata = sourceName(sourceForURL(game.url));
         metadata += kDot + (text.version.empty() ? std::string(tr("Version not given")) : "v" + text.version);
         for (const auto& fact : { game.size, game.region, game.languages, game.edition, game.platform, game.flags,
                                   game.notes, game.extra })
             if (!fact.empty() && fact != "Size on page") metadata += kDot + tr(fact);
-        r_.textFit(metadata, entry.x + 20.0f, entry.y + 51.0f, kFontSmall, muted, entry.w - 40.0f);
+        settingRow(box(frame.x + 56.0f, frame.y + 120.0f + row * 70.0f, frame.w - 112.0f, 58.0f), metadata,
+                   withoutEmptyBrackets(latinOnly(game.title)), place == chosen);
     }
     if (count > kShown) {
         textFitRight(std::to_string(chosen + 1) + " / " + std::to_string(count), frame.right() - 56.0f,

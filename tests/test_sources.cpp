@@ -35,6 +35,12 @@ int main() {
     expectOne(table.items[0].shape.blocked.size() == 1, "blocked rule parsed");
     replaceSources(table);
 
+    auto bridged = parseListingWith(table,
+        R"(<article class="card" data-nullstore-version="1.02" data-nullstore-size="8.84 GB"><a href="/rt/t/6955556/"><span class="card-title">Hitman: Blood Money HD</span></a><span class="card-size">8.84 GB</span></article>)",
+        1);
+    expectOne(bridged.size() == 1 && bridged[0].version == "1.02" && bridged[0].size == "8.84 GB",
+              "custom source keeps the bridge version and size attributes");
+
     expectOne(sourceForURL("https://games.example.org/games/1.html") == 1, "own host recognised");
     expectOne(sourceForURL("https://www.games.example.org/games/1.html") == 1, "www host recognised");
     expectOne(sourceForURL("https://elsewhere.example/games/1.html") == 0, "foreign host rejected");
