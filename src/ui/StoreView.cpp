@@ -1126,6 +1126,10 @@ void StoreView::drawSourceFilterPicker(const StoreState& s)
     const float x = frame.right() - 390, y = frame.y + 128;
     r_.textFit("Add a source from your phone", x, y - 24, kFontLabel, kDim, 340);
     drawQr(s.setupCode, x, y, 280);
+    if (s.status.find("RuTracker cookies") != std::string::npos) {
+        r_.textFit(trMessage(s.status), frame.x + 56.0f, frame.bottom() - 194.0f,
+                   kFontSmall, kError, frame.w - 112.0f);
+    }
     r_.textFit(s.setupURL.empty() ? "Phone setup unavailable" : s.setupURL,
                frame.x + 56, frame.bottom() - 155, kFontBody, kText, frame.w - 112);
     dialogHints(frame, { { { Key::Cross }, tr("Choose source") }, { { Key::Square }, s.separateListings ? "Group listings" : "Separate listings" }, { { Key::Circle }, tr("Back") } });

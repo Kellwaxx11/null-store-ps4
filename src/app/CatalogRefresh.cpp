@@ -7,6 +7,7 @@
 #include "network_ps4.h"
 #include "providers.h"
 #include "sources.h"
+#include "json_lite.h"
 
 namespace ns {
 
@@ -16,6 +17,29 @@ namespace {
 bool fetchPage(const std::string& url, std::string& out)
 {
     return sourceURL(url) && portalNetworkFetch(url, out, 4 * 1024 * 1024, "");
+}
+
+std::string sourceStatusURL(const SourceTable& sources, int source)
+{
+    const std::string listing = sources.listingURL(source, 1);
+    const size_t games = listing.find("/games/");
+    if (games == std::string::npos || games == 0) return "";
+    const size_t provider = listing.rfind('/', games - 1);
+    if (provider == std::string::npos) return "";
+    return listing.substr(0, provider + 1) + "status/";
+}
+
+bool bridgeNeedsCookieUpdate(const SourceTable& sources, int source)
+{
+    const std::string statusURL = sourceStatusURL(sources, source);
+    std::string response;
+    if (statusURL.empty() || !fetchPage(statusURL, response)) return false;
+    const json::Value status = json::parse(response);
+    const json::Value& providers = status["sources"];
+    for (const json::Value& provider : providers.items) {
+        if (provider["auth_required"].truthy()) return true;
+    }
+    return false;
 }
 
 } // namespace
@@ -122,6 +146,7 @@ void CatalogRefresh::run()
     const auto sources = sourceSnapshot();
     std::vector<Game> next = mergedCatalog(data_ + "/catalog.tsv", *sources, "/app0/assets/catalog.tsv");
     int updated = 0, cached = 0, unavailable = 0;
+    bool cookieWarning = false;
     pthread_mutex_lock(&lock_);
     const int chosen = source_;
     const bool force = forced_;
@@ -137,6 +162,9 @@ void CatalogRefresh::run()
         if (interrupted_ || sources != sourceSnapshot()) return;
         if (!sources->at(source)->enabled || (chosen && source != chosen)) {
             continue;
+        }
+        if (sources->at(source)->kind == SourceKind::Custom && bridgeNeedsCookieUpdate(*sources, source)) {
+            cookieWarning = true;
         }
         if (!force && providerCacheFresh(data_, source, time(nullptr), *sources)) {
             cached++;
@@ -200,6 +228,9 @@ void CatalogRefresh::run()
             if (ids.size() == previousCount) break;
             sceKernelUsleep(350000);
         }
+        if (sources->at(source)->kind == SourceKind::Custom && bridgeNeedsCookieUpdate(*sources, source)) {
+            cookieWarning = true;
+        }
         if (interrupted_ || sources != sourceSnapshot()) return;
         if (part.empty()) {
             ++unavailable;
@@ -219,8 +250,12 @@ void CatalogRefresh::run()
     }
 
     if (interrupted_ || sources != sourceSnapshot()) return;
-    setStatus(std::to_string(updated) + " updated / " + std::to_string(cached) + " cached / " +
-              std::to_string(unavailable) + " unavailable | Saved catalogues retained");
+    if (cookieWarning) {
+        setStatus("RuTracker cookies need updating. Open the bridge page on your PC or phone.");
+    } else {
+        setStatus(std::to_string(updated) + " updated / " + std::to_string(cached) + " cached / " +
+                  std::to_string(unavailable) + " unavailable | Saved catalogues retained");
+    }
 }
 
 } // namespace ns
