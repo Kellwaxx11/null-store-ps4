@@ -22,11 +22,11 @@ bool fetchPage(const std::string& url, std::string& out)
 std::string sourceStatusURL(const SourceTable& sources, int source)
 {
     const std::string listing = sources.listingURL(source, 1);
-    const size_t games = listing.find("/games/");
-    if (games == std::string::npos || games == 0) return "";
-    const size_t provider = listing.rfind('/', games - 1);
-    if (provider == std::string::npos) return "";
-    return listing.substr(0, provider + 1) + "status/";
+    const size_t scheme = listing.find("://");
+    if (scheme == std::string::npos) return "";
+    const size_t path = listing.find('/', scheme + 3);
+    const std::string origin = path == std::string::npos ? listing : listing.substr(0, path);
+    return origin + "/status/";
 }
 
 bool bridgeNeedsCookieUpdate(const SourceTable& sources, int source)
