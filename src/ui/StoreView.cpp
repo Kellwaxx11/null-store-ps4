@@ -4,6 +4,8 @@
 #include "ui/I18n.h"
 #include "ui/Theme.h"
 
+static constexpr int kDescriptionLines = 12;
+
 namespace ns {
 
 using namespace theme;
@@ -653,8 +655,8 @@ void StoreView::drawGamePage(StoreState& s, float amount)
     if (detail != s.listingDetails.end() && !detail->second.description.empty()) {
         const float descriptionY = buttonY + 92.0f;
         r_.text(tr("Description"), x, descriptionY, kFontLabel, kText);
-        r_.textLines(detail->second.description, x, descriptionY + 28.0f, kFontSmall, kMuted, 1150.0f, 8);
-        mediaY = std::max(mediaY, descriptionY + 205.0f);
+        r_.textLines(detail->second.description, x, descriptionY + 28.0f, kFontSmall, kMuted, 1150.0f, kDescriptionLines);
+        mediaY = std::max(mediaY, descriptionY + 28.0f + kDescriptionLines * (kFontSmall + 5.0f));
     }
     if (s.officialArt && !s.mediaCount() && art_.loadingMedia(text.titleId)) {
         spinner(x + 13, mediaY - 6, 10);

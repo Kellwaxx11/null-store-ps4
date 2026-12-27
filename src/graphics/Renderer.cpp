@@ -486,11 +486,19 @@ void Renderer::textLines(const std::string& str, float x, float baseline, int si
                          int maxLines)
 {
     std::string rest = str;
+    for (size_t cr; (cr = rest.find('\r')) != std::string::npos;) {
+        rest.erase(cr, 1);
+    }
     for (int line = 0; line < maxLines && !rest.empty(); ++line) {
         float used = 0.0f;
         size_t end = 0;
         size_t lastSpace = 0;
+        bool hardBreak = false;
         while (end < rest.size()) {
+            if (rest[end] == '\n') {
+                hardBreak = true; // explicit line break ends this row
+                break;
+            }
             size_t next = end;
             const float advance = static_cast<float>(font_.glyph(nextCodepoint(rest, next), size).advance);
             if (used + advance > width) {
@@ -502,13 +510,21 @@ void Renderer::textLines(const std::string& str, float x, float baseline, int si
             }
             end = next;
         }
+        const float lineY = baseline + static_cast<float>(line * (size + 5));
+        if (hardBreak) {
+            if (end > 0) {
+                text(rest.substr(0, end), x, lineY, size, color, width);
+            }
+            rest.erase(0, end + 1); // "\n\n" leaves one empty row
+            continue;
+        }
         if (end == 0) {
             break;
         }
         if (end < rest.size() && lastSpace) {
             end = lastSpace; // break at the last word boundary that fits
         }
-        text(rest.substr(0, end), x, baseline + static_cast<float>(line * (size + 5)), size, color, width);
+        text(rest.substr(0, end), x, lineY, size, color, width);
         rest = rest.substr(end);
         while (!rest.empty() && rest[0] == ' ') {
             rest.erase(0, 1);
