@@ -1005,6 +1005,11 @@ void StoreView::drawSettings(const StoreState& s)
         settingRow(box(x, frame.y + 120.0f + static_cast<float>(i) * 74.0f, width, 62.0f), rows[i][0], rows[i][1],
                    i == s.settingsSelected);
     }
+    if (s.settingsSelected == SETTING_DEBRID_KEY && s.debrid > 0) {
+        r_.textFit(tr("Or enter the key from your phone:"), x, frame.bottom() - 150.0f, kFontSmall, kMuted, width);
+        r_.textFit(s.setupURL.empty() ? tr("Phone setup unavailable") : s.setupURL, x, frame.bottom() - 124.0f,
+                   kFontBody, kText, width);
+    }
     r_.textRight("NULL_store v" NS_VERSION, frame.right() - 56.0f, ui::baseline(r_, frame.bottom() - 59.0f, kFontSmall),
                  kFontSmall, kDim);
     dialogHints(frame, { { { Key::Cross }, s.settingsSelected == SETTING_ARTWORK      ? tr("Turn on / off")

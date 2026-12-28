@@ -523,7 +523,10 @@ void Application::syncWorkers()
 {
     StoreState& ui = *ui_;
 
-    if (ui.sourceFilterPicker && ui.setupURL.empty()) {
+    // Debrid keys typed on the phone page; the file is only written here.
+    drainDebridKeys([&](int service, const std::string& key) { ui.setDebridKeyFor(service, key); });
+
+    if ((ui.sourceFilterPicker || ui.settings) && ui.setupURL.empty()) {
         const auto now = sceKernelGetProcessTime();
         if (now >= nextSetupAddressCheck_) {
             nextSetupAddressCheck_ = now + 5000000;
