@@ -12,6 +12,7 @@
 // name is kept for SNI, the certificate check and the Host header.
 
 #include "network_ps4.h"
+#include "net_policy.h"
 #include "source_model.h"
 
 #include "core/Platform.h"
@@ -720,7 +721,7 @@ bool exchange(const std::string& url, Exchange ex, const std::function<bool(cons
     for (int hop = 0; hop < 6; hop++) {
         dusk::net::Url parsed;
         if (!dusk::net::parseUrl(current, parsed) || (parsed.scheme != "https" && parsed.scheme != "http")) {
-            portalNetworkTrace("%s failed url=%.120s hop=%d reason=invalid_url", ex.method.c_str(), current.c_str(), hop);
+            portalNetworkTrace("%s failed url=%.120s hop=%d reason=invalid_url", ex.method.c_str(), urlForLog(current).c_str(), hop);
             return false;
         }
         std::string why, location;
@@ -741,13 +742,18 @@ bool exchange(const std::string& url, Exchange ex, const std::function<bool(cons
                                parsed.host.c_str(), hop);
             return false;
         }
+        if (isSchemeDowngrade(parsed.scheme, next)) {
+            portalNetworkTrace("%s failed host=%s hop=%d reason=redirect_downgrade", ex.method.c_str(),
+                               parsed.host.c_str(), hop);
+            return false;
+        }
         if (status != 307 && status != 308 && (ex.method == "POST" || ex.method == "PUT")) {
             ex.method = "GET";
             ex.body = nullptr;
         }
         current = next;
     }
-    portalNetworkTrace("%s failed url=%.120s reason=redirect_limit", ex.method.c_str(), current.c_str());
+    portalNetworkTrace("%s failed url=%.120s reason=redirect_limit", ex.method.c_str(), urlForLog(current).c_str());
     return false;
 }
 
