@@ -304,16 +304,16 @@ bool preflight(const ArchiveSet& set, const std::string& directory, const SavedS
     return status == ARCHIVE_EOF && entryCount != 0;
 }
 
-bool enoughFreeSpace(const std::string& directory, uint64_t required)
+// Bytes free to a non-privileged writer on the volume holding the folder (0 if unknown).
+uint64_t availableSpace(const std::string& directory)
 {
     struct statvfs volume {};
-    if (statvfs(directory.c_str(), &volume) != 0) return false;
+    if (statvfs(directory.c_str(), &volume) != 0) return 0;
     const uint64_t unit = volume.f_frsize ? volume.f_frsize : volume.f_bsize;
-    if (unit == 0) return false;
-    const uint64_t available = volume.f_bavail > std::numeric_limits<uint64_t>::max() / unit
-                                   ? std::numeric_limits<uint64_t>::max()
-                                   : static_cast<uint64_t>(volume.f_bavail) * unit;
-    return available >= required;
+    if (unit == 0) return 0;
+    return volume.f_bavail > std::numeric_limits<uint64_t>::max() / unit
+               ? std::numeric_limits<uint64_t>::max()
+               : static_cast<uint64_t>(volume.f_bavail) * unit;
 }
 
 bool makeDirectories(const std::string& root, const std::string& relative, bool includeLeaf)
@@ -551,7 +551,7 @@ void ArchiveExtractor::loop()
             if (!ok) break;
             uint64_t unpacked = 0;
             size_t entries = 0;
-            uint64_t sourceBytes = 0;
+            uint64_t sourceBytes = 0; // checked to exist; not new space, see below
             if (!preflight(set, job->directory, saved, unpacked, entries, keepGoing)) {
                 if (stopped) break;
                 failureReason = "Archive is invalid or contains an unsafe entry.";
@@ -563,8 +563,9 @@ void ArchiveExtractor::loop()
                 ok = false;
                 break;
             }
-            if (sourceBytes > std::numeric_limits<uint64_t>::max() - unpacked ||
-                !addSize(totalRequired, sourceBytes + unpacked) ||
+            // The archives already occupy their space and it stays allocated until the
+            // run ends, so only the extracted files need new space.
+            if (!addSize(totalRequired, unpacked) ||
                 entries > kMaxEntries - totalEntries) {
                 failureReason = "Archive size totals exceed supported limits.";
                 ok = false;
@@ -582,9 +583,15 @@ void ArchiveExtractor::loop()
             failureReason = "No supported files were found in the archives.";
             ok = false;
         }
-        if (ok && !halted && !enoughFreeSpace(job->directory, totalRequired)) {
-            failureReason = "Not enough free space for the archives and extracted files.";
-            ok = false;
+        if (ok && !halted) {
+            const uint64_t available = availableSpace(job->directory);
+            if (available < totalRequired) {
+                failureReason = "Not enough free space for the extracted files.";
+                ok = false;
+                installLog("Archive extraction space check failed: job=%d required=%llu available=%llu",
+                           jobId, static_cast<unsigned long long>(totalRequired),
+                           static_cast<unsigned long long>(available));
+            }
         }
         if (ok && !halted)
             installLog("Archive extraction space check passed: job=%d entries=%zu required=%llu",
