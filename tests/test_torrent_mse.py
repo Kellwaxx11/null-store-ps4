@@ -88,15 +88,17 @@ class EncryptedSeed(socketserver.BaseRequestHandler):
         sock, server = self.request, self.server
         try:
             sock.settimeout(8)
-            first = base.exact(sock, 1)
-            if first == b'\x13':
+            # A key exchange starts with a random public value, so its first byte is 0x13 about 1 time in 256.
+            # Only the whole plaintext prefix identifies a plain handshake.
+            first = base.exact(sock, 20)
+            if first == b'\x13BitTorrent protocol':
                 server.plain_attempts += 1
                 if not server.plain_ok:
                     return  # clients that insist on encryption simply hang up
-                hs = first + base.exact(sock, 67)
+                hs = first + base.exact(sock, 48)
                 sock.sendall(bittorrent_handshake(server.ihash))
                 return serve_wire(Stream(sock), server)
-            ya = int.from_bytes(first + base.exact(sock, 95), 'big')
+            ya = int.from_bytes(first + base.exact(sock, 76), 'big')
             y = int.from_bytes(os.urandom(20), 'big')
             secret = pow(ya, y, P).to_bytes(96, 'big')
             sock.sendall(pow(2, y, P).to_bytes(96, 'big') + os.urandom(37))
