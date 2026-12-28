@@ -129,3 +129,4 @@ The store renders with the precompiled Piglet shader binaries of the SDL2 PS4 po
 Archive extraction uses libarchive 3.8.1 (BSD 2-Clause, including its RAR readers), zlib 1.3.1 (zlib license), and liblzma 5.6.4 (0BSD). Their license texts are included in `third_party/libarchive/LICENSE`, `third_party/zlib/LICENSE`, and `third_party/xz/LICENSE`.
 
 [Latest release checksums](../../releases/latest/download/SHA256SUMS.txt)
+
