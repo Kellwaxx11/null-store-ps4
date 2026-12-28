@@ -1019,7 +1019,8 @@ struct StoreState {
                 return;
             }
             if (a == TAB_PREV || a == TAB_NEXT) {
-                tab = TAB_ALL;
+                tab = (tab + (a == TAB_NEXT ? 1 : 2)) % 3;
+                selected = 0;
                 filter();
                 return;
             }

@@ -138,6 +138,8 @@ const Row kRows[] = {
     { "Debrid service", "Serviço Debrid", "Servicio Debrid", "Debrid hizmeti", "Service Debrid", "Servizio Debrid" },
     { "Debrid API key", "Chave de API do Debrid", "Clave API de Debrid", "Debrid API anahtarı", "Clé API Debrid", "Chiave API Debrid" },
     { "Download Settings", "Configurações de download", "Ajustes de descarga", "İndirme ayarları", "Paramètres de téléchargement", "Impostazioni di download" },
+    { "Torrent Client", "Cliente torrent", "Cliente torrent", "Torrent istemcisi", "Client torrent", "Client torrent" },
+    { "Direct Downloads", "Downloads diretos", "Descargas directas", "Doğrudan indirmeler", "Téléchargements directs", "Download diretti" },
     { "Active downloads", "Downloads ativos", "Descargas activas", "Etkin indirmeler", "Téléchargements actifs", "Download attivi" },
     { "Upload to peers", "Enviar para outros peers", "Enviar a otros peers", "Eşlere yükle", "Envoyer aux pairs", "Invia ai peer" },
     { "Give up when no peers found", "Desistir se não houver peers", "Rendirse si no hay peers", "Eş bulunamazsa vazgeç", "Abandonner sans pairs", "Rinuncia se non ci sono peer" },

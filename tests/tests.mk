@@ -138,6 +138,20 @@ build/test_archive_paths: tests/test_archive_paths.cpp src/archive_path.h
 test: test-archive-paths
 test-archive-paths: build/test_archive_paths
 	./build/test_archive_paths
+# The archive extractor on the host, with the vendored libarchive, zlib and xz built for it.
+ARCHIVE_HOST_OBJS := $(patsubst %.c,build/host/vendor/%.o,$(ARCHIVE_C) $(ZLIB_C) $(XZ_C))
+build/host/vendor/third_party/libarchive/%.o: EXTRA_CFLAGS := -DHAVE_CONFIG_H -include third_party/libarchive/src/config.h -U__FreeBSD__ -Ithird_party/libarchive/src -Ithird_party/zlib/src -Ithird_party/xz/src/liblzma/api -Ithird_party/xz/src/liblzma
+build/host/vendor/third_party/xz/%.o: EXTRA_CFLAGS := -include third_party/xz/ps4_config.h -Ithird_party/xz/src/common -Ithird_party/xz/src/liblzma/common -Ithird_party/xz/src/liblzma/check -Ithird_party/xz/src/liblzma/lz -Ithird_party/xz/src/liblzma/rangecoder -Ithird_party/xz/src/liblzma/lzma -Ithird_party/xz/src/liblzma/delta -Ithird_party/xz/src/liblzma/simple -Ithird_party/xz/src/liblzma/api
+build/host/vendor/%.o: %.c Makefile
+	@mkdir -p $(dir $@)
+	@$(HOST_CC) -O1 -g -w $(EXTRA_CFLAGS) -c $< -o $@
+build/test_archive_extractor: tests/test_archive_extractor.cpp src/archive_extractor.cpp src/archive_extractor.h src/archive_path.h src/download_paths.h src/data_root.h src/path_info.h src/install_log.h $(ARCHIVE_HOST_OBJS)
+	@mkdir -p build
+	$(HOST_CXX) -std=c++17 -O1 -g -w -DPORTAL_HOST -DPORTAL_DESCRIPTOR_STAT -fsanitize=address,undefined -Isrc -Ithird_party/libarchive/src tests/test_archive_extractor.cpp src/archive_extractor.cpp $(ARCHIVE_HOST_OBJS) -o $@
+.PHONY: test-archive-extractor
+test: test-archive-extractor
+test-archive-extractor: build/test_archive_extractor
+	./build/test_archive_extractor
 build/test_description_wrap: tests/test_description_wrap.cpp src/graphics/Renderer.cpp src/graphics/Renderer.h src/graphics/Font.cpp src/graphics/Font.h src/graphics/Image.cpp src/core/Log.cpp src/ui/Theme.h $(WEBP_HOST_OBJS)
 	@mkdir -p build
 	$(HOST_CXX) -DPORTAL_HOST -DNS_HOST -std=c++17 -O1 -g -fsanitize=address,undefined -Isrc -Ithird_party -Ithird_party/libwebp $< src/graphics/Renderer.cpp src/graphics/Font.cpp src/graphics/Image.cpp src/core/Log.cpp $(WEBP_HOST_OBJS) -o $@

@@ -1027,13 +1027,13 @@ void StoreView::drawTorrentSettings(const StoreState& s)
     const float width = frame.w - 112.0f;
     const int first = s.torrentPage == 0 ? TORRENT_ACTIVE : TORRENT_DIRECT_STREAMS;
     const int last = s.torrentPage == 0 ? TORRENT_NO_PEERS : TORRENT_COUNT - 1;
-    r_.textCentered(s.torrentPage == 0 ? tr("Download Settings") : tr("Direct downloads"),
+    r_.textCentered(s.torrentPage == 0 ? tr("Torrent Client") : tr("Direct Downloads"),
                     frame.x + frame.w * 0.5f, frame.y + 88.0f, kFontSmall, kMuted);
     for (int i = first; i <= last; ++i) {
         settingRow(box(x, frame.y + 126.0f + static_cast<float>(i - first) * 58.0f, width, 50.0f), tr(torrentSetting(i).title),
                    tr(s.torrent.label(i)), i == s.torrentSelected);
     }
-    dialogHints(frame, { { { Key::L1 }, tr("Download Settings") }, { { Key::R1 }, tr("Direct downloads") },
+    dialogHints(frame, { { { Key::L1 }, tr("Torrent Client") }, { { Key::R1 }, tr("Direct Downloads") },
                          { { Key::Cross }, tr("Change") }, { { Key::Circle }, tr("Back") } });
 }
 

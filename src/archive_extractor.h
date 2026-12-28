@@ -55,7 +55,8 @@ public:
     ArchiveExtractor& operator=(const ArchiveExtractor&) = delete;
 
     bool start();
-    bool enqueue(int jobId, const std::string& directory, int mode);
+    // retryFailed: start again a job that failed or was cancelled.
+    bool enqueue(int jobId, const std::string& directory, int mode, bool retryFailed = false);
     void setPaused(int jobId, bool paused);
     void cancel(int jobId);
     bool snapshot(int jobId, ArchiveProgress& progress);

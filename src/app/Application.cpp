@@ -466,7 +466,7 @@ void Application::handleRequests()
     if (ui.installExtractRequest) {
         ui.installExtractRequest = false;
         if (archiveExtractorReady_ && ui.installJob > 0 &&
-            archiveExtractor_->enqueue(ui.installJob, ui.installPath, 1)) {
+            archiveExtractor_->enqueue(ui.installJob, ui.installPath, 1, true)) {
             archiveScanNotified_.erase(ui.installJob);
             ui.installError = "Archive extraction started.";
         } else {

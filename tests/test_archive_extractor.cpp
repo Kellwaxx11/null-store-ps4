@@ -1,0 +1,100 @@
+// The archive picker and the extractor on a folder the way the console sees it.
+//
+// On the PS4 the libc lstat is a stub that always fails with ENOSYS (src/path_info.h).
+// This test makes the host do the same, so any call to lstat in the extractor shows up
+// as a missing archive, which is what the console showed. The host build defines
+// PORTAL_HOST and PORTAL_DESCRIPTOR_STAT, so portalPathInfo goes open + fstat, as on
+// the console, and does not call the overridden lstat.
+#include "../src/archive_extractor.h"
+
+#include <cassert>
+#include <cerrno>
+#include <chrono>
+#include <cstdio>
+#include <iostream>
+#include <string>
+#include <thread>
+
+#include <sys/stat.h>
+#include <unistd.h>
+
+extern "C" int lstat(const char*, struct stat*) noexcept
+{
+    errno = ENOSYS;
+    return -1;
+}
+
+using namespace ns;
+
+static void writeText(const std::string& path, const std::string& text)
+{
+    FILE* file = fopen(path.c_str(), "wb");
+    assert(file);
+    assert(fwrite(text.data(), 1, text.size(), file) == text.size());
+    fclose(file);
+}
+
+static std::string readText(const std::string& path)
+{
+    FILE* file = fopen(path.c_str(), "rb");
+    if (!file) return "";
+    std::string text;
+    char buffer[4096];
+    size_t count = 0;
+    while ((count = fread(buffer, 1, sizeof buffer, file)) > 0) text.append(buffer, count);
+    fclose(file);
+    return text;
+}
+
+static ArchiveState waitSettled(ArchiveExtractor& extractor, int job)
+{
+    ArchiveProgress progress;
+    for (int i = 0; i < 2000; ++i) {
+        assert(extractor.snapshot(job, progress));
+        if (progress.state != ArchiveState::Queued && progress.state != ArchiveState::Extracting) return progress.state;
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    assert(!"extraction did not settle");
+    return progress.state;
+}
+
+int main()
+{
+    char dir[] = "/tmp/archive-extractor-XXXXXX";
+    assert(mkdtemp(dir));
+    const std::string root = dir;
+    const std::string job = root + "/downloads/25";
+    assert(mkdir((root + "/downloads").c_str(), 0777) == 0);
+    assert(mkdir(job.c_str(), 0777) == 0);
+
+    // The folder from the report: an archive, and the stale record an earlier run left.
+    // The archive is not a real RAR, so the extraction itself must fail.
+    writeText(job + "/Gran.Turismo.7_CUSA24767.rar", std::string(4096, 'x'));
+    writeText(job + "/.nullstore-extraction.tsv", "COMPLETE\n");
+
+    // 1. The archive is listed even though lstat fails.
+    const auto files = scanArchiveFiles(root, 25, job);
+    assert(files.size() == 1);
+    assert(files[0].name == "Gran.Turismo.7_CUSA24767.rar");
+    assert(files[0].bytes == 4096);
+
+    // 2. A COMPLETE record with no extracted entries is not believed: the archive is run, and it fails.
+    ArchiveExtractor extractor(root);
+    assert(extractor.start());
+    assert(extractor.enqueue(25, job, 1));
+    assert(waitSettled(extractor, 25) == ArchiveState::Failed);
+
+    // 3. A failed job is not started again by an ordinary call, which the app makes every frame.
+    ArchiveProgress progress;
+    assert(extractor.enqueue(25, job, 1));
+    assert(extractor.snapshot(25, progress) && progress.state == ArchiveState::Failed);
+    // 4. An explicit retry runs it again, and it fails again on the same archive.
+    assert(extractor.enqueue(25, job, 1, true));
+    assert(waitSettled(extractor, 25) == ArchiveState::Failed);
+
+    // 5. Nothing claimed completion: the record is still the one from the earlier run.
+    assert(readText(job + "/.nullstore-extraction.tsv") == "COMPLETE\n");
+
+    std::cout << "Archive picker and extractor on a PS4-style stat: listing, stale records, failed retries and state files passed.\n";
+    return 0;
+}

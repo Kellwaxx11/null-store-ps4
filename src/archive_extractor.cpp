@@ -3,6 +3,7 @@
 #include "archive_path.h"
 #include "download_paths.h"
 #include "install_log.h"
+#include "path_info.h"
 
 #include <archive.h>
 #include <archive_entry.h>
@@ -52,7 +53,7 @@ std::string lower(std::string value)
 
 bool regularFile(const std::string& path, struct stat& info)
 {
-    if (lstat(path.c_str(), &info) != 0) return false;
+    if (portalPathInfo(path.c_str(), &info) != 0) return false;
     return S_ISREG(info.st_mode);
 }
 
@@ -66,7 +67,7 @@ bool readState(const std::string& path, SavedState& state)
     if (fd < 0) return errno == ENOENT;
 
     struct stat info {};
-    if (fstat(fd, &info) != 0 || !S_ISREG(info.st_mode) || info.st_size < 0 ||
+    if (portalDescriptorInfo(fd, &info) != 0 || !S_ISREG(info.st_mode) || info.st_size < 0 ||
         static_cast<uint64_t>(info.st_size) > kMaxStateBytes) {
         close(fd);
         return false;
@@ -112,7 +113,7 @@ bool appendState(const std::string& path, const std::string& record)
                   , 0600);
     if (fd < 0) return false;
     struct stat info {};
-    bool ok = fstat(fd, &info) == 0 && S_ISREG(info.st_mode);
+    bool ok = portalDescriptorInfo(fd, &info) == 0 && S_ISREG(info.st_mode);
     size_t done = 0;
     while (ok && done < record.size()) {
         const ssize_t count = write(fd, record.data() + done, record.size() - done);
@@ -164,7 +165,7 @@ void collectArchiveFiles(const std::string& root, const std::string& jobDirector
         const std::string path = directory + "/" + name;
         if (!pathInsideDownloadDir(root, jobId, jobDirectory, path)) continue;
         struct stat info {};
-        if (lstat(path.c_str(), &info) != 0) continue;
+        if (portalPathInfo(path.c_str(), &info) != 0) continue;
         if (S_ISDIR(info.st_mode)) {
             collectArchiveFiles(root, jobDirectory, path, jobId, files, depth + 1, visited);
         } else if (S_ISREG(info.st_mode)) {
@@ -323,7 +324,7 @@ bool makeDirectories(const std::string& root, const std::string& relative, bool 
         current += "/" + relative.substr(start, end - start);
         if (mkdir(current.c_str(), 0777) != 0 && errno != EEXIST) return false;
         struct stat info {};
-        if (lstat(current.c_str(), &info) != 0 || !S_ISDIR(info.st_mode)) {
+        if (portalPathInfo(current.c_str(), &info) != 0 || !S_ISDIR(info.st_mode)) {
             errno = ENOTDIR;
             return false;
         }
@@ -361,7 +362,7 @@ std::vector<ArchiveFile> scanArchiveFiles(const std::string& root, int jobId, co
     std::sort(paths.begin(), paths.end());
     for (const auto& path : paths) {
         struct stat info {};
-        if (lstat(path.c_str(), &info) != 0 || !S_ISREG(info.st_mode) || info.st_size < 0) continue;
+        if (portalPathInfo(path.c_str(), &info) != 0 || !S_ISREG(info.st_mode) || info.st_size < 0) continue;
         result.push_back({path, path.substr(directory.size() + 1), static_cast<uint64_t>(info.st_size)});
     }
     return result;
@@ -397,7 +398,7 @@ void* ArchiveExtractor::entry(void* context)
     return nullptr;
 }
 
-bool ArchiveExtractor::enqueue(int jobId, const std::string& directory, int mode)
+bool ArchiveExtractor::enqueue(int jobId, const std::string& directory, int mode, bool retryFailed)
 {
     if (jobId <= 0 || mode < 1 || mode > 2 || !validDownloadDir(root_, jobId, directory) ||
         !downloadDirectoryChain(directory))
@@ -410,9 +411,13 @@ bool ArchiveExtractor::enqueue(int jobId, const std::string& directory, int mode
         const ArchiveProgress& progress = existing->second->progress;
         const bool running = progress.state == ArchiveState::Queued || progress.state == ArchiveState::Extracting ||
                              progress.state == ArchiveState::Paused;
+        // Failed and cancelled jobs stay that way until the user asks again. The app
+        // calls enqueue every frame for finished downloads, so a retry here would
+        // run a broken archive over and over.
+        const bool stopped = progress.state == ArchiveState::Failed || progress.state == ArchiveState::Cancelled;
         if (running ||
             (progress.state == ArchiveState::Complete && (progress.entriesTotal != 0 || !archivesPresent)) ||
-            !archivesPresent) {
+            !archivesPresent || (stopped && !retryFailed)) {
             pthread_mutex_unlock(&mutex_);
             return true;
         }
@@ -665,7 +670,7 @@ void ArchiveExtractor::loop()
                             break;
                         }
                         struct stat temporaryInfo {};
-                        if (lstat(temporary.c_str(), &temporaryInfo) == 0) {
+                        if (portalPathInfo(temporary.c_str(), &temporaryInfo) == 0) {
                             if (!S_ISREG(temporaryInfo.st_mode) || unlink(temporary.c_str()) != 0) {
                                 failureReason = "Could not remove an incomplete temporary file.";
                                 ok = false;

@@ -2,6 +2,7 @@
 
 #include "catalog.h"
 #include "json_lite.h"
+#include "path_info.h"
 
 #include <sys/stat.h>
 
@@ -668,7 +669,7 @@ struct Run {
 uint64_t fileSize(const std::string& path)
 {
     struct stat st;
-    return stat(path.c_str(), &st) == 0 ? static_cast<uint64_t>(st.st_size) : 0;
+    return portalPathInfo(path.c_str(), &st) == 0 ? static_cast<uint64_t>(st.st_size) : 0;
 }
 
 // ---- Downloading the files ----------------------------------------------------
