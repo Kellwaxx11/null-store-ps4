@@ -4,6 +4,7 @@
 #include "../src/debrid.h"
 #include "../src/catalog.h"
 #include "../src/json_lite.h"
+#include "../src/net_policy.h"
 
 #include <algorithm>
 #include <cassert>
@@ -519,6 +520,42 @@ int main()
         torrent_callbacks cb = callbacks();
         assert(debridRun(net, debridConfig("build/debrid-test"), meta, "build/debrid-test/state", dir, &cb) == 0);
         assert(readFile(dir + "/update.pkg") == std::string(64, 'a'));
+    }
+
+    // Premiumize: the key travels in the Authorization header, never in a URL. The first
+    // call is refused on purpose; only the request itself is checked.
+    {
+        writeFile("build/debrid-test/settings.txt", "debrid=3\n");
+        writeFile("build/debrid-test/debrid-keys.txt", "3=pm-secret-key\n");
+        Script s;
+        script = &s;
+        s.answer = [&](const Call& call, int&) -> std::string {
+            (void)call;
+            return "{\"status\":\"error\",\"message\":\"refused\"}";
+        };
+        clean(dir);
+        torrent_callbacks cb = callbacks();
+        assert(debridRun(net, debridConfig("build/debrid-test"), meta, "build/debrid-test/state", dir, &cb) != 0);
+        assert(!s.calls.empty());
+        for (const Call& call : s.calls) {
+            assert(call.url.find("pm-secret-key") == std::string::npos);
+            assert(call.url.find("apikey") == std::string::npos);
+            assert(call.body.find("pm-secret-key") == std::string::npos);
+        }
+        bool bearer = false;
+        for (const std::string& header : s.calls[0].headers) bearer = bearer || header == "Authorization: Bearer pm-secret-key";
+        assert(bearer);
+    }
+
+    // The redaction and redirect policy helpers.
+    {
+        assert(urlForLog("https://api.torbox.app/v1/api/torrents/requestdl?token=SECRET&id=1") == "https://api.torbox.app/v1/api/torrents/requestdl?...");
+        assert(urlForLog("https://plain.example/path") == "https://plain.example/path");
+        assert(isSchemeDowngrade("https", "http://cdn.example/x"));
+        assert(!isSchemeDowngrade("https", "https://cdn.example/x"));
+        assert(!isSchemeDowngrade("http", "http://cdn.example/x"));
+        assert(isSchemeDowngrade("https", "HTTP://cdn.example/x"));
+        assert(!isSchemeDowngrade("https", "httpsx://cdn.example/x"));
     }
 
     // A large file: parallel parts, two interrupted ranges, cancellation/resume; then

@@ -311,8 +311,10 @@ bool Client::add(const std::string& meta, std::string& id, std::string& why)
     }
     case PREMIUMIZE: {
         const std::string b = boundary();
-        if (!call("POST", "https://www.premiumize.me/api/transfer/create?apikey=" + urlEncode(config_.key),
-                  { "Content-Type: multipart/form-data; boundary=" + b }, multipart(b, {}, "file", meta), answer,
+        // The key goes in the Authorization header, not the URL: URLs reach logs and proxies.
+        auto headers = auth();
+        headers.push_back("Content-Type: multipart/form-data; boundary=" + b);
+        if (!call("POST", "https://www.premiumize.me/api/transfer/create", headers, multipart(b, {}, "file", meta), answer,
                   status, why))
             return false;
         if (answer["status"].str() != "success") {
@@ -380,8 +382,8 @@ bool Client::premiumizeFolder(const std::string& folder, std::vector<RemoteFile>
     if (depth > 6) return true;
     json::Value answer;
     int status = 0;
-    if (!call("GET", "https://www.premiumize.me/api/folder/list?apikey=" + urlEncode(config_.key) + "&id=" + urlEncode(folder),
-              {}, "", answer, status, why))
+    if (!call("GET", "https://www.premiumize.me/api/folder/list?id=" + urlEncode(folder),
+              auth(), "", answer, status, why))
         return false;
     if (answer["status"].str() != "success") {
         why = serviceError(answer);
@@ -480,7 +482,7 @@ bool Client::status(const std::string& id, Remote& remote, std::string& why)
         return true;
     }
     case PREMIUMIZE: {
-        if (!call("GET", "https://www.premiumize.me/api/transfer/list?apikey=" + urlEncode(config_.key), {}, "", answer,
+        if (!call("GET", "https://www.premiumize.me/api/transfer/list", auth(), "", answer,
                   status, why))
             return false;
         if (answer["status"].str() != "success") {
@@ -506,8 +508,8 @@ bool Client::status(const std::string& id, Remote& remote, std::string& why)
             const std::string file = (*transfer)["file_id"].str();
             if (!file.empty()) {
                 json::Value item;
-                if (!call("GET", "https://www.premiumize.me/api/item/details?apikey=" + urlEncode(config_.key) + "&id=" + urlEncode(file),
-                          {}, "", item, status, why))
+                if (!call("GET", "https://www.premiumize.me/api/item/details?id=" + urlEncode(file),
+                          auth(), "", item, status, why))
                     return false;
                 remote.files.push_back({ item["name"].str(), item["size"].u64(), item["link"].str() });
             } else if (!premiumizeFolder((*transfer)["folder_id"].str(), remote.files, why, 0)) {
