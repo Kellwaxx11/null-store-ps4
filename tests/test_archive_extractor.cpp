@@ -95,6 +95,18 @@ int main()
     // 5. Nothing claimed completion: the record is still the one from the earlier run.
     assert(readText(job + "/.nullstore-extraction.tsv") == "COMPLETE\n");
 
-    std::cout << "Archive picker and extractor on a PS4-style stat: listing, stale records, failed retries and state files passed.\n";
+    // 6. A cancel that arrives before the worker starts stops the job during the archive pass,
+    //    so no COMPLETE is written and the state can be deleted.
+    const std::string cancelJob = root + "/downloads/26";
+    assert(mkdir(cancelJob.c_str(), 0777) == 0);
+    writeText(cancelJob + "/Game.rar", std::string(4096, 'x'));
+    ArchiveExtractor cancelling(root);
+    assert(cancelling.enqueue(26, cancelJob, 1));
+    cancelling.cancel(26);
+    assert(cancelling.start());
+    assert(waitSettled(cancelling, 26) == ArchiveState::Cancelled);
+    assert(readText(cancelJob + "/.nullstore-extraction.tsv") == "CANCELLED\n");
+
+    std::cout << "Archive picker and extractor on a PS4-style stat: listing, stale records, failed retries, cancel and state files passed.\n";
     return 0;
 }

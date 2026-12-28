@@ -19,6 +19,7 @@
 #include <cctype>
 #include <cstdio>
 #include <cstring>
+#include <functional>
 #include <limits>
 #include <set>
 #include <utility>
@@ -267,7 +268,7 @@ bool archiveBytes(const ArchiveSet& set, uint64_t& bytes)
 }
 
 bool preflight(const ArchiveSet& set, const std::string& directory, const SavedState& saved,
-               uint64_t& unpackedBytes, size_t& entryCount)
+               uint64_t& unpackedBytes, size_t& entryCount, const std::function<bool()>& keepGoing)
 {
     unpackedBytes = 0;
     entryCount = 0;
@@ -277,6 +278,8 @@ bool preflight(const ArchiveSet& set, const std::string& directory, const SavedS
     archive_entry* entry = nullptr;
     int status = ARCHIVE_OK;
     while ((status = archive_read_next_header(reader.value, &entry)) == ARCHIVE_OK) {
+        // Pausing waits here; a cancel or shutdown stops the pass.
+        if (!keepGoing()) return false;
         if (++entryCount > kMaxEntries) return false;
         const char* rawPath = archive_entry_pathname(entry);
         const char* hardlink = archive_entry_hardlink(entry);
@@ -514,8 +517,33 @@ void ArchiveExtractor::loop()
         }
 
         installLog("Archive extraction preflight: job=%d archives=%zu", jobId, sets.size());
+        // Pause and cancel also apply while the archives are being read.
+        auto cancelled = [&]() {
+            pthread_mutex_lock(&mutex_);
+            const bool value = job->cancelRequested;
+            pthread_mutex_unlock(&mutex_);
+            return value;
+        };
+        auto waitIfPaused = [&]() {
+            pthread_mutex_lock(&mutex_);
+            while (!quitting_ && job->pauseRequested && !job->cancelRequested) {
+                job->progress.state = ArchiveState::Paused;
+                pthread_cond_wait(&changed_, &mutex_);
+            }
+            const bool stop = quitting_ || job->cancelRequested;
+            if (!stop) job->progress.state = ArchiveState::Extracting;
+            pthread_mutex_unlock(&mutex_);
+            return !stop;
+        };
+
         SavedState saved;
         bool ok = readState(job->directory + "/" + kStateFile, saved);
+        bool stopped = false;
+        auto keepGoing = [&]() {
+            if (waitIfPaused()) return true;
+            stopped = true;
+            return false;
+        };
         std::string failureReason = ok ? "" : "Could not read the extraction progress record.";
         size_t totalEntries = 0;
         uint64_t totalRequired = 0;
@@ -524,7 +552,8 @@ void ArchiveExtractor::loop()
             uint64_t unpacked = 0;
             size_t entries = 0;
             uint64_t sourceBytes = 0;
-            if (!preflight(set, job->directory, saved, unpacked, entries)) {
+            if (!preflight(set, job->directory, saved, unpacked, entries, keepGoing)) {
+                if (stopped) break;
                 failureReason = "Archive is invalid or contains an unsafe entry.";
                 ok = false;
                 break;
@@ -543,40 +572,28 @@ void ArchiveExtractor::loop()
             }
             totalEntries += entries;
         }
-        if (ok && totalEntries == 0) {
+        // A stop during the pass is not an error unless it was a shutdown.
+        if (stopped && !cancelled()) {
+            ok = false;
+            failureReason = "Extraction stopped before completion.";
+        }
+        const bool halted = stopped || cancelled();
+        if (ok && !halted && totalEntries == 0) {
             failureReason = "No supported files were found in the archives.";
             ok = false;
         }
-        if (ok && !enoughFreeSpace(job->directory, totalRequired)) {
+        if (ok && !halted && !enoughFreeSpace(job->directory, totalRequired)) {
             failureReason = "Not enough free space for the archives and extracted files.";
             ok = false;
         }
-        if (ok)
+        if (ok && !halted)
             installLog("Archive extraction space check passed: job=%d entries=%zu required=%llu",
                        jobId, totalEntries, static_cast<unsigned long long>(totalRequired));
 
         pthread_mutex_lock(&mutex_);
         job->progress.entriesTotal = totalEntries;
-        job->progress.state = ArchiveState::Extracting;
+        if (!job->cancelRequested) job->progress.state = ArchiveState::Extracting;
         pthread_mutex_unlock(&mutex_);
-
-        auto cancelled = [&]() {
-            pthread_mutex_lock(&mutex_);
-            const bool value = job->cancelRequested;
-            pthread_mutex_unlock(&mutex_);
-            return value;
-        };
-        auto waitIfPaused = [&]() {
-            pthread_mutex_lock(&mutex_);
-            while (!quitting_ && job->pauseRequested && !job->cancelRequested) {
-                job->progress.state = ArchiveState::Paused;
-                pthread_cond_wait(&changed_, &mutex_);
-            }
-            const bool stop = quitting_ || job->cancelRequested;
-            if (!stop) job->progress.state = ArchiveState::Extracting;
-            pthread_mutex_unlock(&mutex_);
-            return !stop;
-        };
 
         size_t archiveIndex = 0;
         for (const auto& set : sets) {

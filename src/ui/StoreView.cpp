@@ -770,6 +770,8 @@ void StoreView::drawDownloads(StoreState& s)
             hints.push_back({ { Key::Cross }, archive->second.state == ArchiveState::Paused
                                                    ? tr("Resume extraction")
                                                    : tr("Pause extraction") });
+            // Install still works on a finished download while its archives extract.
+            if (finished) hints.push_back({ { Key::Triangle }, tr("Install") });
             hints.push_back({ { Key::Square }, tr("Cancel extraction") });
         } else if (systemDownload) {
             hints.push_back({ { Key::Square }, tr("Remove") });

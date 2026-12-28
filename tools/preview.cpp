@@ -170,6 +170,14 @@ const std::vector<Scene>& scenes()
              ui.sources = { { "Base game (v1.00)", "" }, { "Update (v1.05)", "" }, { "DLC pack", "" } };
          } },
         { "downloads", showQueue },
+        { "downloads-extracting", [](StoreState& ui) {
+             showQueue(ui);
+             ui.jobSelected = 2;
+             ArchiveProgress progress;
+             progress.jobId = 3;
+             progress.state = ArchiveState::Queued;
+             ui.archiveProgress[3] = progress;
+         } },
         { "background-service", [](StoreState& ui) {
              showQueue(ui);
              ui.action(MANAGE);
