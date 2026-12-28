@@ -58,6 +58,53 @@ static ArchiveState waitSettled(ArchiveExtractor& extractor, int job)
     return progress.state;
 }
 
+// A ZIP holding one stored entry. The reader must seek to the central directory at the end.
+static uint32_t crc32Of(const std::string& data)
+{
+    uint32_t crc = 0xFFFFFFFFu;
+    for (unsigned char byte : data) {
+        crc ^= byte;
+        for (int bit = 0; bit < 8; ++bit) crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1u)));
+    }
+    return ~crc;
+}
+
+static void put16(std::string& out, uint32_t value)
+{
+    out.push_back(static_cast<char>(value & 0xff));
+    out.push_back(static_cast<char>((value >> 8) & 0xff));
+}
+
+static void put32(std::string& out, uint32_t value)
+{
+    put16(out, value & 0xffff);
+    put16(out, value >> 16);
+}
+
+static std::string storedZip(const std::string& name, const std::string& data)
+{
+    const uint32_t crc = crc32Of(data);
+    std::string zip;
+    put32(zip, 0x04034b50);  // local file header
+    put16(zip, 20); put16(zip, 0); put16(zip, 0); put16(zip, 0); put16(zip, 0x21);
+    put32(zip, crc); put32(zip, data.size()); put32(zip, data.size());
+    put16(zip, name.size()); put16(zip, 0);
+    zip += name;
+    zip += data;
+    const uint32_t directoryOffset = static_cast<uint32_t>(zip.size());
+    put32(zip, 0x02014b50);  // central directory header
+    put16(zip, 20); put16(zip, 20); put16(zip, 0); put16(zip, 0); put16(zip, 0); put16(zip, 0x21);
+    put32(zip, crc); put32(zip, data.size()); put32(zip, data.size());
+    put16(zip, name.size()); put16(zip, 0); put16(zip, 0); put16(zip, 0); put16(zip, 0);
+    put32(zip, 0); put32(zip, 0);
+    zip += name;
+    const uint32_t directorySize = static_cast<uint32_t>(zip.size()) - directoryOffset;
+    put32(zip, 0x06054b50);  // end of central directory
+    put16(zip, 0); put16(zip, 0); put16(zip, 1); put16(zip, 1);
+    put32(zip, directorySize); put32(zip, directoryOffset); put16(zip, 0);
+    return zip;
+}
+
 int main()
 {
     char dir[] = "/tmp/archive-extractor-XXXXXX";
@@ -106,6 +153,17 @@ int main()
     assert(cancelling.start());
     assert(waitSettled(cancelling, 26) == ArchiveState::Cancelled);
     assert(readText(cancelJob + "/.nullstore-extraction.tsv") == "CANCELLED\n");
+
+    // 7. A stored ZIP extracts through the seeking reader, and the file is written.
+    const std::string zipJob = root + "/downloads/27";
+    assert(mkdir(zipJob.c_str(), 0777) == 0);
+    writeText(zipJob + "/Game.zip", storedZip("hello.txt", "hello archive\n"));
+    ArchiveExtractor zipper(root);
+    assert(zipper.enqueue(27, zipJob, 1));
+    assert(zipper.start());
+    assert(waitSettled(zipper, 27) == ArchiveState::Complete);
+    assert(readText(zipJob + "/hello.txt") == "hello archive\n");
+    assert(readText(zipJob + "/.nullstore-extraction.tsv").find("COMPLETE\n") != std::string::npos);
 
     std::cout << "Archive picker and extractor on a PS4-style stat: listing, stale records, failed retries, cancel and state files passed.\n";
     return 0;

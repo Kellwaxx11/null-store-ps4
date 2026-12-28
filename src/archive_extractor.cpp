@@ -21,6 +21,7 @@
 #include <cstring>
 #include <functional>
 #include <limits>
+#include <memory>
 #include <set>
 #include <utility>
 
@@ -226,11 +227,88 @@ std::vector<ArchiveSet> collectArchiveSets(const std::string& root, const std::s
     return result;
 }
 
+// One archive file read through our own descriptor. libarchive only seeks over data
+// when fstat reports a regular file, and on the console it does not, so it read the
+// whole archive to pass over entries. These callbacks seek directly.
+struct FileSource {
+    int fd = -1;
+    off_t size = 0;
+    std::vector<char> buffer = std::vector<char>(64 * 1024);
+    ~FileSource()
+    {
+        if (fd >= 0) close(fd);
+    }
+};
+
+int sourceOpen(archive*, void*)
+{
+    return ARCHIVE_OK;
+}
+
+ssize_t sourceRead(archive* a, void* client, const void** data)
+{
+    auto* source = static_cast<FileSource*>(client);
+    ssize_t count = 0;
+    do {
+        count = read(source->fd, source->buffer.data(), source->buffer.size());
+    } while (count < 0 && errno == EINTR);
+    if (count < 0) {
+        archive_set_error(a, errno, "Could not read the archive");
+        return -1;
+    }
+    *data = source->buffer.data();
+    return count;
+}
+
+int64_t sourceSkip(archive*, void* client, int64_t request)
+{
+    auto* source = static_cast<FileSource*>(client);
+    if (request <= 0 || source->fd < 0) return 0;
+    const off_t current = lseek(source->fd, 0, SEEK_CUR);
+    if (current < 0 || current >= source->size) return 0;
+    const off_t available = source->size - current;
+    const off_t step = request < available ? static_cast<off_t>(request) : available;
+    if (lseek(source->fd, current + step, SEEK_SET) < 0) return 0;
+    return step;
+}
+
+int64_t sourceSeek(archive* a, void* client, int64_t offset, int whence)
+{
+    auto* source = static_cast<FileSource*>(client);
+    const off_t target = lseek(source->fd, static_cast<off_t>(offset), whence);
+    if (target < 0) {
+        archive_set_error(a, errno, "Could not seek in the archive");
+        return ARCHIVE_FATAL;
+    }
+    return target;
+}
+
+int sourceClose(archive*, void* client)
+{
+    auto* source = static_cast<FileSource*>(client);
+    if (source->fd >= 0) close(source->fd);
+    source->fd = -1;
+    return ARCHIVE_OK;
+}
+
 struct Reader {
     archive* value = archive_read_new();
+    std::unique_ptr<FileSource> source;
     ~Reader()
     {
         if (value) archive_read_free(value);
+    }
+    bool openSingle(const std::string& path)
+    {
+        source.reset(new FileSource);
+        source->fd = ::open(path.c_str(), O_RDONLY);
+        if (source->fd < 0) return false;
+        const off_t end = lseek(source->fd, 0, SEEK_END);
+        if (end < 0 || lseek(source->fd, 0, SEEK_SET) < 0) return false;
+        source->size = end;
+        return archive_read_set_skip_callback(value, sourceSkip) == ARCHIVE_OK &&
+               archive_read_set_seek_callback(value, sourceSeek) == ARCHIVE_OK &&
+               archive_read_open(value, source.get(), sourceOpen, sourceRead, sourceClose) == ARCHIVE_OK;
     }
     bool open(const std::vector<std::string>& files)
     {
@@ -240,6 +318,7 @@ struct Reader {
             archive_read_support_format_zip(value) != ARCHIVE_OK ||
             archive_read_support_format_7zip(value) != ARCHIVE_OK)
             return false;
+        if (files.size() == 1) return openSingle(files[0]);
         std::vector<const char*> names;
         names.reserve(files.size() + 1);
         for (const auto& file : files) names.push_back(file.c_str());
