@@ -384,16 +384,23 @@ bool preflight(const ArchiveSet& set, const std::string& directory, const SavedS
     return status == ARCHIVE_EOF && entryCount != 0;
 }
 
-// Bytes free to a non-privileged writer on the volume holding the folder (0 if unknown).
-uint64_t availableSpace(const std::string& directory)
+// Bytes free to a non-privileged writer on the volume holding the folder.
+// Returns false when the volume cannot be measured; `error` then holds errno
+// (or 0 when statvfs succeeded but reported no block size).
+bool availableSpace(const std::string& directory, uint64_t& bytes, int& error, struct statvfs& raw)
 {
-    struct statvfs volume {};
-    if (statvfs(directory.c_str(), &volume) != 0) return 0;
-    const uint64_t unit = volume.f_frsize ? volume.f_frsize : volume.f_bsize;
-    if (unit == 0) return 0;
-    return volume.f_bavail > std::numeric_limits<uint64_t>::max() / unit
-               ? std::numeric_limits<uint64_t>::max()
-               : static_cast<uint64_t>(volume.f_bavail) * unit;
+    raw = {};
+    error = 0;
+    if (statvfs(directory.c_str(), &raw) != 0) {
+        error = errno;
+        return false;
+    }
+    const uint64_t unit = raw.f_frsize ? raw.f_frsize : raw.f_bsize;
+    if (unit == 0) return false;
+    bytes = raw.f_bavail > std::numeric_limits<uint64_t>::max() / unit
+                ? std::numeric_limits<uint64_t>::max()
+                : static_cast<uint64_t>(raw.f_bavail) * unit;
+    return true;
 }
 
 bool makeDirectories(const std::string& root, const std::string& relative, bool includeLeaf)
@@ -664,13 +671,23 @@ void ArchiveExtractor::loop()
             ok = false;
         }
         if (ok && !halted) {
-            const uint64_t available = availableSpace(job->directory);
-            if (available < totalRequired) {
+            // An unmeasurable volume is not a full one: the writes still fail with
+            // ENOSPC if the disk really runs out, so only a measured shortfall stops here.
+            uint64_t available = 0;
+            int statError = 0;
+            struct statvfs raw {};
+            if (!availableSpace(job->directory, available, statError, raw)) {
+                installLog("Archive extraction space check unavailable: job=%d statvfs errno=%d required=%llu; continuing",
+                           jobId, statError, static_cast<unsigned long long>(totalRequired));
+            } else if (available < totalRequired) {
                 failureReason = "Not enough free space for the extracted files.";
                 ok = false;
-                installLog("Archive extraction space check failed: job=%d required=%llu available=%llu",
+                installLog("Archive extraction space check failed: job=%d required=%llu available=%llu bavail=%llu frsize=%llu bsize=%llu",
                            jobId, static_cast<unsigned long long>(totalRequired),
-                           static_cast<unsigned long long>(available));
+                           static_cast<unsigned long long>(available),
+                           static_cast<unsigned long long>(raw.f_bavail),
+                           static_cast<unsigned long long>(raw.f_frsize),
+                           static_cast<unsigned long long>(raw.f_bsize));
             }
         }
         if (ok && !halted)
