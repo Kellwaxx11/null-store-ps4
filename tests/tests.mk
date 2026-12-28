@@ -138,6 +138,13 @@ build/test_archive_paths: tests/test_archive_paths.cpp src/archive_path.h
 test: test-archive-paths
 test-archive-paths: build/test_archive_paths
 	./build/test_archive_paths
+build/test_description_wrap: tests/test_description_wrap.cpp src/graphics/Renderer.cpp src/graphics/Renderer.h src/graphics/Font.cpp src/graphics/Font.h src/graphics/Image.cpp src/core/Log.cpp src/ui/Theme.h $(WEBP_HOST_OBJS)
+	@mkdir -p build
+	$(HOST_CXX) -DPORTAL_HOST -DNS_HOST -std=c++17 -O1 -g -fsanitize=address,undefined -Isrc -Ithird_party -Ithird_party/libwebp $< src/graphics/Renderer.cpp src/graphics/Font.cpp src/graphics/Image.cpp src/core/Log.cpp $(WEBP_HOST_OBJS) -o $@
+test: test-description-wrap
+.PHONY: test-description-wrap
+test-description-wrap: build/test_description_wrap
+	./build/test_description_wrap
 build/test_game_details: tests/test_game_details.cpp src/game_details.h src/catalog.h src/catalog_groups.h
 	$(HOST_CXX) -DPORTAL_HOST -std=c++17 -O1 -g -fsanitize=address,undefined -Isrc $< -o $@
 test: test-game-details
