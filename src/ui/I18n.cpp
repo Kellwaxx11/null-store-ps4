@@ -125,6 +125,8 @@ const Row kRows[] = {
     { "Install selected package", "Instalar pacote selecionado", "Instalar paquete seleccionado", "Seçili paketi yükle", "Installer le paquet sélectionné", "Installa il pacchetto selezionato" },
     { "Extracting {0}/{1}", "Extraindo {0}/{1}", "Extrayendo {0}/{1}", "{0}/{1} çıkarılıyor", "Extraction {0}/{1}", "Estrazione {0}/{1}" },
     { "Extraction paused {0}/{1}", "Extração pausada {0}/{1}", "Extracción pausada {0}/{1}", "Çıkarma duraklatıldı {0}/{1}", "Extraction en pause {0}/{1}", "Estrazione in pausa {0}/{1}" },
+    { "Extracting {0}% ({1}/{2} files)", "Extraindo {0}% ({1}/{2} arquivos)", "Extrayendo {0}% ({1}/{2} archivos)", "{0}% çıkarılıyor ({1}/{2} dosya)", "Extraction {0} % ({1}/{2} fichiers)", "Estrazione {0}% ({1}/{2} file)" },
+    { "Extraction paused {0}% ({1}/{2} files)", "Extração pausada {0}% ({1}/{2} arquivos)", "Extracción pausada {0}% ({1}/{2} archivos)", "Çıkarma duraklatıldı {0}% ({1}/{2} dosya)", "Extraction en pause {0} % ({1}/{2} fichiers)", "Estrazione in pausa {0}% ({1}/{2} file)" },
     { "Archives extracted", "Arquivos extraídos", "Archivos extraídos", "Arşivler çıkarıldı", "Archives extraites", "Archivi estratti" },
     { "Extraction cancelled", "Extração cancelada", "Extracción cancelada", "Çıkarma iptal edildi", "Extraction annulée", "Estrazione annullata" },
     { "Pause extraction", "Pausar extração", "Pausar extracción", "Çıkarmayı duraklat", "Mettre l’extraction en pause", "Pausa estrazione" },

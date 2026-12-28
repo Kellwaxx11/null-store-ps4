@@ -17,6 +17,9 @@ struct ArchiveProgress {
     ArchiveState state = ArchiveState::Queued;
     size_t entriesDone = 0;
     size_t entriesTotal = 0;
+    // Bytes written to extracted files this run, out of the unpacked size of the files still to extract.
+    uint64_t bytesDone = 0;
+    uint64_t bytesTotal = 0;
     std::string error;
 };
 

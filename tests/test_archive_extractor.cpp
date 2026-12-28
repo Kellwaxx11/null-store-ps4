@@ -164,6 +164,10 @@ int main()
     assert(waitSettled(zipper, 27) == ArchiveState::Complete);
     assert(readText(zipJob + "/hello.txt") == "hello archive\n");
     assert(readText(zipJob + "/.nullstore-extraction.tsv").find("COMPLETE\n") != std::string::npos);
+    // The byte count that drives the percentage ends at the full unpacked size.
+    ArchiveProgress zipProgress;
+    assert(zipper.snapshot(27, zipProgress));
+    assert(zipProgress.bytesTotal == 14 && zipProgress.bytesDone == zipProgress.bytesTotal);
 
     // 8. A folder the extraction creates is writable by other processes (mode 0777),
     //    so the process that later deletes the download can remove its contents.

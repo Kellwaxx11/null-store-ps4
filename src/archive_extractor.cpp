@@ -696,6 +696,7 @@ void ArchiveExtractor::loop()
 
         pthread_mutex_lock(&mutex_);
         job->progress.entriesTotal = totalEntries;
+        job->progress.bytesTotal = totalRequired;
         if (!job->cancelRequested) job->progress.state = ArchiveState::Extracting;
         pthread_mutex_unlock(&mutex_);
 
@@ -828,6 +829,9 @@ void ArchiveExtractor::loop()
                                 ok = false;
                                 break;
                             }
+                            pthread_mutex_lock(&mutex_);
+                            job->progress.bytesDone += static_cast<uint64_t>(count);
+                            pthread_mutex_unlock(&mutex_);
                         }
                         if (ok && written != static_cast<uint64_t>(expected)) {
                             failureReason = "Extracted file size does not match the archive.";

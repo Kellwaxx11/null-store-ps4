@@ -1,6 +1,7 @@
 #include "app/Application.h"
 
 #include "shared_dir.h"
+#include <algorithm>
 #include <cerrno>
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -650,12 +651,23 @@ void Application::syncWorkers()
             ArchiveProgress progress;
             if (!archiveExtractor_->snapshot(job.id, progress)) continue;
             ui.archiveProgress[job.id] = progress;
+            // Percentage of bytes written, with the file count alongside. Falls back to the file count
+            // until the size of the files to extract is known.
+            const bool haveBytes = progress.bytesTotal != 0;
+            const std::string percent = haveBytes ?
+                std::to_string(std::min<uint64_t>(100, progress.bytesDone * 100 / progress.bytesTotal)) : std::string();
             if (progress.state == ArchiveState::Queued || progress.state == ArchiveState::Extracting) {
-                job.phase = trf("Extracting {0}/{1}", std::to_string(progress.entriesDone),
-                                std::to_string(progress.entriesTotal));
+                job.phase = haveBytes ?
+                    trf("Extracting {0}% ({1}/{2} files)", percent, std::to_string(progress.entriesDone),
+                        std::to_string(progress.entriesTotal)) :
+                    trf("Extracting {0}/{1}", std::to_string(progress.entriesDone),
+                        std::to_string(progress.entriesTotal));
             } else if (progress.state == ArchiveState::Paused) {
-                job.phase = trf("Extraction paused {0}/{1}", std::to_string(progress.entriesDone),
-                                std::to_string(progress.entriesTotal));
+                job.phase = haveBytes ?
+                    trf("Extraction paused {0}% ({1}/{2} files)", percent, std::to_string(progress.entriesDone),
+                        std::to_string(progress.entriesTotal)) :
+                    trf("Extraction paused {0}/{1}", std::to_string(progress.entriesDone),
+                        std::to_string(progress.entriesTotal));
             } else if (progress.state == ArchiveState::Complete) {
                 if (progress.entriesTotal != 0) job.phase = tr("Archives extracted");
                 if (ui.installPicker && ui.installJob == job.id && archiveScanNotified_.insert(job.id).second) {
