@@ -41,7 +41,7 @@ int main(int argc,char**argv){
             {"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq","84983e441c3bd26ebaae4aa1f95129e5e54670f1"}};
         for(size_t i=0;i<sizeof v/sizeof *v;i++){uint8_t d[20];char hex[41];tr_sha1((const uint8_t*)v[i].in,strlen(v[i].in),d);for(int k=0;k<20;k++)sprintf(hex+2*k,"%02x",d[k]);assert(!strcmp(hex,v[i].hex));}
         uint8_t*million=malloc(1000000);assert(million);memset(million,'a',1000000);uint8_t d[20];char hex[41];tr_sha1(million,1000000,d);free(million);
-        for(int k=0;k<20;k++)sprintf(hex+2*k,"%02x",d[k]);assert(!strcmp(hex,"34aa973cd4c4daa4f61eeb2bdbad27316534016f"));
+        for(int k=0;k<20;k++){sprintf(hex+2*k,"%02x",d[k]);}assert(!strcmp(hex,"34aa973cd4c4daa4f61eeb2bdbad27316534016f"));
     }
     {   /* MSE primitives: the RC4 reference vector and 768-bit Diffie-Hellman values computed with big integers. */
         uint8_t text[9]="Plaintext";rc4_t rc;tr_rc4_init(&rc,(const uint8_t*)"Key",3);tr_rc4_crypt(&rc,text,9);

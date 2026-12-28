@@ -127,7 +127,7 @@ int main(){
     // The first row is the number of active downloads: Cross jumps to the next preset, Left/Right step by one.
     assert(ui.torrent.label(TORRENT_ACTIVE)=="2"&&ui.torrent.activeDownloads()==2);ui.action(CONFIRM);assert(ui.torrent.label(TORRENT_ACTIVE)=="3");
     ui.action(RIGHT);assert(ui.torrent.activeDownloads()==4);ui.action(CONFIRM);assert(ui.torrent.activeDownloads()==5);ui.action(CONFIRM);assert(ui.torrent.activeDownloads()==10);
-    for(int i=0;i<20;++i)ui.action(LEFT);assert(ui.torrent.activeDownloads()==1);ui.action(RIGHT);assert(ui.torrent.activeDownloads()==2);
+    for(int i=0;i<20;++i){ui.action(LEFT);}assert(ui.torrent.activeDownloads()==1);ui.action(RIGHT);assert(ui.torrent.activeDownloads()==2);
     ui.action(DOWN);assert(ui.torrentSelected==1);ui.action(LEFT);ui.action(RIGHT);assert(ui.torrent.activeDownloads()==2&&ui.torrent.choice[TORRENT_UPLOAD]==0); // a list ignores the D-pad
     assert(ui.torrent.label(TORRENT_UPLOAD)=="On");ui.action(CONFIRM);assert(ui.torrent.label(TORRENT_UPLOAD)!="On");
     ui.action(DOWN);assert(ui.torrentSelected==2);ui.action(CONFIRM);assert(ui.torrent.choice[TORRENT_SEED]==1);

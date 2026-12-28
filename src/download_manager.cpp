@@ -88,8 +88,10 @@ bool DownloadManager::start(){if(!loadError.empty())return false;if(started)retu
     activeLimit=ns::loadTorrentSettings(root).activeDownloads();limitReadAt=secondsNow();
     pthread_mutex_lock(&mutex);while(workerCount<activeLimit&&spawnWorkerLocked()){}if(!workerCount)activeLimit=0;pthread_mutex_unlock(&mutex);
     auto fail=[&](){pthread_mutex_lock(&mutex);quitting=true;pthread_cond_broadcast(&changed);pthread_mutex_unlock(&mutex);for(int i=0;i<workerCount;i++)pthread_join(workers[i],0);workerCount=0;quitting=false;pthread_mutex_lock(&mutex);saveStopping=true;pthread_cond_broadcast(&changed);pthread_mutex_unlock(&mutex);pthread_join(saveWorker,0);saveStarted=false;saveStopping=false;return false;};
-    if(!workerCount)return fail();if(workerCount<activeLimit)activeLimit=workerCount; // a thread that could not be created lowers the limit
-    if(pthread_create(&sourceWorker,0,sourceEntry,this))return fail();started=true;return true;}
+    if(!workerCount){return fail();}
+    if(workerCount<activeLimit){activeLimit=workerCount;} // a thread that could not be created lowers the limit
+    if(pthread_create(&sourceWorker,0,sourceEntry,this)){return fail();}
+    started=true;return true;}
 // Creates the next worker thread (the caller holds the mutex). Threads are never stopped early: one above the limit sits idle.
 bool DownloadManager::spawnWorkerLocked(){if(quitting||workerCount>=MAX_PARALLEL_DOWNLOADS)return false;WorkerContext&c=workerContexts[workerCount];c.manager=this;c.jobId=0;c.deleteJobId=0;c.seeding=false;c.overLimit=false;c.index=workerCount;if(pthread_create(&workers[workerCount],0,entry,&c))return false;++workerCount;return true;}
 // Re-reads the number of active downloads from the settings at most every 2 s and starts the threads it needs.

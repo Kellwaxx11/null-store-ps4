@@ -2,6 +2,22 @@
 #include "catalog_groups.h"
 #include <cstring>
 
+// Longest description kept, in bytes. The game page shows twelve lines, which
+// hold about 1950 English or 1700 Cyrillic characters, so 4000 bytes covers
+// both; text past the lines it fills ends with "...".
+constexpr size_t kMaxDescriptionBytes = 4000;
+// Cuts `text` to at most `maxBytes` bytes without splitting a UTF-8 character.
+inline std::string truncateUtf8(std::string text, size_t maxBytes) {
+    if (text.size() <= maxBytes) return text;
+    size_t cut = maxBytes;
+    // text[cut] is the first dropped byte; a continuation byte there means the
+    // character that starts earlier does not fit, so drop it as well.
+    while (cut > 0 && (static_cast<unsigned char>(text[cut]) & 0xC0) == 0x80) --cut;
+    text.resize(cut);
+    while (!text.empty() && text.back() == ' ') text.pop_back();
+    return text;
+}
+
 // Values in catalogue pages are untrusted. Keep foreign-language prose out of
 // the UI and translate only the fixed vocabulary we can identify reliably.
 inline bool hasCyrillic(const std::string& text) {
@@ -88,8 +104,7 @@ inline std::string detailDescription(const std::string& html) {
         }
         std::string value = plain(body);
         value.erase(std::unique(value.begin(), value.end(), [](char a, char b) { return a == ' ' && b == ' '; }), value.end());
-        if (value.size() > 3000) value.resize(3000);
-        return value;
+        return truncateUtf8(value, kMaxDescriptionBytes);
     }
     // Some built-in sources expose only a short description in standard page
     // metadata. Prefer the actual post body above when it is available.
@@ -103,7 +118,7 @@ inline std::string detailDescription(const std::string& html) {
             at = end + 1;
             if (tag.find(key) == std::string::npos) continue;
             auto value = attr(tag, "content");
-            if (!value.empty() && value.size() <= 3000) return value;
+            if (!value.empty()) return truncateUtf8(value, kMaxDescriptionBytes);
         }
     }
     return {};
@@ -173,7 +188,7 @@ inline ListingDetails parseListingDetails(const std::string& html,int source) {
             const std::string name = attr(tag, "name");
             if (name == "nullstore-description") {
                 const std::string value = attr(tag, "content");
-                if (!value.empty() && value.size() <= 3000) d.description = value;
+                if (!value.empty()) d.description = truncateUtf8(value, kMaxDescriptionBytes);
                 continue;
             }
             if (name != "nullstore-field") continue;

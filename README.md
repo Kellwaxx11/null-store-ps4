@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="screenshots/nullstore-logo.png" width="160" alt="NULL_store logo">
+  <img src="assets/brand/nullstore-bag.png" width="160" alt="NULL_store logo">
   <h1>NULL_store</h1>
   <p><strong>PS4 homebrew game catalogue and BitTorrent download manager for HEN-enabled consoles.</strong></p>
   <p>Browse game listings, queue torrent downloads, install compatible PKG files, or keep transfers running with the optional background service.</p>

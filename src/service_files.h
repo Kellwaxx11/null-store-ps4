@@ -23,7 +23,7 @@ inline int serviceReadRegular(const std::string&path,std::string&out){
     struct stat st;int code=0;if(portalDescriptorInfo(fd,&st))code=errno;
     else if(!S_ISREG(st.st_mode)||st.st_size<0||st.st_size>16*1024*1024)code=EINVAL;
     if(!code){out.resize((size_t)st.st_size);size_t n=0;while(n<out.size()){ssize_t k=read(fd,&out[n],out.size()-n);if(k<0&&errno==EINTR)continue;if(k<=0){code=k<0?errno:EIO;break;}n+=(size_t)k;}}
-    if(close(fd)&&!code)code=errno;if(code){out.clear();errno=code;return -1;}return 1;
+    if(close(fd)&&!code){code=errno;}if(code){out.clear();errno=code;return -1;}return 1;
 }
 inline bool serviceDirectWrite(const std::string&path,const std::string&bytes,ServiceFileLog log,const ServiceFileIO&io,bool&opened){
     opened=false;int fd=open(path.c_str(),O_WRONLY|O_CREAT|O_TRUNC|O_NOFOLLOW,0755);

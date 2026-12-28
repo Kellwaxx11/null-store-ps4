@@ -22,7 +22,7 @@ int main(int argc,char**argv){
     assert(saveQueue(root+"/downloads.tsv",rows));assert(mkdir((root+"/downloads").c_str(),0700)==0);assert(mkdir((root+"/downloads/8").c_str(),0700)==0);assert(writeFile(root+"/downloads/8/fixture.bin","generated sample"));
     {
         DownloadController controller(root,fetch);assert(controller.start());
-        for(int n=0;n<500&&controller.connectionStatus().find("In-app")!=0;n++)delay();checkRows(controller,root,DownloadState::Paused);
+        for(int n=0;n<500&&controller.connectionStatus().find("In-app")!=0;n++){delay();}checkRows(controller,root,DownloadState::Paused);
         DownloadState second=DownloadState::Paused;
         for(int cycle=0;cycle<2;cycle++){
             controller.setup();int probe=open((root+"/queue-owner.lock").c_str(),O_RDWR);assert(probe>=0);bool released=false;
@@ -34,6 +34,6 @@ int main(int argc,char**argv){
             assert(readFile(root+"/downloads/8/fixture.bin")=="generated sample");struct stat st;assert(stat((root+"/downloads.tsv").c_str(),&st)==0&&(st.st_mode&0777)==0644);
         }
     }
-    for(const char*name:{"downloads.tsv","downloads.tsv.bak","queue-owner.lock","service-stopped.txt","downloads/8/fixture.bin"})unlink((root+"/"+name).c_str());rmdir((root+"/downloads/8").c_str());rmdir((root+"/downloads").c_str());rmdir((root+"/torrents").c_str());rmdir(root.c_str());
+    for(const char*name:{"downloads.tsv","downloads.tsv.bak","queue-owner.lock","service-stopped.txt","downloads/8/fixture.bin"}){unlink((root+"/"+name).c_str());}rmdir((root+"/downloads/8").c_str());rmdir((root+"/downloads").c_str());rmdir((root+"/torrents").c_str());rmdir(root.c_str());
     std::cout<<"Repeated app/service handoffs preserve the list, IDs, states, progress, custom paths and downloaded files.\n";
 }

@@ -21,6 +21,12 @@ All notable changes to NULL_store. The format follows [Keep a Changelog](https:/
 - The torrent engine is split into modules under `src/torrent` and no longer depends on NULL_store or the Orbis SDK.
 - Pieces are verified and written on a worker thread; hashing is faster and lost requests are given back sooner.
 - `torrent_run` returns 2 when it gives up waiting for peers or data (files kept, retry later).
+- A game description keeps up to 4000 bytes, and the game page ends the last line it can show with "..." when more text
+  is left out. Descriptions are never cut in the middle of a character.
+
+### Fixed
+- Long metadata descriptions from custom sources are cut to the same limit instead of being dropped.
+- Encrypted incoming peers whose first byte is 0x13 are no longer mistaken for plain BitTorrent handshakes.
 
 ## [1.1.0] - 2026-11-25
 

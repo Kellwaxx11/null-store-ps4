@@ -377,10 +377,19 @@ static void conn_handshake(torrent_t *t, conn_t *c, int64_t now) {
         PLOG("Peer %s: handshake ok after %dms%s%s", c->addr, (int)(now - c->t_open), c->ext ? ", extensions" : "",
              c->incoming ? ", incoming" : "");
 }
+/* A plain handshake starts with 19 and "BitTorrent protocol": the first 20 bytes decide, not the first one.
+ * An encrypted key exchange starts with a random byte, which is 19 about once in 256 times.
+ * Returns 1 when the bytes match, 0 when they cannot be a plain handshake, -1 while more bytes are needed. */
+static int plain_prefix(const uint8_t *b, size_t n) {
+    static const char prefix[] = "\x13" "BitTorrent protocol"; /* 20 bytes, no terminator counted */
+    const size_t k = n < 20 ? n : 20;
+    if (memcmp(b, prefix, k)) return 0;
+    return n >= 20 ? 1 : -1;
+}
 static void conn_process(torrent_t *t, conn_t *c, int64_t now) {
     size_t o = 0;
     if (c->state == PS_HANDSHAKE) {
-        if (!c->mse && !c->encrypted_session && c->incoming && c->rlen && c->rbuf[0] != 19) {
+        if (!c->mse && !c->encrypted_session && c->incoming && plain_prefix(c->rbuf, c->rlen) == 0) {
             if (opts.encryption == 3) {
                 tr_conn_kill(c, K_FAIL, "encrypted connections are turned off");
                 return;
@@ -397,7 +406,7 @@ static void conn_process(torrent_t *t, conn_t *c, int64_t now) {
                 return;
         }
         if (c->rlen < 68) {
-            if (c->rlen && c->rbuf[0] != 19) {
+            if (plain_prefix(c->rbuf, c->rlen) == 0) {
                 stats.hs_fail++;
                 if (!c->incoming && !c->use_mse)
                     c->mse_hint = 1;

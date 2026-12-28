@@ -40,6 +40,16 @@ class Peer(socketserver.BaseRequestHandler):
 class Server(socketserver.ThreadingTCPServer):
     allow_reuse_address=True;daemon_threads=True
     def handle_error(self,*a):pass
+def reap(proc):
+    """Cleanup for a started engine: stop it, wait for it and close the pipes it left open."""
+    if proc.poll() is None:
+        proc.kill()
+    proc.wait(timeout=10)
+    for pipe in (proc.stdout, proc.stderr):
+        if pipe:
+            pipe.close()
+
+
 class Transfers(unittest.TestCase):
     def setup_transfer(self,folder,multi=False,udp=False,corrupt=False,dht=False):
         payload=bytes((i*17+i//11)%256 for i in range(100123));plen=32768

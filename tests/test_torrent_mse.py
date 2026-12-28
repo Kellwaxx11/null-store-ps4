@@ -189,7 +189,7 @@ class Mse(unittest.TestCase):
         env = dict(os.environ, PORTAL_TORRENT_LOG='1')
         engine = subprocess.Popen([str(ROOT / 'build/torrent_driver'), str(meta), str(folder / 'out'), str(tracker), '0'],
                                   env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        self.addCleanup(engine.kill)
+        self.addCleanup(base.reap, engine)
         port, lines = None, []
         deadline = time.time() + 10
         while port is None and time.time() < deadline:

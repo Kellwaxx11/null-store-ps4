@@ -138,3 +138,9 @@ build/test_archive_paths: tests/test_archive_paths.cpp src/archive_path.h
 test: test-archive-paths
 test-archive-paths: build/test_archive_paths
 	./build/test_archive_paths
+build/test_game_details: tests/test_game_details.cpp src/game_details.h src/catalog.h src/catalog_groups.h
+	$(HOST_CXX) -DPORTAL_HOST -std=c++17 -O1 -g -fsanitize=address,undefined -Isrc $< -o $@
+test: test-game-details
+.PHONY: test-game-details
+test-game-details: build/test_game_details
+	./build/test_game_details

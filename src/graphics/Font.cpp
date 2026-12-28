@@ -4,12 +4,14 @@
 
 #include "core/Log.h"
 
+#ifdef __clang__
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wunused-function"
 #define STB_TRUETYPE_IMPLEMENTATION
 #define STBTT_STATIC
 #include "stb/stb_truetype.h"
 #pragma clang diagnostic pop
+#endif
 
 namespace ns {
 

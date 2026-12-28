@@ -489,7 +489,13 @@ void Renderer::textLines(const std::string& str, float x, float baseline, int si
     for (size_t cr; (cr = rest.find('\r')) != std::string::npos;) {
         rest.erase(cr, 1);
     }
-    for (int line = 0; line < maxLines && !rest.empty(); ++line) {
+    std::vector<std::string> rows;
+    bool more = false;
+    while (!rest.empty()) {
+        if (static_cast<int>(rows.size()) == maxLines) {
+            more = rest.find_first_not_of(" \n") != std::string::npos;
+            break;
+        }
         float used = 0.0f;
         size_t end = 0;
         size_t lastSpace = 0;
@@ -510,11 +516,8 @@ void Renderer::textLines(const std::string& str, float x, float baseline, int si
             }
             end = next;
         }
-        const float lineY = baseline + static_cast<float>(line * (size + 5));
         if (hardBreak) {
-            if (end > 0) {
-                text(rest.substr(0, end), x, lineY, size, color, width);
-            }
+            rows.push_back(rest.substr(0, end));
             rest.erase(0, end + 1); // "\n\n" leaves one empty row
             continue;
         }
@@ -524,11 +527,27 @@ void Renderer::textLines(const std::string& str, float x, float baseline, int si
         if (end < rest.size() && lastSpace) {
             end = lastSpace; // break at the last word boundary that fits
         }
-        text(rest.substr(0, end), x, lineY, size, color, width);
+        rows.push_back(rest.substr(0, end));
         rest = rest.substr(end);
         while (!rest.empty() && rest[0] == ' ') {
             rest.erase(0, 1);
         }
+    }
+    if (more && !rows.empty()) {
+        // Show that text was left out: end the last row with "..." within the width.
+        std::string& last = rows.back();
+        const float dots = measureText("...", size);
+        while (!last.empty() && measureText(last, size) + dots > width) {
+            size_t start = last.size() - 1;
+            while (start > 0 && (static_cast<unsigned char>(last[start]) & 0xC0) == 0x80) {
+                --start;
+            }
+            last.erase(start);
+        }
+        last += "...";
+    }
+    for (size_t row = 0; row < rows.size(); ++row) {
+        text(rows[row], x, baseline + static_cast<float>(row * (size + 5)), size, color, width);
     }
 }
 

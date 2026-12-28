@@ -58,6 +58,16 @@ void showQueue(StoreState& ui)
     ui.jobs.push_back(failed);
 }
 
+// A long listing description: the game page shows twelve lines and ends the last one with "...".
+std::string repeated(const char* sentence, int count)
+{
+    std::string text;
+    for (int i = 0; i < count; ++i) {
+        text += sentence;
+    }
+    return text;
+}
+
 struct Scene {
     const char* name;
     std::function<void(StoreState&)> setup;
@@ -81,6 +91,18 @@ const std::vector<Scene>& scenes()
              ui.tab = TAB_FAVORITES;
              ui.favorites.clear();
              ui.filter();
+         } },
+        { "details-description", [](StoreState& ui) {
+             ui.selected = 2;
+             ui.action(CONFIRM);
+             ui.listingDetails[ui.variant()->url].description = repeated(
+                 "The story follows a young courier who discovers a forgotten city beneath the mountains. ", 40);
+         } },
+        { "details-description-ru", [](StoreState& ui) {
+             ui.selected = 2;
+             ui.action(CONFIRM);
+             ui.listingDetails[ui.variant()->url].description = repeated(
+                 "Игра рассказывает историю молодого курьера, который находит забытый город под горами. ", 40);
          } },
         { "details", [](StoreState& ui) { ui.action(CONFIRM); } },
         { "details-id", [](StoreState& ui) {

@@ -34,7 +34,7 @@ int main(void){
     for(int i=0;i<MAX_CONNECT_WORKERS;i++){int fd=socket(AF_INET,SOCK_STREAM,0);pending[i]=tr_connect_job_start(fd,htonl(INADDR_LOOPBACK),2000+i);assert(pending[i]);}
     int overflow=socket(AF_INET,SOCK_STREAM,0);assert(!tr_connect_job_start(overflow,htonl(INADDR_LOOPBACK),9999)&&errno==EAGAIN);
     assert(__atomic_load_n(&tr_connect_workers,__ATOMIC_ACQUIRE)==MAX_CONNECT_WORKERS);
-    for(int i=0;i<MAX_CONNECT_WORKERS;i++)tr_connect_job_cancel(pending[i]);release_connect();wait_workers();
+    for(int i=0;i<MAX_CONNECT_WORKERS;i++){tr_connect_job_cancel(pending[i]);}release_connect();wait_workers();
     for(int attempt=0;attempt<2;attempt++){
         reset_gate(attempt?ECONNREFUSED:0);int original=socket(AF_INET,SOCK_STREAM,0);assert(original>=0);
         connect_job*j=tr_connect_job_start(original,htonl(INADDR_LOOPBACK),1234);assert(j);wait_entered();release_connect();wait_workers();

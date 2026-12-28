@@ -26,19 +26,19 @@ inline bool durableReplace(const std::string&path,const std::string&text,mode_t 
     std::string pattern=path+".tmp-XXXXXX";std::vector<char>name(pattern.begin(),pattern.end());name.push_back(0);
     int fd=mkstemp(name.data());if(fd<0)return false;std::string temp=name.data();size_t n=0;int saved=0;
     while(n<text.size()){ssize_t k=write(fd,text.data()+n,text.size()-n);if(k<0&&errno==EINTR)continue;if(k<=0){saved=k<0?errno:EIO;break;}n+=(size_t)k;}
-    if(!saved&&fchmod(fd,mode))saved=errno;if(!saved&&fsync(fd))saved=errno;if(close(fd)&&!saved)saved=errno;
-    if(!saved&&rename(temp.c_str(),path.c_str()))saved=errno;if(saved){unlink(temp.c_str());errno=saved;return false;}
+    if(!saved&&fchmod(fd,mode)){saved=errno;}if(!saved&&fsync(fd)){saved=errno;}if(close(fd)&&!saved){saved=errno;}
+    if(!saved&&rename(temp.c_str(),path.c_str())){saved=errno;}if(saved){unlink(temp.c_str());errno=saved;return false;}
     auto slash=path.find_last_of('/');std::string dir=slash==std::string::npos?".":path.substr(0,slash);int parent=open(dir.c_str(),O_RDONLY);if(parent>=0){fsync(parent);close(parent);}return true;
 }
 inline bool durableReplace(const std::string&path,const std::string&text){return durableReplace(path,text,0600);}
 inline bool saveQueue(const std::string&path,const std::string&payload,mode_t mode=0600){std::string old,checked;if(readQueueFile(path,old)<0)return false;if(decodeQueue(old,checked)&&!durableReplace(path+".bak",old,mode))return false;char hash[16];snprintf(hash,sizeof hash,"%08x",queueChecksum(payload));return durableReplace(path,std::string("PORTAL_QUEUE_V2\t")+hash+"\n"+payload,mode);}
 inline std::string loadQueue(const std::string&path,bool*recovered=0,std::string*error=0){
-    if(recovered)*recovered=false;if(error)error->clear();std::string raw,payload;
+    if(recovered){*recovered=false;}if(error){error->clear();}std::string raw,payload;
     int primary=readQueueFile(path,raw);if(primary<0){if(error)*error="Cannot read saved queue (errno "+std::to_string(errno)+"). Update the background service and retry.";return "";}
     if(primary&&decodeQueue(raw,payload))return payload;
     int backup=readQueueFile(path+".bak",raw);if(backup<0){if(error)*error="Cannot read queue backup (errno "+std::to_string(errno)+").";return "";}
     if(backup&&decodeQueue(raw,payload)){if(recovered)*recovered=true;return payload;}
-    if((primary||backup)&&error)*error="Saved download queue is damaged. Its files have been preserved.";return "";
+    if((primary||backup)&&error){*error="Saved download queue is damaged. Its files have been preserved.";}return "";
 }
 inline int repairSharedDownloadQueue(const std::string&root){
     int failure=0;for(const char*suffix:{"",".bak"}){

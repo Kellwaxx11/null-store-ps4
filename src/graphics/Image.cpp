@@ -5,6 +5,7 @@
 
 // The single stb_image implementation of the program. The catalogue refresh
 // (src/app/CatalogRefresh.cpp) uses stbi_info_from_memory from here as well.
+#ifdef __clang__
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wunused-function"
 #define STBI_MAX_DIMENSIONS 4096
@@ -14,6 +15,7 @@
 #define STB_IMAGE_IMPLEMENTATION
 #include "stb/stb_image.h"
 #pragma clang diagnostic pop
+#endif
 
 // WebP through libwebp's decoder (third_party/libwebp).
 #include "src/webp/decode.h"

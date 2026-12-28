@@ -306,7 +306,8 @@ void PackageInstaller::loop(){for(;;){pthread_mutex_lock(&mutex);if(quitting){pt
         }else{
             viewError=error.empty()?"Could not install this package":error;
             for(auto&v:view)if(v.path==path){v.state=InstallState::Error;v.note=viewError;}
-            for(auto&t:tasks)if(t.path==path){t.state=InstallState::Error;t.note=viewError;}saveLocked();
+            for(auto&t:tasks){if(t.path==path){t.state=InstallState::Error;t.note=viewError;}}
+            saveLocked();
             if(request.batchRequest&&batchActive){batchPaused=true;batchWaitingTask=-1;batchFailedPath=path;
                 installLog("Install all paused: job=%d package=%s error=%s",batchJob,pkg.name.c_str(),viewError.c_str());}
         }

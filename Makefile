@@ -78,7 +78,7 @@ PS4_COMMON := -D__ORBIS__ --target=x86_64-pc-freebsd12-elf -fPIC -funwind-tables
               -ffile-prefix-map=$(TOOLCHAIN)=/openorbis -DNS_PLATFORM_PS4 -DDUSK_PLATFORM_PS4 -DNS_SONY_ART=$(SONY_ART) -DNS_VERSION=\"$(APP_VERSION)\" -Isrc -Ithird_party -Ithird_party/libwebp \
               -Ithird_party/bearssl/inc -Ithird_party/bearssl/src -Ithird_party/net
 PS4_CXXFLAGS := $(PS4_COMMON) -std=gnu++17 -isystem $(TOOLCHAIN)/include/c++/v1
-PS4_CFLAGS := $(PS4_COMMON) -Wno-misleading-indentation
+PS4_CFLAGS := $(PS4_COMMON)
 LIBS := -lc++ -lc++abi -lc -lm -lpthread -lkernel -lSceVideoOut -lScePad -lSceUserService -lSceSystemService \
         -lSceSysmodule -lSceNet -lSceNetCtl -lSceSsl -lSceHttp -lSceBgft -lSceLncUtil
 GL_LIBS := -lScePigletv2VSH

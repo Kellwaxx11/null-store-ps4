@@ -27,7 +27,7 @@ class Options(mse.Mse):
         env = dict(os.environ, PORTAL_TORRENT_LOG='1', PORTAL_TORRENT_OPTIONS=options)
         engine = subprocess.Popen([str(ROOT / 'build/torrent_driver'), str(meta), str(folder / 'out'), str(tracker), '0'],
                                   env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        self.addCleanup(engine.kill)
+        self.addCleanup(base.reap, engine)
         port, lines = None, []
         deadline = time.time() + 10
         while port is None and time.time() < deadline:
@@ -104,6 +104,17 @@ class Options(mse.Mse):
         port = self.start_engine(folder, meta, tracker, 'encryption=3')
         self.assertTrue(self.closed_by_engine(port, b'\x42'))  # anything but a plain handshake is a key exchange
 
+    def test_incoming_key_exchange_starting_with_0x13_is_served(self):
+        # An encrypted peer's public value starts with 0x13 about once in 256 times. That is not a plain handshake.
+        folder, meta, tracker, server, payload = self.fixture()
+        server.shutdown()
+        tracker.write_bytes(base.enc({'interval': 60, 'peers': b''}))
+        port = self.start_engine(folder, meta, tracker, '')
+        sock = socket.create_connection(('127.0.0.1', port), timeout=10)
+        self.addCleanup(sock.close)
+        sock.sendall(b'\x13' + os.urandom(95))
+        self.assertEqual(len(base.exact(sock, 96)), 96)  # the engine answers with its half of the key exchange
+
     def test_dht_can_be_turned_off(self):
         folder, meta, tracker, server, payload = self.fixture(plain_ok=True)
         result = self.run_engine(folder, meta, tracker, options='dht=0')
@@ -139,7 +150,7 @@ class Limits(unittest.TestCase):
         env = dict(os.environ, PORTAL_TORRENT_LOG='1', PORTAL_TORRENT_OPTIONS=options)
         engine = subprocess.Popen([str(ROOT / 'build/torrent_driver'), str(meta), str(self.dir / 'out'), str(tracker), '0', '60000'],
                                   env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        self.addCleanup(engine.kill)
+        self.addCleanup(base.reap, engine)
         port, lines = None, []
         deadline = time.time() + 10
         while port is None and time.time() < deadline:
@@ -220,7 +231,7 @@ class Seeding(unittest.TestCase):
         env = dict(os.environ, PORTAL_TORRENT_LOG='1', PORTAL_TORRENT_OPTIONS=options)
         self.engine = subprocess.Popen([str(ROOT / 'build/torrent_driver'), str(meta), str(self.dir / 'out'), str(tracker), '0', stop_ms],
                                        env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        self.addCleanup(self.engine.kill)
+        self.addCleanup(base.reap, self.engine)
         self.lines, self.port, self.seeding = [], None, threading.Event()
         listening = threading.Event()
 
