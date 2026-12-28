@@ -1,20 +1,29 @@
 #!/usr/bin/env python3
-"""Build the cover archive from the bundled thumbnails and optional local JPEGs."""
+"""Build the cover archive from the bundled thumbnails and optional local JPEGs.
+
+The bundled pack (resources/catalog/covers.pack and covers.idx) is not in the
+tree. Run tools/restore_covers.sh to bring it back. Without it, only the JPEGs
+in assets/covers/ are packed.
+"""
+import contextlib
 from pathlib import Path
 
 root = Path(__file__).resolve().parents[1]
 assets = root / 'assets'
 bundled = root / 'resources' / 'catalog'
 extras = {int(path.stem): path for path in (assets / 'covers').glob('*.jpg') if path.stem.isdigit()}
+index_path = bundled / 'covers.idx'
+entries = index_path.read_text().splitlines() if index_path.exists() else []
 rows = []
-with (bundled / 'covers.pack').open('rb') as original, (assets / 'covers.pack.tmp').open('wb') as output:
+source = (bundled / 'covers.pack').open('rb') if entries else contextlib.nullcontext()
+with source as original, (assets / 'covers.pack.tmp').open('wb') as output:
     def append(game, data):
         if not data:
             raise ValueError(f'Empty cover for game {game}')
         rows.append(f'{game}\t{output.tell()}\t{len(data)}\n')
         output.write(data)
 
-    for line in (bundled / 'covers.idx').read_text().splitlines():
+    for line in entries:
         game, offset, length = map(int, line.split())
         if game in extras:
             append(game, extras.pop(game).read_bytes())

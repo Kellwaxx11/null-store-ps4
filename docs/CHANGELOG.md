@@ -18,6 +18,7 @@ All notable changes to NULL_store. The format follows [Keep a Changelog](https:/
 - An Ubuntu 24.04 toolbox/distrobox that matches CI (`make box-setup`, `box-test`, `box-package`), and `VERSION`.
 
 ### Changed
+- The bundled cover thumbnail pack (70 MB) is no longer in the repository. Covers are fetched and cached on the device; `tools/restore_covers.sh` brings the pack back.
 - The torrent engine is split into modules under `src/torrent` and no longer depends on NULL_store or the Orbis SDK.
 - Pieces are verified and written on a worker thread; hashing is faster and lost requests are given back sooner.
 - `torrent_run` returns 2 when it gives up waiting for peers or data (files kept, retry later).

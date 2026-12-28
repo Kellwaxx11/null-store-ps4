@@ -46,7 +46,7 @@ The preview does not exercise Piglet itself: test on a PS4 before releasing.
 
 ## Assets and package build
 
-The repository includes the catalogue snapshot and thumbnail pack for the three built-in sources. To override or add a thumbnail, put a JPEG named after the numeric listing ID in `assets/covers/` and run `make assets/covers.pack`.
+The repository includes the catalogue snapshot, but no cover thumbnails. When online, the app fetches each game's cover and official icon and caches them on the device. To pack a thumbnail into the package, put a JPEG named after the numeric listing ID in `assets/covers/` and run `make assets/covers.pack`. To restore the bundled cover pack from history (70 MB), run `tools/restore_covers.sh`, then `make assets/covers.pack`.
 
 The Makefile copies `libc.prx` and `libSceFios2.prx` from the toolchain's `samples/piglet/sce_module` directory. Run `make` for the store or `make service-package` for the optional setup app.
 

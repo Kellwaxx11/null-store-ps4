@@ -41,24 +41,32 @@ def verify_daemon_self(data):
 def verify(folder,catalog=False):
     required = ['assets/worker/download-worker.pkg', 'assets/worker/build-id.txt',
                 'assets/service/cacert.pem', 'sce_module/libc.prx', 'sce_module/libSceFios2.prx']
+    # The cover pack is optional: without it, covers are fetched and cached on the device.
+    packed_covers = (ROOT / 'assets/covers.pack').is_file()
     if catalog:
-        required.extend(['eboot.bin', 'assets/catalog.tsv', 'assets/covers.pack', 'assets/covers.idx',
-                         'assets/font.ttf', 'assets/font-fallback.ttf'])
+        required.extend(['eboot.bin', 'assets/catalog.tsv', 'assets/font.ttf', 'assets/font-fallback.ttf'])
+        if packed_covers:
+            required.extend(['assets/covers.pack', 'assets/covers.idx'])
     for name in required:
         actual, expected = folder / name, ROOT / name
         if not actual.is_file() or hashlib.sha256(actual.read_bytes()).digest() != hashlib.sha256(expected.read_bytes()).digest():
             raise RuntimeError(f'Package payload mismatch: {name}')
     if catalog:
         rows = (folder / 'assets/catalog.tsv').read_text().splitlines()
-        index = (folder / 'assets/covers.idx').read_text().splitlines()
-        size = (folder / 'assets/covers.pack').stat().st_size
-        if len(rows) <= 24 or not index or not size:
-            raise RuntimeError('Missing bundled catalogue or cover art')
-        for row in index:
-            _, offset, length = map(int, row.split())
-            if offset < 0 or length <= 0 or offset + length > size:
-                raise RuntimeError('Invalid cover pack index')
-        print(f'Bundled catalogue verified: {len(rows)} listings and {len(index)} covers.')
+        if len(rows) <= 24:
+            raise RuntimeError('Missing bundled catalogue')
+        if packed_covers:
+            index = (folder / 'assets/covers.idx').read_text().splitlines()
+            size = (folder / 'assets/covers.pack').stat().st_size
+            if not index or not size:
+                raise RuntimeError('Missing bundled cover art')
+            for row in index:
+                _, offset, length = map(int, row.split())
+                if offset < 0 or length <= 0 or offset + length > size:
+                    raise RuntimeError('Invalid cover pack index')
+            print(f'Bundled catalogue verified: {len(rows)} listings and {len(index)} covers.')
+        else:
+            print(f'Bundled catalogue verified: {len(rows)} listings; covers are fetched on the device.')
         verify_installer_self((folder / 'eboot.bin').read_bytes())
     print('Bundled download worker, build ID and runtime files verified.')
 def main():

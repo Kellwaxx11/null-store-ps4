@@ -244,12 +244,18 @@ sce_module/%.prx:
 sce_sys/param.sfo: tools/package.py VERSION
 	$(PYTHON) tools/package.py sfo
 
+# The bundled cover pack is optional (tools/restore_covers.sh). The archive is built and
+# packaged only when there is something to pack.
+COVER_INPUTS := $(wildcard resources/catalog/covers.pack) $(wildcard assets/covers/*.jpg)
+ifneq ($(COVER_INPUTS),)
+COVER_PACK := assets/covers.pack assets/covers.idx
+endif
 assets/covers.idx: assets/covers.pack
 	@test -f $@ || $(PYTHON) tools/pack_covers.py
-assets/covers.pack: resources/catalog/covers.pack resources/catalog/covers.idx tools/pack_covers.py $(wildcard assets/covers/*.jpg)
+assets/covers.pack: $(wildcard resources/catalog/covers.pack resources/catalog/covers.idx) tools/pack_covers.py $(wildcard assets/covers/*.jpg)
 	$(PYTHON) tools/pack_covers.py
 
-pkg.gp4: assets/catalog.tsv $(ICONS) $(SERVICE_NOTICES) $(RUNTIME_MODULES) assets/covers.pack assets/covers.idx \
+pkg.gp4: assets/catalog.tsv $(ICONS) $(SERVICE_NOTICES) $(RUNTIME_MODULES) $(COVER_PACK) \
          assets/brand/nullstore-bag.png $(WORKER_PAYLOAD) eboot.bin \
          sce_sys/param.sfo tools/package.py assets/font.ttf $(wildcard assets/covers/*.jpg)
 	$(PYTHON) tools/package.py gp4
