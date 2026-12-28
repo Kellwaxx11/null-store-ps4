@@ -20,6 +20,7 @@
 #include "ui/GameText.h"
 #include "qr.h"
 #include "torrent_settings.h"
+#include "../debrid_keys.h"
 
 // -----------------------------------------------------------------------------
 // Everything the store shows and how the controller changes it: the catalogue
@@ -78,15 +79,6 @@ enum SettingsRow {
     SETTING_COUNT
 };
 
-// Debrid services: they fetch a torrent on their own servers and hand it out
-// as direct downloads. 0 is none.
-constexpr int kDebridCount = 6;
-inline const char* debridName(int service)
-{
-    static const char* const names[kDebridCount] = { "Off", "Real-Debrid", "AllDebrid", "Premiumize", "TorBox",
-                                                     "Debrid-Link" };
-    return names[service >= 0 && service < kDebridCount ? service : 0];
-}
 // Where the account's API key is found.
 inline const char* debridKeyPage(int service)
 {
@@ -385,21 +377,7 @@ struct StoreState {
             }
             at = end + 1;
         }
-        // "<service>=<key>" lines.
-        const std::string keys = readFile(data + "/debrid-keys.txt");
-        for (size_t from = 0; from < keys.size();) {
-            size_t end = keys.find('\n', from);
-            if (end == std::string::npos) {
-                end = keys.size();
-            }
-            const std::string line = keys.substr(from, end - from);
-            const size_t equals = line.find('=');
-            const int service = atoi(line.c_str());
-            if (equals != std::string::npos && service > 0 && service < kDebridCount && equals + 1 < line.size()) {
-                debridKeys[service] = line.substr(equals + 1);
-            }
-            from = end + 1;
-        }
+        debridKeys = parseDebridKeys(readFile(data + "/debrid-keys.txt"));
     }
 
     const std::string& debridKey() const
@@ -409,18 +387,27 @@ struct StoreState {
         return found == debridKeys.end() ? none : found->second;
     }
 
-    // The key typed for the chosen service: spaces and line breaks around it go.
+    // The key typed for the chosen service on the console.
     void setDebridKey(std::string key)
     {
-        while (!key.empty() && isspace(static_cast<unsigned char>(key.back()))) key.pop_back();
-        while (!key.empty() && isspace(static_cast<unsigned char>(key[0]))) key.erase(0, 1);
         if (debrid <= 0) {
             return;
         }
+        setDebridKeyFor(debrid, std::move(key));
+    }
+
+    // Stores the key for any service and saves the file. The phone setup page hands
+    // its keys to the UI thread, which calls this, so the file keeps one writer.
+    void setDebridKeyFor(int service, std::string key)
+    {
+        if (service <= 0 || service >= kDebridCount) {
+            return;
+        }
+        key = trimDebridKey(std::move(key));
         if (key.empty()) {
-            debridKeys.erase(debrid);
+            debridKeys.erase(service);
         } else {
-            debridKeys[debrid] = key;
+            debridKeys[service] = key;
         }
         std::string text;
         for (const auto& entry : debridKeys) {

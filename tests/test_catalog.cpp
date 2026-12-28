@@ -51,6 +51,18 @@ int main(){
     StoreState ui("assets","build/test-data");auto all=[&](StoreState&u){size_t n=0;assert(u.visible.size()==u.groups.size());for(size_t g=0;g<u.groups.size();++g){assert(!u.groups[g].empty()&&u.visible[g]==u.groups[g][0]);n+=u.groups[g].size();}return n;};assert(all(ui)==games.size()&&ui.groups.size()<games.size());
     // Entries of one game share a tile, newest version first; the game page chooses one of them.
     assert(StoreState::newerVersion("1.10","1.9")&&!StoreState::newerVersion("1.9","1.10")&&StoreState::newerVersion("1.0","")&&!StoreState::newerVersion("","1.0"));
+    // A key sent from the phone page goes through the same save as a console key,
+    // so a later console save keeps it.
+    {
+        StoreState k("assets", "build/test-data");
+        queueDebridKey(1, " rd-phone-key\n");
+        queueDebridKey(3, "pm-phone-key");
+        drainDebridKeys([&](int service, const std::string& key) { k.setDebridKeyFor(service, key); });
+        k.debrid = 4;
+        k.setDebridKey("tb-console-key");
+        const auto keys = parseDebridKeys(readFile("build/test-data/debrid-keys.txt"));
+        assert(keys.size() == 3 && keys.at(1) == "rd-phone-key" && keys.at(3) == "pm-phone-key" && keys.at(4) == "tb-console-key");
+    }
     {
         StoreState g("assets", "build/test-data");
         g.games = {
