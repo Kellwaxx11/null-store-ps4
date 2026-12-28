@@ -1,5 +1,6 @@
 #include "app/Application.h"
 
+#include "shared_dir.h"
 #include <cerrno>
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -47,7 +48,7 @@ bool checkDownloadLocation(const std::string& data, const std::string& base, std
         return false;
     }
     const std::string downloads = base + "/downloads";
-    if (mkdir(downloads.c_str(), 0777) && errno != EEXIST) {
+    if (makeSharedDirectory(downloads.c_str()) && errno != EEXIST) {
         why = "Cannot create the downloads folder here (errno " + std::to_string(errno) + ").";
         return false;
     }

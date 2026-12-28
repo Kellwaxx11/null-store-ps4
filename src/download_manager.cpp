@@ -1,4 +1,5 @@
 #include "download_manager.h"
+#include "shared_dir.h"
 #include "queue_store.h"
 #include "download_paths.h"
 #include "path_info.h"
@@ -42,7 +43,7 @@ static bool removeTree(const std::string&path){struct stat st;if(portalPathInfo(
 static bool removeDownloadFiles(const std::string&root,int id,const std::string&downloadDir){if(!validDownloadDir(root,id,downloadDir)){errno=EINVAL;return false;}std::string meta=root+"/torrents/"+std::to_string(id)+".torrent";if(!downloadDirectoryChain(downloadDir.substr(0,downloadDir.rfind('/')),true))return false;if(!removeTree(downloadDir))return false;const char*suffixes[]={".resume.tmp",".resume",".debrid",".debrid.tmp",""};for(const char*suffix:suffixes)if(unlink((meta+suffix).c_str())&&errno!=ENOENT)return false;return true;}
 static bool removeInstalledDownloadFolder(const std::string&root,int id,const std::string&downloadDir){if(!validDownloadDir(root,id,downloadDir)||!downloadDirectoryChain(downloadDir)){errno=EINVAL;return false;}return removeTree(downloadDir);}
 static bool hasPackageFiles(const std::string&directory,bool&found,int depth=0,int*entries=nullptr){int localEntries=0;if(!entries)entries=&localEntries;if(depth>32||*entries>8192){errno=EOVERFLOW;return false;}DIR*d=opendir(directory.c_str());if(!d)return false;bool ok=true;int failure=0;for(dirent*e=readdir(d);e;e=readdir(d)){if(!strcmp(e->d_name,".")||!strcmp(e->d_name,".."))continue;if(++*entries>8192){ok=false;failure=EOVERFLOW;break;}const std::string path=directory+"/"+e->d_name;struct stat info={};if(portalPathInfo(path.c_str(),&info)){if(errno==ELOOP||errno==ENOENT)continue;ok=false;failure=errno;break;}if(S_ISDIR(info.st_mode)){if(!hasPackageFiles(path,found,depth+1,entries)){ok=false;failure=errno;break;}}else if(S_ISREG(info.st_mode)){std::string name=e->d_name;for(char&c:name)c=static_cast<char>(tolower(static_cast<unsigned char>(c)));if(name.size()>=4&&name.compare(name.size()-4,4,".pkg")==0)found=true;}}closedir(d);if(!ok)errno=failure?failure:EIO;return ok;}
-DownloadManager::DownloadManager(std::string p,DownloadFetch f):root(p),fetch(f){pthread_mutex_init(&mutex,0);pthread_cond_init(&changed,0);mkdir(root.c_str(),0777);mkdir((root+"/torrents").c_str(),0777);mkdir((root+"/downloads").c_str(),0777);
+DownloadManager::DownloadManager(std::string p,DownloadFetch f):root(p),fetch(f){pthread_mutex_init(&mutex,0);pthread_cond_init(&changed,0);mkdir(root.c_str(),0777);mkdir((root+"/torrents").c_str(),0777);makeSharedDirectory((root+"/downloads").c_str());
     int permissionError=repairSharedDownloadQueue(root);
     bool recovered=false;auto s=loadQueue(root+"/downloads.tsv",&recovered,&loadError);
 #ifndef PORTAL_HOST

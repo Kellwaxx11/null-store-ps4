@@ -4,6 +4,7 @@
 #include "download_paths.h"
 #include "install_log.h"
 #include "path_info.h"
+#include "shared_dir.h"
 
 #include <archive.h>
 #include <archive_entry.h>
@@ -404,7 +405,7 @@ bool makeDirectories(const std::string& root, const std::string& relative, bool 
         const size_t end = slash == std::string::npos ? relative.size() : slash;
         if (slash == std::string::npos && !includeLeaf) break;
         current += "/" + relative.substr(start, end - start);
-        if (mkdir(current.c_str(), 0777) != 0 && errno != EEXIST) return false;
+        if (makeSharedDirectory(current.c_str()) != 0 && errno != EEXIST) return false;
         struct stat info {};
         if (portalPathInfo(current.c_str(), &info) != 0 || !S_ISDIR(info.st_mode)) {
             errno = ENOTDIR;

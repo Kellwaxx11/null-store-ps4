@@ -3,6 +3,7 @@
 #include "catalog.h"
 #include "json_lite.h"
 #include "path_info.h"
+#include "shared_dir.h"
 
 #include <sys/stat.h>
 
@@ -1631,7 +1632,7 @@ int debridRun(const DebridNet& net, const DebridConfig& config, const std::strin
         run.fail("Debrid is not set up. Choose a service and its API key in Settings.");
         return -1;
     }
-    mkdir(destination.c_str(), 0777);
+    makeSharedDirectory(destination.c_str());
 
     // The transfer at the service: the one added before, or a new one.
     std::string id;

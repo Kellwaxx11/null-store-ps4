@@ -165,6 +165,20 @@ int main()
     assert(readText(zipJob + "/hello.txt") == "hello archive\n");
     assert(readText(zipJob + "/.nullstore-extraction.tsv").find("COMPLETE\n") != std::string::npos);
 
-    std::cout << "Archive picker and extractor on a PS4-style stat: listing, stale records, failed retries, cancel and state files passed.\n";
+    // 8. A folder the extraction creates is writable by other processes (mode 0777),
+    //    so the process that later deletes the download can remove its contents.
+    const std::string nestedJob = root + "/downloads/28";
+    assert(mkdir(nestedJob.c_str(), 0777) == 0);
+    writeText(nestedJob + "/Game.zip", storedZip("sub/nested.txt", "nested\n"));
+    ArchiveExtractor nester(root);
+    assert(nester.enqueue(28, nestedJob, 1));
+    assert(nester.start());
+    assert(waitSettled(nester, 28) == ArchiveState::Complete);
+    assert(readText(nestedJob + "/sub/nested.txt") == "nested\n");
+    struct stat folder {};
+    assert(stat((nestedJob + "/sub").c_str(), &folder) == 0);
+    assert((folder.st_mode & 0777) == 0777);
+
+    std::cout << "Archive picker and extractor on a PS4-style stat: listing, stale records, failed retries, cancel, ZIP reading, shared folders and state files passed.\n";
     return 0;
 }
