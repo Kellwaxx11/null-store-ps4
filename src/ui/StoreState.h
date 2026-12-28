@@ -16,10 +16,12 @@
 #include <filesystem>
 #else
 #include <dirent.h>
+#include <sys/stat.h>
 #endif
 #include "ui/GameText.h"
 #include "qr.h"
 #include "torrent_settings.h"
+#include "queue_store.h"
 
 // -----------------------------------------------------------------------------
 // Everything the store shows and how the controller changes it: the catalogue
@@ -385,7 +387,8 @@ struct StoreState {
             }
             at = end + 1;
         }
-        // "<service>=<key>" lines.
+        // "<service>=<key>" lines. The file holds keys: owner-only, also when it was written by an older version.
+        chmod((data + "/debrid-keys.txt").c_str(), 0600);
         const std::string keys = readFile(data + "/debrid-keys.txt");
         for (size_t from = 0; from < keys.size();) {
             size_t end = keys.find('\n', from);
@@ -426,7 +429,7 @@ struct StoreState {
         for (const auto& entry : debridKeys) {
             text += std::to_string(entry.first) + "=" + entry.second + "\n";
         }
-        notice = !writeFile(data + "/debrid-keys.txt", text) ? "Could not save the Debrid key."
+        notice = !durableReplace(data + "/debrid-keys.txt", text, 0600) ? "Could not save the Debrid key."
                  : key.empty()                                  ? "Debrid key removed."
                                                                 : "Debrid key saved.";
     }
