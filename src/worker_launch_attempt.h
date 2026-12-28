@@ -1,9 +1,30 @@
 #pragma once
 
 #include <cerrno>
+#include <cstring>
+#include <dirent.h>
 #include <fcntl.h>
 #include <unistd.h>
 #include <string>
+
+// Deletes worker-launch-*.pending records in `root`, except `keep` (a full path, or empty).
+// A record only blocks starting the worker build it names, so stale ones are safe to remove.
+inline void removeWorkerLaunchRecords(const std::string& root, const std::string& keep) {
+    DIR* dir = opendir(root.c_str());
+    if (!dir) return;
+    const std::string prefix = "worker-launch-";
+    const std::string suffix = ".pending";
+    while (const dirent* entry = readdir(dir)) {
+        const std::string name = entry->d_name;
+        if (name.size() <= prefix.size() + suffix.size()) continue;
+        if (name.compare(0, prefix.size(), prefix) != 0) continue;
+        if (name.compare(name.size() - suffix.size(), suffix.size(), suffix) != 0) continue;
+        const std::string path = root + "/" + name;
+        if (!keep.empty() && path == keep) continue;
+        unlink(path.c_str());
+    }
+    closedir(dir);
+}
 
 inline bool recordWorkerLaunch(const std::string& root, const std::string& path, std::string& error) {
     const int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0644);

@@ -298,8 +298,9 @@ static bool uninstallDownloadWorker(std::string& error) {
         if (result != 0) {
             char code[16];
             snprintf(code, sizeof code, "0x%08X", static_cast<unsigned>(result));
-            error = std::string("PS4 refused to remove the worker (") + code +
-                "). Remove NULL_store Download Worker in PS4 Settings > Storage, then try again.";
+            error = std::string("PS4 refused to remove the Download Worker (error ") + code +
+                "). If the worker is still running, restart the PS4 and try again. "
+                "Otherwise remove NULL_store Download Worker in PS4 Settings > Storage.";
         } else {
             for (int attempt = 0; attempt < 12; ++attempt) {
                 result = exists(kWorkerTitle, &present);

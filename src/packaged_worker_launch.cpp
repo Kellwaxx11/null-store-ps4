@@ -74,6 +74,7 @@ bool portalStartPackagedWorker(std::string& error) {
             serviceSetupLog(false, "Worker launch skipped: %s", error.c_str());
             return false;
         }
+        removeWorkerLaunchRecords(root, attempt);
         if (!recordWorkerLaunch(root, attempt, error)) {
             serviceSetupLog(false, "Worker launch skipped: %s", error.c_str());
             return false;
@@ -102,8 +103,11 @@ bool portalStartPackagedWorker(std::string& error) {
     if (!portalWorkerRunning()) error = "Download Worker did not answer. Check service.log for startup details.";
     else if (!portalWorkerBuildCompatible(runningBuild()))
         error = "A different worker is running. Finish its downloads before switching builds.";
-    else if (!attempt.empty() && unlink(attempt.c_str()) != 0)
-        serviceSetupLog(false, "Could not clear the completed worker start record: errno=%d", errno);
+    else {
+        if (!attempt.empty() && unlink(attempt.c_str()) != 0)
+            serviceSetupLog(false, "Could not clear the completed worker start record: errno=%d", errno);
+        removeWorkerLaunchRecords(nullStoreDataRoot(), "");
+    }
     serviceSetupLog(false, "Packaged worker result: %s", error.empty() ? "ready" : error.c_str());
     return error.empty();
 }

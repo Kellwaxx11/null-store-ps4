@@ -134,6 +134,8 @@ test-i18n: build/test_i18n
 	./build/test_i18n
 build/test_archive_paths: tests/test_archive_paths.cpp src/archive_path.h
 	$(HOST_CXX) -std=c++17 -O1 -g -fsanitize=address,undefined $< -o $@
+build/test_worker_launch_records: tests/test_worker_launch_records.cpp src/worker_launch_attempt.h
+	$(HOST_CXX) -std=c++17 -O1 -g -fsanitize=address,undefined -Isrc $< -o $@
 .PHONY: test-archive-paths
 test: test-archive-paths
 test-archive-paths: build/test_archive_paths
