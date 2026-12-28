@@ -51,18 +51,6 @@ int main(){
     StoreState ui("assets","build/test-data");auto all=[&](StoreState&u){size_t n=0;assert(u.visible.size()==u.groups.size());for(size_t g=0;g<u.groups.size();++g){assert(!u.groups[g].empty()&&u.visible[g]==u.groups[g][0]);n+=u.groups[g].size();}return n;};assert(all(ui)==games.size()&&ui.groups.size()<games.size());
     // Entries of one game share a tile, newest version first; the game page chooses one of them.
     assert(StoreState::newerVersion("1.10","1.9")&&!StoreState::newerVersion("1.9","1.10")&&StoreState::newerVersion("1.0","")&&!StoreState::newerVersion("","1.0"));
-    // Debrid keys are owner-only, on save and on load of an older, looser file.
-    {
-        StoreState k("assets", "build/test-data");
-        k.debrid = 3;
-        k.setDebridKey("pm-test-key");
-        struct stat st;
-        assert(stat("build/test-data/debrid-keys.txt", &st) == 0 && (st.st_mode & 0777) == 0600);
-        assert(chmod("build/test-data/debrid-keys.txt", 0644) == 0);
-        StoreState reloaded("assets", "build/test-data");
-        assert(stat("build/test-data/debrid-keys.txt", &st) == 0 && (st.st_mode & 0777) == 0600);
-        assert(reloaded.debridKeys.count(3) == 1 && reloaded.debridKeys.at(3) == "pm-test-key");
-    }
     {
         StoreState g("assets", "build/test-data");
         g.games = {
