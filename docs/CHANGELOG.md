@@ -5,10 +5,10 @@ All notable changes to NULL_store. The format follows [Keep a Changelog](https:/
 ## [Unreleased]
 
 ### Added
-- The number of active downloads is a setting from 1 to 99 (default 2) in Settings > Torrent client: Cross jumps
+- The number of active downloads is a setting from 1 to 99 (default 2) in Settings > Download Settings: Cross jumps
   to the next preset, D-pad Left/Right steps by one. Lowering it sends the extra running downloads back to the
   queue, keeping their files and place. The Downloads header shows the current limit.
-- Torrent client settings screen (Settings > Torrent client, or OPTIONS on the Downloads tab): upload on/off,
+- Download Settings screen (Settings > Download Settings, or OPTIONS on the Downloads tab): upload on/off,
   seeding after the download (until a ratio or for a time), download and upload speed limits, peer connection
   limit, DHT, port forwarding and encryption.
 - Stalled torrents no longer fail. When no peer is found, or peers send no data, for too long, the torrent goes
@@ -27,6 +27,8 @@ All notable changes to NULL_store. The format follows [Keep a Changelog](https:/
 ### Fixed
 - Long metadata descriptions from custom sources are cut to the same limit instead of being dropped.
 - Encrypted incoming peers whose first byte is 0x13 are no longer mistaken for plain BitTorrent handshakes.
+- The install picker lists `.rar`, `.zip` and `.7z` archives again. A file with a three-character name, such as
+  `a.b`, used to stop the scan of its download folder, so none of its archives were listed.
 
 ## [1.1.0] - 2026-11-25
 

@@ -5,7 +5,7 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-/* User settings for the engine (Settings > Torrent client). A NULL pointer in torrent_callbacks keeps the defaults. */
+/* User settings for the engine (Settings > Download Settings). A NULL pointer in torrent_callbacks keeps the defaults. */
 typedef struct {
     int upload;            /* 1: serve pieces to peers, 0: download only */
     uint32_t down_limit;   /* bytes per second, 0 is unlimited */

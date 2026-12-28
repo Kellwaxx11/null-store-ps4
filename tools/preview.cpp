@@ -194,6 +194,32 @@ const std::vector<Scene>& scenes()
              package.note = "Ready to install";
              ui.packages.push_back(package);
          } },
+        { "install-archives", [](StoreState& ui) {
+             showQueue(ui);
+             ui.installPicker = true;
+             ui.installJob = 1;
+             InstallPackage package;
+             package.jobId = 1;
+             package.name = "Generated sample - base.pkg";
+             package.titleId = "TEST00001";
+             package.bytes = 100000000;
+             package.note = "Ready to install";
+             ui.packages.push_back(package);
+             ui.archiveFiles = {
+                 { "/data/downloads/1/Game.part01.rar", "Game.part01.rar", 4294967296ull },
+                 { "/data/downloads/1/Game.part02.rar", "Game.part02.rar", 4294967296ull },
+                 { "/data/downloads/1/extras.zip", "extras.zip", 157286400ull },
+                 { "/data/downloads/1/bonus.7z", "bonus.7z", 52428800ull },
+             };
+         } },
+        { "install-rar-only", [](StoreState& ui) {
+             showQueue(ui);
+             ui.installPicker = true;
+             ui.installJob = 1;
+             ui.archiveFiles = {
+                 { "/data/downloads/1/Game.rar", "Game.rar", 4294967296ull },
+             };
+         } },
         { "location", [](StoreState& ui) {
              ui.action(SETTINGS);
              ui.settingsSelected = SETTING_LOCATION;

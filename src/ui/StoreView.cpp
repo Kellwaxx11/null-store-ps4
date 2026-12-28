@@ -781,7 +781,7 @@ void StoreView::drawDownloads(StoreState& s)
             hints.push_back({ { Key::Square }, tr("Delete") });
         }
     }
-    hints.push_back({ { Key::Options }, tr("Torrent client") });
+    hints.push_back({ { Key::Options }, tr("Download Settings") });
     hints.push_back({ { Key::L3 }, "Worker" });
     hints.push_back({ { Key::Circle }, tr("Back") });
     ui::hintsUntil(r_, kContentRight, kHintTop, hints, kKeySize);
@@ -996,7 +996,7 @@ void StoreView::drawSettings(const StoreState& s)
         { tr("Download location"), tr(s.downloadLocationName()) },
         { tr("Debrid service"), tr(debridName(s.debrid)) },
         { tr("Debrid API key"), keyText },
-        { tr("Advanced settings"), tr("Upload") + std::string(" ") + tr(s.torrent.label(TORRENT_UPLOAD)) + kDot +
+        { tr("Download Settings"), tr("Upload") + std::string(" ") + tr(s.torrent.label(TORRENT_UPLOAD)) + kDot +
                                     tr("Seeding") + std::string(" ") + tr(s.torrent.label(TORRENT_SEED)) },
         { tr("Official artwork"), s.officialArt ? tr("On  \xC2\xB7  official icons") : tr("Off  \xC2\xB7  source covers") },
         { tr("Refresh catalogue"), trMessage(s.status) },
@@ -1017,18 +1017,18 @@ void StoreView::drawSettings(const StoreState& s)
 
 void StoreView::drawTorrentSettings(const StoreState& s)
 {
-    const Rect frame = dialog(1160, 820, tr("Advanced settings"));
+    const Rect frame = dialog(1160, 820, tr("Download Settings"));
     const float x = frame.x + 56.0f;
     const float width = frame.w - 112.0f;
     const int first = s.torrentPage == 0 ? TORRENT_ACTIVE : TORRENT_DIRECT_STREAMS;
     const int last = s.torrentPage == 0 ? TORRENT_NO_PEERS : TORRENT_COUNT - 1;
-    r_.textCentered(s.torrentPage == 0 ? tr("Torrent client") : tr("Direct downloads"),
+    r_.textCentered(s.torrentPage == 0 ? tr("Download Settings") : tr("Direct downloads"),
                     frame.x + frame.w * 0.5f, frame.y + 88.0f, kFontSmall, kMuted);
     for (int i = first; i <= last; ++i) {
         settingRow(box(x, frame.y + 126.0f + static_cast<float>(i - first) * 58.0f, width, 50.0f), tr(torrentSetting(i).title),
                    tr(s.torrent.label(i)), i == s.torrentSelected);
     }
-    dialogHints(frame, { { { Key::L1 }, tr("Torrent client") }, { { Key::R1 }, tr("Direct downloads") },
+    dialogHints(frame, { { { Key::L1 }, tr("Download Settings") }, { { Key::R1 }, tr("Direct downloads") },
                          { { Key::Cross }, tr("Change") }, { { Key::Circle }, tr("Back") } });
 }
 

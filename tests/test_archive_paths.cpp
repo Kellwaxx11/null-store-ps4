@@ -20,5 +20,16 @@ int main()
     assert(!safeArchiveEntryPath("data//file.pkg", S_IFREG));
     assert(!safeArchiveEntryPath("data/./file.pkg", S_IFREG));
     assert(!safeArchiveEntryPath(std::string(513, 'a'), S_IFREG));
+    assert(isArchiveFileName("Game.rar"));
+    assert(isArchiveFileName("GAME.RAR"));
+    assert(isArchiveFileName("Game.part01.rar"));
+    assert(isArchiveFileName("extras.zip"));
+    assert(isArchiveFileName("bonus.7z"));
+    assert(isArchiveFileName(".7z"));
+    assert(!isArchiveFileName("a.b"));
+    assert(!isArchiveFileName("abc"));
+    assert(!isArchiveFileName("ab.r"));
+    assert(!isArchiveFileName("rar"));
+    assert(!isArchiveFileName("notes.txt"));
     std::cout << "Archive entry path/type validation passed.\n";
 }

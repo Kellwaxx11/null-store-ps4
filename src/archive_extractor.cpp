@@ -168,12 +168,8 @@ void collectArchiveFiles(const std::string& root, const std::string& jobDirector
         if (S_ISDIR(info.st_mode)) {
             collectArchiveFiles(root, jobDirectory, path, jobId, files, depth + 1, visited);
         } else if (S_ISREG(info.st_mode)) {
-            const std::string ext = lower(name);
             const std::string relative = path.substr(jobDirectory.size() + 1);
-            if (safeArchiveEntryPath(relative, S_IFREG) && ext.size() >= 3 &&
-                (ext.compare(ext.size() - 4, 4, ".rar") == 0 ||
-                 ext.compare(ext.size() - 4, 4, ".zip") == 0 ||
-                 ext.compare(ext.size() - 3, 3, ".7z") == 0))
+            if (safeArchiveEntryPath(relative, S_IFREG) && isArchiveFileName(name))
                 files.push_back(path);
         }
     }

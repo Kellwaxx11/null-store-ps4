@@ -316,7 +316,7 @@ void DownloadManager::loop(WorkerContext*worker){for(;;){pthread_mutex_lock(&mut
 #ifndef PORTAL_HOST
         cb.data_dir=nullStoreDataRoot();  // the engine keeps torrent.log in the store's data folder
 #endif
-        // Settings > Torrent client, read again for every transfer.
+        // Settings > Download Settings, read again for every transfer.
         const torrent_options torrentSettings=ns::torrentOptions(ns::loadTorrentSettings(root));
         if(!isDiagnosticTorrent(job.url))cb.options=&torrentSettings;
         // With a Debrid service chosen in Settings the service fetches the torrent and the files come from it.

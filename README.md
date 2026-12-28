@@ -102,13 +102,13 @@ Console testing has been performed on PS4 system software **13.00** with HEN act
 
 The store package includes the worker. Install and start it from **Downloads → L3** to continue a transfer after closing the store. Foreground downloads work with the store alone.
 
-Completed downloads can optionally extract `.rar`, `.zip` and `.7z` archives into their own download folder. Choose **Off**, **Extract**, or **Extract and delete the archive** in Torrent client settings. Extraction runs separately from downloads, can be paused or cancelled in the Downloads row, and records completed files so a later app launch can resume without extracting those files again. Unsafe paths, links and special files in an archive are rejected.
+Completed downloads can optionally extract `.rar`, `.zip` and `.7z` archives into their own download folder. Choose **Off**, **Extract**, or **Extract and delete the archive** in Download Settings settings. Extraction runs separately from downloads, can be paused or cancelled in the Downloads row, and records completed files so a later app launch can resume without extracting those files again. Unsafe paths, links and special files in an archive are rejected.
 
 ## Disclaimer
 
 NULL_store is a BitTorrent client for listings from third-party sites. This project publishes the app and its optional background service; it does not host, store, or distribute game files through this repository or a NULL_store server.
 
-The app saves downloads on your PS4 and may upload pieces of those files to other BitTorrent peers during a transfer. **Settings → Torrent client** turns uploading off, limits speeds and connections, and can keep sharing a finished download until an upload ratio or a time is reached; sharing after the download is off by default. Check your local laws and only download or share content you have permission to use.
+The app saves downloads on your PS4 and may upload pieces of those files to other BitTorrent peers during a transfer. **Settings → Download Settings** turns uploading off, limits speeds and connections, and can keep sharing a finished download until an upload ratio or a time is reached; sharing after the download is off by default. Check your local laws and only download or share content you have permission to use.
 
 ## Source and building
 
