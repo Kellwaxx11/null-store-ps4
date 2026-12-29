@@ -98,6 +98,7 @@ int main()
     using ns::sony::searchQuery;
     assert(searchQuery("Shadow.of.the.Colossus.iNTERNAL.PS4-PRELUDE") == "Shadow of the Colossus");
     assert(searchQuery("[PS4] The Last Guardian PS4 - DUPLEX") == "The Last Guardian");
+    assert(searchQuery("God.of.War.III.Remastered-CUSA01623") == "God of War III Remastered");
     assert(searchQuery("Minecraft [PS4] (RUS)") == "Minecraft");
     assert(searchQuery("God.of.War.III.Remastered.PS4-CUSA01623") == "God of War III Remastered");
     assert(searchQuery("Project CARS 2 (CUSA09493) PS4 5.05.pkg") == "Project CARS 2");

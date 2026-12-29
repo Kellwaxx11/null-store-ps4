@@ -307,6 +307,8 @@ inline std::string searchQuery(const std::string& release)
                              isdigit(static_cast<unsigned char>(release[i + 1]));
         if (c == '[' || c == '(' || c == '{') ++depth;
         else if (c == ']' || c == ')' || c == '}') { if (depth > 0) --depth; text += ' '; }
+        // "Remastered-CUSA01623": a hyphen before a title ID separates it, so the ID ends the name.
+        else if (depth == 0 && c == '-' && (release.compare(i + 1, 4, "CUSA") == 0 || release.compare(i + 1, 4, "PPSA") == 0)) text += ' ';
         else if (depth == 0) text += (c == '.' && !decimal) || c == '_' ? ' ' : c;
     }
     static const char* const kStops[] = { "PS5", "PKG", "FPKG", "INTERNAL", "PROPER", "READNFO", "REPACK", "UPDATE",
