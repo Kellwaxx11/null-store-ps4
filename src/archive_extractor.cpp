@@ -3,6 +3,7 @@
 #include "archive_path.h"
 #include "download_paths.h"
 #include "install_log.h"
+#include "native_storage.h"
 #include "path_info.h"
 #include "shared_dir.h"
 
@@ -15,6 +16,14 @@
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <unistd.h>
+
+#ifndef PORTAL_HOST
+#include <orbis/libkernel.h>
+#include <orbis/_types/kernel.h>
+extern "C" int32_t sceKernelGetModuleList(uint32_t*,size_t,size_t*);
+extern "C" int32_t sceKernelGetModuleInfo(uint32_t,OrbisKernelModuleInfo*);
+extern "C" int32_t sceKernelDlsym(int32_t,const char*,void**);
+#endif
 
 #include <algorithm>
 #include <cctype>
@@ -384,6 +393,66 @@ bool preflight(const ArchiveSet& set, const std::string& directory, const SavedS
     return status == ARCHIVE_EOF && entryCount != 0;
 }
 
+#ifndef PORTAL_HOST
+// Free bytes from the console's native _fstatfs record. Used only when statvfs()
+// reports no block size. Two calls must agree on the volume geometry; the
+// smaller free figure is returned. Returns false on any doubt.
+bool nativeAvailableBytes(const std::string& directory, uint64_t& bytes)
+{
+    static_assert(sizeof(OrbisKernelModuleInfo) == 352, "PS4 module-info ABI");
+    typedef int (*native_fstatfs_fn)(int, void*);
+    uint32_t handles[256] = {};
+    size_t count = 0;
+    if (sceKernelGetModuleList(handles, 256, &count) != 0) return false;
+    void* symbol = nullptr;
+    for (size_t i = 0; i < count && i < 256 && !symbol; ++i) {
+        OrbisKernelModuleInfo info = {};
+        info.size = sizeof info;
+        if (sceKernelGetModuleInfo(handles[i], &info) != 0) continue;
+        info.name[sizeof info.name - 1] = 0;
+        const char* name = strrchr(info.name, '/');
+        name = name ? name + 1 : info.name;
+        if (strncmp(name, "libkernel", 9) != 0) continue;
+        if (sceKernelDlsym(handles[i], "_fstatfs", &symbol) != 0) symbol = nullptr;
+    }
+    if (!symbol) return false;
+    const native_fstatfs_fn call = reinterpret_cast<native_fstatfs_fn>(symbol);
+
+    const int fd = open(directory.c_str(), O_RDONLY);
+    if (fd < 0) return false;
+    native_storage_info sample[2];
+    size_t extent[2] = {0, 0};
+    bool ok = true;
+    for (unsigned pass = 0; pass < 2 && ok; ++pass) {
+        // Oversized, sentinel-filled output: the bytes the call really wrote
+        // give the record length, and the guards show any overrun.
+        const unsigned char pattern = pass ? 0x5a : 0xa5;
+        struct { uint64_t before[8]; uint64_t raw[512]; uint64_t after[8]; } p;
+        memset(&p, pattern, sizeof p);
+        const int rc = call(fd, p.raw);
+        const unsigned char* bytesOut = reinterpret_cast<const unsigned char*>(p.raw);
+        size_t changed = 0, last = 0;
+        for (size_t i = 0; i < sizeof p.raw; ++i)
+            if (bytesOut[i] != pattern) {
+                ++changed;
+                last = i + 1;
+            }
+        bool guardsIntact = true;
+        for (size_t i = 0; i < sizeof p.before; ++i)
+            if (reinterpret_cast<const unsigned char*>(p.before)[i] != pattern) guardsIntact = false;
+        for (size_t i = 0; i < sizeof p.after; ++i)
+            if (reinterpret_cast<const unsigned char*>(p.after)[i] != pattern) guardsIntact = false;
+        ok = rc == 0 && guardsIntact && changed >= 56 &&
+             native_storage_decode(bytesOut, sizeof p.raw, last, &sample[pass]) == 0;
+        extent[pass] = last;
+    }
+    close(fd);
+    if (!ok || native_storage_combine(&sample[0], &sample[1], extent[0], extent[1], &bytes) != 0) return false;
+    installLog("Free space read from the native statfs record: %llu bytes", static_cast<unsigned long long>(bytes));
+    return true;
+}
+#endif
+
 // Bytes free to a non-privileged writer on the volume holding the folder.
 // Returns false when the volume cannot be measured; `error` then holds errno
 // (or 0 when statvfs succeeded but reported no block size).
@@ -396,7 +465,14 @@ bool availableSpace(const std::string& directory, uint64_t& bytes, int& error, s
         return false;
     }
     const uint64_t unit = raw.f_frsize ? raw.f_frsize : raw.f_bsize;
-    if (unit == 0) return false;
+    if (unit == 0) {
+#ifndef PORTAL_HOST
+        // Some firmware reports no block size here; the native record has the geometry.
+        return nativeAvailableBytes(directory, bytes);
+#else
+        return false;
+#endif
+    }
     bytes = raw.f_bavail > std::numeric_limits<uint64_t>::max() / unit
                 ? std::numeric_limits<uint64_t>::max()
                 : static_cast<uint64_t>(raw.f_bavail) * unit;
