@@ -72,6 +72,57 @@ bool regularFile(const std::string& path, struct stat& info)
     return S_ISREG(info.st_mode);
 }
 
+bool pathExists(const std::string& path)
+{
+    struct stat info {};
+    return portalPathInfo(path.c_str(), &info) == 0;
+}
+
+// A .pkg in a job folder that cannot be installed: empty, or cut short of the size its header
+// declares. A file that a download still writes has a ".parts" record beside it, so it is kept.
+bool unfinishedPackage(const std::string& path)
+{
+    const std::string suffix = ".pkg";
+    if (path.size() < suffix.size() || lower(path.substr(path.size() - suffix.size())) != suffix) return false;
+    if (pathExists(path + ".parts") || pathExists(path + ".parts.resume")) return false;
+    struct stat info {};
+    if (!regularFile(path, info)) return false;
+    if (info.st_size == 0) return true;
+    FILE* file = fopen(path.c_str(), "rb");
+    if (!file) return false;
+    unsigned char header[0x438];
+    const size_t count = fread(header, 1, sizeof header, file);
+    fclose(file);
+    if (count < sizeof header) return false;
+    const uint32_t magic = (uint32_t(header[0]) << 24) | (uint32_t(header[1]) << 16) |
+                           (uint32_t(header[2]) << 8) | uint32_t(header[3]);
+    if (magic != 0x7f434e54u) return false; // not a PKG: not ours to remove
+    uint64_t declared = 0;
+    for (size_t i = 0; i < 8; ++i) declared = (declared << 8) | header[0x430 + i];
+    return declared > static_cast<uint64_t>(info.st_size);
+}
+
+// Removes the unfinished packages under `directory`, subfolders included. Returns their paths.
+void removeUnfinishedPackages(const std::string& directory, int depth, std::vector<std::string>& removed)
+{
+    if (depth > 8) return;
+    DIR* stream = opendir(directory.c_str());
+    if (!stream) return;
+    while (dirent* entry = readdir(stream)) {
+        const std::string name = entry->d_name;
+        if (name == "." || name == "..") continue;
+        const std::string path = directory + "/" + name;
+        struct stat info {};
+        if (portalPathInfo(path.c_str(), &info) != 0) continue;
+        if (S_ISDIR(info.st_mode)) {
+            removeUnfinishedPackages(path, depth + 1, removed);
+        } else if (unfinishedPackage(path) && unlink(path.c_str()) == 0) {
+            removed.push_back(path);
+        }
+    }
+    closedir(stream);
+}
+
 bool readState(const std::string& path, SavedState& state)
 {
     int fd = open(path.c_str(), O_RDONLY
@@ -1157,6 +1208,13 @@ void ArchiveExtractor::loop()
                         break;
                     }
                 }
+            }
+            if (ok) {
+                // A download that was cut short, or an empty file, left by an earlier attempt
+                // is removed; a complete package is kept.
+                std::vector<std::string> removed;
+                removeUnfinishedPackages(job->directory, 0, removed);
+                for (const auto& path : removed) installLog("Unfinished package removed: job=%d path=%s", jobId, path.c_str());
             }
             if (ok && !appendState(job->directory + "/" + kStateFile, "COMPLETE\n")) {
                 failureReason = "Could not save extraction completion.";

@@ -236,6 +236,42 @@ int main()
     assert(picker.snapshot(32, pickedProgress));
     assert(pickedProgress.entriesTotal == 1 && pickedProgress.entriesDone == 1);
 
+    // 12. A finished extraction removes the packages that cannot be installed (empty, or cut
+    //     short of their declared size) in the job folder and its subfolders. A complete
+    //     package, a package a download still writes (".parts" record) and other files stay.
+    const std::string cleanJob = root + "/downloads/33";
+    assert(mkdir(cleanJob.c_str(), 0777) == 0);
+    assert(mkdir((cleanJob + "/sub").c_str(), 0777) == 0);
+    writeText(cleanJob + "/game.zip", storedZip("a.txt", "alpha\n"));
+    auto writePackage = [](const std::string& path, uint64_t declared, size_t bytes) {
+        std::string data(bytes, '\0');
+        data[0] = 0x7f;
+        data[1] = 'C';
+        data[2] = 'N';
+        data[3] = 'T';
+        for (size_t i = 0; i < 8; ++i) data[0x430 + i] = static_cast<char>((declared >> (56 - 8 * i)) & 0xff);
+        writeText(path, data);
+    };
+    writePackage(cleanJob + "/complete.pkg", 0x440, 0x440);
+    writePackage(cleanJob + "/cut.pkg", 5000, 0x440);
+    writeText(cleanJob + "/empty.pkg", "");
+    writePackage(cleanJob + "/sub/cut-deeper.pkg", 5000, 0x440);
+    writePackage(cleanJob + "/busy.pkg", 5000, 0x440);
+    writeText(cleanJob + "/busy.pkg.parts", "0");
+    writeText(cleanJob + "/notes.txt", "keep\n");
+    ArchiveExtractor cleaner(root);
+    assert(cleaner.start());
+    assert(cleaner.enqueue(33, cleanJob, 1, false, nullptr));
+    assert(waitSettled(cleaner, 33) == ArchiveState::Complete);
+    struct stat gone {};
+    assert(stat((cleanJob + "/cut.pkg").c_str(), &gone) != 0);
+    assert(stat((cleanJob + "/empty.pkg").c_str(), &gone) != 0);
+    assert(stat((cleanJob + "/sub/cut-deeper.pkg").c_str(), &gone) != 0);
+    assert(stat((cleanJob + "/complete.pkg").c_str(), &gone) == 0);
+    assert(stat((cleanJob + "/busy.pkg").c_str(), &gone) == 0);
+    assert(stat((cleanJob + "/notes.txt").c_str(), &gone) == 0);
+    assert(readText(cleanJob + "/a.txt") == "alpha\n");
+
     std::cout << "Archive picker and extractor on a PS4-style stat: listing, stale records, failed retries, cancel, ZIP reading, shared folders and state files passed.\n";
     return 0;
 }
