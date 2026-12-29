@@ -123,6 +123,22 @@ int main(){
         ambiguous.filter();
         assert(ambiguous.groups.size()==3 && !ambiguous.displayTitleIds.count(102));
     }
+    {
+        // Release names group with the bridge's titles of the same game.
+        StoreState release("assets","build/test-data");
+        release.games = {
+            {200, "God of War III Remastered", "2015", "", "https://one.example.org/gow", ""},
+            {201, "God.of.War.III.Remastered-CUSA01623", "2015", "", "https://two.example.org/gow", ""},
+            {202, "Dark Souls III", "2016", "", "https://one.example.org/ds3", ""},
+            {203, "Dark.Souls.III.GOTY.MULTI-PRELUDE", "2016", "", "https://two.example.org/ds3", ""},
+        };
+        release.shareTitleIds();
+        release.filter();
+        assert(release.groups.size() == 2);
+        assert(release.displayTitleIds.count(200) && release.displayTitleIds.at(200) == "CUSA01623");
+        assert(release.gameKeys[0] == release.gameKeys[1] && release.gameKeys[2] == release.gameKeys[3]);
+        assert(release.gameKeys[0] != release.gameKeys[2]);
+    }
     // OPTIONS opens Settings; a source chosen there filters the catalogue and is kept.
     ui.action(SETTINGS);assert(ui.settings);ui.action(CONFIRM);assert(ui.sourceFilterPicker);ui.sourceChoice=2;ui.action(CONFIRM);assert(ui.sourceFilter==2&&!ui.sourceFilterPicker&&ui.settings&&!ui.visible.empty());for(auto&group:ui.groups)for(int n:group)assert(sourceForURL(ui.games[n].url)==2);
     {StoreState again("assets","build/test-data");assert(again.sourceFilter==2);}

@@ -18,6 +18,7 @@
 #include <dirent.h>
 #endif
 #include "ui/GameText.h"
+#include "sony_art.h"
 #include "ui/I18n.h"
 #include "qr.h"
 #include "torrent_settings.h"
@@ -309,11 +310,15 @@ struct StoreState {
         displayTitleIds.clear();
         for (size_t i = 0; i < games.size(); ++i) {
             texts[i] = describe(games[i]);
-            names[i] = titleKey(texts[i].title);
+            // A release name may hold the title ID ("God.of.War.III.Remastered-CUSA01623")
+            // and its game name with the release words and the edition cut off.
+            const auto queries = ns::sony::searchQueries(texts[i].title);
+            names[i] = titleKey(queries.empty() ? texts[i].title : queries.back());
             if (texts[i].titleId.empty()) {
                 const auto learnt = titleIds.find(games[i].id);
                 if (learnt != titleIds.end()) texts[i].titleId = learnt->second;
             }
+            if (texts[i].titleId.empty()) texts[i].titleId = ns::sony::releaseTitleId(texts[i].title);
             candidates[i].title = names[i];
             candidates[i].year = games[i].year;
             if (!texts[i].titleId.empty()) candidates[i].title += " (" + texts[i].titleId + ")";
