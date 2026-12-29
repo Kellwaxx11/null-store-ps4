@@ -80,8 +80,10 @@ static void orderPackages(std::vector<InstallPackage>&packages){
 }
 std::vector<InstallPackage> scanPackages(const std::string&root,int job,const std::string&downloadDir,std::string&error,bool extractArchives){std::vector<InstallPackage>v;int entries=0;if(job<=0||!validDownloadDir(root,job,downloadDir)||!downloadDirectoryChain(downloadDir)){error="Select a valid completed download first";installLog("scan packages rejected: job=%d path=%s",job,downloadDir.c_str());return v;}std::string path=downloadDir;installLog("scan packages begin: job=%d path=%s",job,path.c_str());scanDir(path,job,v,error,0,entries);orderPackages(v);if(v.empty()&&error.empty())error=extractArchives?"No complete .pkg files found.":"No complete .pkg files found. Archives must be extracted first.";installLog("scan packages complete: job=%d entries=%d packages=%zu error=%s",job,entries,v.size(),error.c_str());return v;}
 std::vector<InstallPackage> scanPackages(const std::string&root,int job,std::string&error,bool extractArchives){return scanPackages(root,job,defaultDownloadDir(root,job),error,extractArchives);}
-// A worker install that the PS4 refuses this many polls in a row is ended (about a minute).
+// An install that the PS4 refuses this many polls in a row is ended. A worker install
+// (about a minute); other installs get longer, since a download can be refused for a moment.
 constexpr int kWorkerPollFailureLimit = 30;
+constexpr int kInstallPollFailureLimit = 120;
 static void publishWorkerTaskLive(const std::vector<InstallPackage>& tasks,const std::vector<InstallPackage>& requests){
     bool live=false;
     for(const auto*list:{&tasks,&requests})for(const auto&t:*list)
@@ -352,15 +354,16 @@ void PackageInstaller::loop(){for(;;){pthread_mutex_lock(&mutex);if(quitting){pt
         pthread_mutex_lock(&mutex);
         for(auto&owned:tasks)if(owned.taskId==t.taskId){
             const bool batchTask=owned.batchRequest;
-            // A worker install the PS4 keeps refusing is ended: nothing else stops the poll.
+            // An install the PS4 keeps refusing is ended: nothing else stops the poll.
             owned.pollFailures=ok?0:owned.pollFailures+1;
-            const bool abandonWorker=!ok&&owned.jobId==0&&owned.pollFailures>=kWorkerPollFailureLimit;
-            const InstallState state=abandonWorker?InstallState::Error:!ok?(batchTask?InstallState::Error:InstallState::Unavailable):
+            const int failureLimit=owned.jobId==0?kWorkerPollFailureLimit:kInstallPollFailureLimit;
+            const bool abandon=!ok&&owned.pollFailures>=failureLimit;
+            const InstallState state=abandon?InstallState::Error:!ok?(batchTask?InstallState::Error:InstallState::Unavailable):
                                      complete?InstallState::Complete:InstallState::Installing;
             const int value=complete?100:std::max(-1,std::min(99,percent));
-            const std::string note=abandonWorker?"The PS4 no longer reports this worker install ("+error+"). Try the install again.":
+            const std::string note=abandon?"The PS4 no longer reports this "+std::string(owned.jobId==0?"worker ":"")+"install ("+error+"). Try the install again.":
                                    !ok?error:complete?"Installed":"Installing";
-            if(abandonWorker)installLog("Worker install ended after %d refused polls: task=%d error=%s",owned.pollFailures,owned.taskId,error.c_str());
+            if(abandon)installLog("%s install ended after %d refused polls: task=%d error=%s",owned.jobId==0?"Worker":"Package",owned.pollFailures,owned.taskId,error.c_str());
             const bool changed=owned.state!=state||owned.percent!=value||owned.note!=note;
             owned.state=state;owned.percent=value;owned.note=note;
             if(complete&&ok)owned.completedThisSession=true;

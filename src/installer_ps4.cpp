@@ -156,7 +156,19 @@ static bool pollTask(int id,int&percent,bool&complete,std::string&error){
     std::lock_guard<std::mutex> guard(bgftMutex);
     complete=false;if(id<0){error="Invalid installation task ID";return false;}if(!initialize(error))return false;
     Progress p={};int r=bgftProgress(id,&p);
-    if(r||p.error){installLog("BGFT progress failed: task=%d result=0x%08X error=0x%08X bits=0x%X",id,(unsigned)r,(unsigned)p.error,p.bits);error=apiError("System installation needs attention",r?r:p.error);return false;}
+    if(r||p.error){
+        // The same refusal is logged once, not on every poll: the poll repeats until the installer ends it.
+        const int code=r?r:p.error;
+        static int reportedTask=-1,reportedCode=0;
+        if(id!=reportedTask||code!=reportedCode){
+            reportedTask=id;reportedCode=code;
+            installLog("BGFT progress failed: task=%d result=0x%08X error=0x%08X bits=0x%X",id,(unsigned)r,(unsigned)p.error,p.bits);
+            error=apiError("System installation needs attention",code);
+        }else{
+            char s[240];snprintf(s,sizeof s,"System installation needs attention (0x%08X). See installer.log for details.",(unsigned)code);error=s;
+        }
+        return false;
+    }
     const uint64_t length=p.lengthTotal?p.lengthTotal:p.length;
     const uint64_t done=p.lengthTotal?p.transferredTotal:p.transferred;
     // StorageEx can report copy=100 before the system transfers any bytes.
