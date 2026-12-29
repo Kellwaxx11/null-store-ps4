@@ -20,6 +20,8 @@ struct InstallBackend {
     bool (*resumeTask)(int,std::string&);
     bool (*removeWorker)(std::string&) = nullptr;
     WorkerInstallState (*checkWorker)() = nullptr;
+    // True when a base game (not a patch) is already installed, so it is not sent to the PS4 again.
+    bool (*isInstalled)(const InstallPackage&) = nullptr;
 };
 struct InstallBatchProgress {
     bool active=false,paused=false,finished=false,cancelled=false;

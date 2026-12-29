@@ -367,4 +367,28 @@ static bool uninstallDownloadWorker(std::string& error) {
     installLog("Download Worker uninstall (%s): %s", kWorkerTitle, error.empty() ? "confirmed absent" : error.c_str());
     return error.empty();
 }
-InstallBackend ps4InstallBackend(){return {registerTask,startTask,pollTask,resumeTask,uninstallDownloadWorker,checkDownloadWorker};}
+// Asks the system whether this title is installed. A patch is never "installed" here: it
+// updates the game. Any error means "not known to be installed", so the install goes ahead.
+static bool isInstalledHere(const InstallPackage& pkg) {
+    if (pkg.patch || pkg.titleId.size() != 9) return false;
+    const std::lock_guard<std::mutex> lock(workerInventoryMutex);
+    std::string error;
+    const int handle = appInstallModule(error);
+    if (handle < 0) return false;
+    decltype(&sceAppInstUtilInitialize) init;
+    decltype(&sceAppInstUtilTerminate) term;
+    decltype(&sceAppInstUtilAppExists) exists;
+    if (!appInstSymbol(handle, "sceAppInstUtilInitialize", init, error) ||
+        !appInstSymbol(handle, "sceAppInstUtilTerminate", term, error) ||
+        !appInstSymbol(handle, "sceAppInstUtilAppExists", exists, error))
+        return false;
+    if (init() != 0) return false;
+    int32_t present = 0;
+    const int result = exists(pkg.titleId.c_str(), &present);
+    term();
+    installLog("Installed check: title=%s result=0x%08X installed=%d", pkg.titleId.c_str(),
+               static_cast<unsigned>(result), present);
+    return result == 0 && present != 0;
+}
+
+InstallBackend ps4InstallBackend(){return {registerTask,startTask,pollTask,resumeTask,uninstallDownloadWorker,checkDownloadWorker,isInstalledHere};}

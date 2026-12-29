@@ -83,7 +83,7 @@ std::vector<InstallPackage> scanPackages(const std::string&root,int job,std::str
 // An install that the PS4 refuses this many polls in a row is ended. A worker install
 // (about a minute); other installs get longer, since a download can be refused for a moment.
 constexpr int kWorkerPollFailureLimit = 30;
-constexpr int kInstallPollFailureLimit = 120;
+constexpr int kInstallPollFailureLimit = 30;
 static void publishWorkerTaskLive(const std::vector<InstallPackage>& tasks,const std::vector<InstallPackage>& requests){
     bool live=false;
     for(const auto*list:{&tasks,&requests})for(const auto&t:*list)
@@ -296,7 +296,7 @@ void PackageInstaller::loop(){for(;;){pthread_mutex_lock(&mutex);if(quitting){pt
     if(!requests.empty()){
         InstallPackage request=requests.front();requests.erase(requests.begin());std::string path=request.path;busyPath=path;int job=request.jobId;
         pthread_mutex_unlock(&mutex);
-        InstallPackage pkg;std::string error;bool reused=request.taskId>=0,alreadyComplete=false,ok=false;
+        InstallPackage pkg;std::string error;bool reused=request.taskId>=0,alreadyComplete=false,alreadyInstalled=false,ok=false;
         pkg.batchRequest=request.batchRequest;
         if(reused){
             pkg=request;int percent=pkg.percent;
@@ -314,7 +314,19 @@ void PackageInstaller::loop(){for(;;){pthread_mutex_lock(&mutex);if(quitting){pt
                 if (ok) workerInstallConfirmedThisSession = false;
             }else if(job<=0)ok=false;
             pkg.jobId=job;
-            if(ok)ok=backend.registerTask&&backend.registerTask(pkg,pkg.taskId,error)&&pkg.taskId>=0;
+            if(ok&&job>0&&!pkg.patch&&backend.isInstalled&&backend.isInstalled(pkg))alreadyInstalled=true;
+            else if(ok)ok=backend.registerTask&&backend.registerTask(pkg,pkg.taskId,error)&&pkg.taskId>=0;
+        }
+        if(alreadyInstalled){
+            // The PS4 already has this title: it is listed as installed, and nothing is sent to BGFT.
+            pkg.taskId=-1;pkg.state=InstallState::Complete;pkg.percent=100;pkg.note="Already installed on this PS4";
+            pthread_mutex_lock(&mutex);
+            tasks.erase(std::remove_if(tasks.begin(),tasks.end(),[&](const InstallPackage&t){return t.path==path;}),tasks.end());tasks.push_back(pkg);
+            for(auto&v:view)if(v.path==path){v.state=InstallState::Complete;v.note=pkg.note;}
+            viewError.clear();saveLocked();
+            installLog("Already installed: job=%d title=%s package=%s",job,pkg.titleId.c_str(),path.c_str());
+            if(request.batchRequest&&batchActive){batchWaitingTask=-1;queueNextBatchLocked();}
+            busyPath.clear();updateViewLocked();pthread_mutex_unlock(&mutex);continue;
         }
         pthread_mutex_lock(&mutex);
         if(ok&&!reused){
