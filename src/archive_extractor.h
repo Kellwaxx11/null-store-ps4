@@ -5,6 +5,7 @@
 
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -37,6 +38,10 @@ class ArchiveExtractor {
         int mode = 1;
         bool pauseRequested = false;
         bool cancelRequested = false;
+        // Archives already extracted by earlier passes, and their files.
+        int depth = 0;
+        std::set<std::string> processedKeys;
+        std::vector<std::string> processedFiles;
     };
 
     std::string root_;

@@ -3,6 +3,7 @@
 #include <sys/stat.h>
 
 #include <cstddef>
+#include <cctype>
 #include <cstring>
 #include <string>
 
@@ -28,6 +29,17 @@ inline bool safeArchiveEntryPath(const std::string& path, mode_t type, bool hasL
         componentStart = i + 1;
     }
     return true;
+}
+
+// The numbered volumes of an old-style multi-volume RAR: stem.r00, stem.r01 ...
+// They are read together with stem.rar, the first volume, and never on their own.
+inline bool isRarVolumeName(const std::string& name)
+{
+    if (name.size() < 4) return false;
+    const size_t at = name.size() - 4;
+    return name[at] == '.' && (name[at + 1] == 'r' || name[at + 1] == 'R') &&
+           std::isdigit(static_cast<unsigned char>(name[at + 2])) &&
+           std::isdigit(static_cast<unsigned char>(name[at + 3]));
 }
 
 // Archives the install picker lists and the extractor opens. Each suffix is

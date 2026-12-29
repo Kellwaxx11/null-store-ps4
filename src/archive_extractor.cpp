@@ -42,6 +42,8 @@ const char* const kStateFile = ".nullstore-extraction.tsv";
 constexpr size_t kMaxEntries = 8192;
 constexpr size_t kMaxStateBytes = 8 * 1024 * 1024;
 constexpr size_t kBufferBytes = 128 * 1024;
+// Extra passes for archives found inside extracted archives (a RAR in a RAR).
+constexpr int kMaxNestedPasses = 3;
 
 struct ArchiveSet {
     std::string key;
@@ -182,7 +184,7 @@ void collectArchiveFiles(const std::string& root, const std::string& jobDirector
             collectArchiveFiles(root, jobDirectory, path, jobId, files, depth + 1, visited);
         } else if (S_ISREG(info.st_mode)) {
             const std::string relative = path.substr(jobDirectory.size() + 1);
-            if (safeArchiveEntryPath(relative, S_IFREG) && isArchiveFileName(name))
+            if (safeArchiveEntryPath(relative, S_IFREG) && (isArchiveFileName(name) || isRarVolumeName(name)))
                 files.push_back(path);
         }
     }
@@ -195,6 +197,9 @@ std::vector<ArchiveSet> collectArchiveSets(const std::string& root, const std::s
     size_t visited = 0;
     collectArchiveFiles(root, directory, directory, jobId, files, 0, visited);
 
+    std::map<std::string, std::string> byName; // lower-case relative path -> file
+    for (const auto& file : files) byName[lower(file.substr(directory.size() + 1))] = file;
+
     std::map<std::string, ArchiveSet> groups;
     for (const auto& file : files) {
         const std::string relative = file.substr(directory.size() + 1);
@@ -205,10 +210,23 @@ std::vector<ArchiveSet> collectArchiveSets(const std::string& root, const std::s
             set.key = partGroup;
             set.files.push_back(file);
             set.volumeNumbers.push_back(part);
+        } else if (isRarVolumeName(relative)) {
+            continue; // read with its first volume below; alone it is not an archive
         } else {
             ArchiveSet set;
             set.key = relative;
             set.files.push_back(file);
+            // stem.rar is followed by stem.r00, stem.r01 ... in the same folder.
+            if (lower(relative).size() > 4 && lower(relative).compare(lower(relative).size() - 4, 4, ".rar") == 0) {
+                const std::string stem = lower(relative.substr(0, relative.size() - 4));
+                for (unsigned number = 0; number < 100; ++number) {
+                    char suffix[8];
+                    snprintf(suffix, sizeof suffix, ".r%02u", number);
+                    const auto volume = byName.find(stem + suffix);
+                    if (volume == byName.end()) break;
+                    set.files.push_back(volume->second);
+                }
+            }
             groups.emplace(set.key, std::move(set));
         }
     }
@@ -522,14 +540,19 @@ std::vector<ArchiveFile> scanArchiveFiles(const std::string& root, int jobId, co
 {
     std::vector<ArchiveFile> result;
     if (jobId <= 0 || !validDownloadDir(root, jobId, directory) || !downloadDirectoryChain(directory)) return result;
-    std::vector<std::string> paths;
-    size_t visited = 0;
-    collectArchiveFiles(root, directory, directory, jobId, paths, 0, visited);
-    std::sort(paths.begin(), paths.end());
-    for (const auto& path : paths) {
-        struct stat info {};
-        if (portalPathInfo(path.c_str(), &info) != 0 || !S_ISREG(info.st_mode) || info.st_size < 0) continue;
-        result.push_back({path, path.substr(directory.size() + 1), static_cast<uint64_t>(info.st_size)});
+    // One entry per archive: a multi-volume set is listed once, with all its volumes' bytes.
+    for (const auto& set : collectArchiveSets(root, directory, jobId)) {
+        uint64_t bytes = 0;
+        bool readable = true;
+        for (const auto& path : set.files) {
+            struct stat info {};
+            if (portalPathInfo(path.c_str(), &info) != 0 || !S_ISREG(info.st_mode) || info.st_size < 0) {
+                readable = false;
+                break;
+            }
+            bytes += static_cast<uint64_t>(info.st_size);
+        }
+        if (readable) result.push_back({set.files.front(), set.key, bytes});
     }
     return result;
 }
@@ -668,7 +691,10 @@ void ArchiveExtractor::loop()
         pthread_mutex_unlock(&mutex_);
 
         installLog("Archive extraction start: job=%d", jobId);
-        const auto sets = collectArchiveSets(root_, job->directory, jobId);
+        // Archives an earlier pass already extracted are not read again.
+        std::vector<ArchiveSet> sets;
+        for (auto& set : collectArchiveSets(root_, job->directory, jobId))
+            if (!job->processedKeys.count(set.key)) sets.push_back(std::move(set));
         if (sets.empty()) {
             pthread_mutex_lock(&mutex_);
             job->progress.state = ArchiveState::Complete;
@@ -771,8 +797,8 @@ void ArchiveExtractor::loop()
                        jobId, totalEntries, static_cast<unsigned long long>(totalRequired));
 
         pthread_mutex_lock(&mutex_);
-        job->progress.entriesTotal = totalEntries;
-        job->progress.bytesTotal = totalRequired;
+        job->progress.entriesTotal += totalEntries;
+        job->progress.bytesTotal += totalRequired;
         if (!job->cancelRequested) job->progress.state = ArchiveState::Extracting;
         pthread_mutex_unlock(&mutex_);
 
@@ -960,17 +986,32 @@ void ArchiveExtractor::loop()
 
         bool wasCancelled = cancelled();
         if (ok && !wasCancelled) {
+            for (const auto& set : sets) {
+                job->processedKeys.insert(set.key);
+                job->processedFiles.insert(job->processedFiles.end(), set.files.begin(), set.files.end());
+            }
+            // An extracted archive can hold more archives: they get a pass of their own.
+            bool more = false;
+            for (const auto& set : collectArchiveSets(root_, job->directory, jobId))
+                more = more || !job->processedKeys.count(set.key);
+            if (more && job->depth < kMaxNestedPasses) {
+                ++job->depth;
+                installLog("Archive extraction nested archives found: job=%d pass=%d", jobId, job->depth + 1);
+                pthread_mutex_lock(&mutex_);
+                job->progress.state = ArchiveState::Queued;
+                pending_.push_back(jobId);
+                pthread_mutex_unlock(&mutex_);
+                continue;
+            }
+            if (more) installLog("Archive extraction nesting limit reached: job=%d passes=%d", jobId, job->depth + 1);
             if (job->mode == 2) {
-                for (const auto& set : sets) {
-                    for (const auto& file : set.files) {
-                        struct stat info {};
-                        if (!regularFile(file, info) || unlink(file.c_str()) != 0) {
-                            failureReason = "Could not remove an archive after extraction.";
-                            ok = false;
-                            break;
-                        }
+                for (const auto& file : job->processedFiles) {
+                    struct stat info {};
+                    if (!regularFile(file, info) || unlink(file.c_str()) != 0) {
+                        failureReason = "Could not remove an archive after extraction.";
+                        ok = false;
+                        break;
                     }
-                    if (!ok) break;
                 }
             }
             if (ok && !appendState(job->directory + "/" + kStateFile, "COMPLETE\n")) {

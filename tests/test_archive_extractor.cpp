@@ -183,6 +183,31 @@ int main()
     assert(stat((nestedJob + "/sub").c_str(), &folder) == 0);
     assert((folder.st_mode & 0777) == 0777);
 
+    // 9. A ZIP inside a ZIP: the archive found inside the first one is extracted too,
+    //    and the folder holds its file. Totals cover both passes.
+    const std::string nestedZipJob = root + "/downloads/30";
+    assert(mkdir(nestedZipJob.c_str(), 0777) == 0);
+    writeText(nestedZipJob + "/Outer.zip", storedZip("inner.zip", storedZip("sub/deep.txt", "deep\n")));
+    ArchiveExtractor nestedZip(root);
+    assert(nestedZip.enqueue(30, nestedZipJob, 1));
+    assert(nestedZip.start());
+    assert(waitSettled(nestedZip, 30) == ArchiveState::Complete);
+    assert(readText(nestedZipJob + "/sub/deep.txt") == "deep\n");
+    ArchiveProgress nestedProgress;
+    assert(nestedZip.snapshot(30, nestedProgress));
+    assert(nestedProgress.entriesTotal == 2 && nestedProgress.bytesDone == nestedProgress.bytesTotal);
+
+    // 10. Old-style multi-volume RAR: stem.rar with stem.r00, stem.r01 is one archive in the
+    //     picker, with the bytes of all its volumes. A volume with no first volume is not listed.
+    const std::string volumeJob = root + "/downloads/31";
+    assert(mkdir(volumeJob.c_str(), 0777) == 0);
+    writeText(volumeJob + "/Game.rar", std::string(100, 'a'));
+    writeText(volumeJob + "/Game.r00", std::string(200, 'b'));
+    writeText(volumeJob + "/Game.r01", std::string(300, 'c'));
+    writeText(volumeJob + "/Orphan.r00", std::string(50, 'd'));
+    const auto volumes = scanArchiveFiles(root, 31, volumeJob);
+    assert(volumes.size() == 1 && volumes[0].name == "Game.rar" && volumes[0].bytes == 600);
+
     std::cout << "Archive picker and extractor on a PS4-style stat: listing, stale records, failed retries, cancel, ZIP reading, shared folders and state files passed.\n";
     return 0;
 }
