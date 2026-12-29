@@ -5,9 +5,9 @@
 
 namespace ns {
 
-// Downloads the newest PS4 names list in the background. The list is checked (SHA-256 and
-// format) before it is saved in the data folder, where it takes the place of the bundled
-// copy the next time the list is loaded.
+// Downloads the PS4 names from andshrew/PlayStation-Titles in the background, converts them,
+// and checks the result before it is saved in the data folder, where it takes the place of
+// the bundled copy the next time the list is loaded.
 class NamesUpdate {
 public:
     explicit NamesUpdate(std::string dataPath);

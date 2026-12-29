@@ -5,36 +5,17 @@
 // A card with no ID takes the ID of the game its name names, but only when that name
 // names exactly one game.
 #include "catalog.h"
+#include "names_model.h"
 #include "ui/GameText.h"
 
 #include <map>
 #include <string>
 #include <vector>
 
-// The Latin letters with accents (UTF-8 U+00C0..U+00FF) as their plain letters, so that
-// "Ragnarök" and "Ragnarok" name the same game. '-' marks a sign that is not a letter.
-inline std::string foldAccents(const std::string& text)
-{
-    static const char* const plain = "AAAAAAACEEEEIIIIDNOOOOO-OUUUUYTsaaaaaaaceeeeiiiidnooooo-ouuuuyty";
-    std::string out;
-    for (size_t i = 0; i < text.size();) {
-        if (static_cast<unsigned char>(text[i]) == 0xC3 && i + 1 < text.size()) {
-            const int index = static_cast<unsigned char>(text[i + 1]) - 0x80;
-            if (index >= 0 && index < 64) {
-                if (plain[index] != '-') out += plain[index];
-                i += 2;
-                continue;
-            }
-        }
-        out += text[i++];
-    }
-    return out;
-}
-
 // The key that names a game: its letters and digits, with accents folded.
 inline std::string nameKeyOf(const std::string& title)
 {
-    return ns::titleKey(foldAccents(title));
+    return ns::titleKey(ns::foldAccents(title));
 }
 
 struct TitleNames {
