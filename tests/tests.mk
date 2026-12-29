@@ -174,3 +174,11 @@ test: test-game-details
 .PHONY: test-game-details
 test-game-details: build/test_game_details
 	./build/test_game_details
+
+.PHONY: test-native-storage
+test: test-native-storage
+build/test_native_storage: tests/test_native_storage.c src/native_storage.h
+	@mkdir -p build
+	$(HOST_CC) -std=c11 -O1 -g -fsanitize=address,undefined $< -o $@
+test-native-storage: build/test_native_storage
+	./build/test_native_storage
