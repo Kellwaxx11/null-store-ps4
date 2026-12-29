@@ -124,15 +124,23 @@ jobs:
           (cd dist && sha256sum -c SHA256SUMS.txt)
           echo "TAG=$tag" >> "$GITHUB_ENV"
 
+      - name: Check out this commit
+        if: github.ref_type == 'branch'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+
       - name: Tag this commit
         if: github.ref_type == 'branch'
         run: |
-          existing="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq .object.sha 2>/dev/null || true)"
-          if [ -z "$existing" ]; then
-            gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$TAG" -f sha="$GITHUB_SHA" >/dev/null
-          elif [ "$existing" != "$GITHUB_SHA" ]; then
+          remote="$(git ls-remote --tags origin "refs/tags/$TAG" | awk '{print $1}')"
+          if [ -z "$remote" ]; then
+            git tag "$TAG" "$GITHUB_SHA"
+            git push origin "refs/tags/$TAG"
+          elif [ "$remote" != "$GITHUB_SHA" ]; then
             # The number is the commit count: another commit already holds this tag.
-            echo "::error::$TAG already names commit $existing, not $GITHUB_SHA."
+            echo "::error::$TAG already names commit $remote, not $GITHUB_SHA."
             exit 1
           fi
 
