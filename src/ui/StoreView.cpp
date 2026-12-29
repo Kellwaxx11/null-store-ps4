@@ -30,7 +30,10 @@ constexpr float kGridClipBottom = kGridTop + kGridHeight + 14.0f;
 constexpr float kSweepPause = 2.0f;
 constexpr float kSweepSeconds = 0.9f;
 constexpr float kSweepIntensity = 0.30f;
-constexpr float kNoticeSeconds = 3.0f;
+constexpr float kNoticeSeconds = 5.0f;     // a notice stays at least this long
+constexpr float kNoticeMaxSeconds = 12.0f; // and at most this long, however long it is
+constexpr int kNoticeMaxRows = 4;          // a longer notice is cut at this many rows
+constexpr float kNoticePadding = 18.0f;     // space above and below the text
 
 Rect box(float x, float y, float w, float h)
 {
@@ -1225,24 +1228,34 @@ void StoreView::drawNotice(StoreState& s)
     if (s.notice.empty()) {
         return;
     }
+    // A longer message stays longer, so it can be read: 5 s, plus a second per 40 characters.
+    const float shownFor = std::min(kNoticeMaxSeconds, kNoticeSeconds + static_cast<float>(s.notice.size()) / 40.0f);
     noticeAge_ += dt_;
-    notice_.set(s.noticeStays || noticeAge_ < kNoticeSeconds ? 1.0f : 0.0f);
+    notice_.set(s.noticeStays || noticeAge_ < shownFor ? 1.0f : 0.0f);
     const float shown = notice_.update(dt_);
-    if (noticeAge_ >= kNoticeSeconds && !s.noticeStays && shown < 0.01f) {
+    if (noticeAge_ >= shownFor && !s.noticeStays && shown < 0.01f) {
         s.notice.clear();
         noticeText_.clear();
         return;
     }
+    // The text wraps onto as many rows as it needs; the box is as wide as its longest row.
     const std::string message = trMessage(s.notice);
-    const float width = std::min(r_.measureText(message, kFontBody), 1500.0f);
-    const Rect toast(kSafeX - 6.0f, kTabTop - (1.0f - shown) * 16.0f, width + 84.0f, kTabHeight);
+    const float maxTextWidth = 1400.0f;
+    const std::vector<std::string> rows = r_.wrapLines(message, kFontBody, maxTextWidth, kNoticeMaxRows);
+    float textWidth = 0.0f;
+    for (const auto& row : rows) textWidth = std::max(textWidth, r_.measureText(row, kFontBody));
+    const float rowStep = kFontBody + 10.0f;
+    const float height = std::max(kTabHeight, static_cast<float>(rows.size()) * rowStep + 2.0f * kNoticePadding);
+    const Rect toast(kSafeX - 6.0f, kTabTop - (1.0f - shown) * 16.0f, textWidth + 84.0f, height);
     r_.pushOpacity(shown);
     ui::shadow(r_, toast, 30.0f, 0.8f);
     r_.roundedRect(toast, 30.0f, kPanel);
     r_.roundedOutline(toast, 30.0f, 1.0f, kGlassBorder);
     r_.roundedRect(box(toast.x + 24.0f, toast.y + toast.h * 0.5f - 6.0f, 12.0f, 12.0f), 6.0f, kAccentBright);
-    r_.textFit(message, toast.x + 52.0f, ui::baseline(r_, toast.y + toast.h * 0.5f, kFontBody), kFontBody, kText,
-               width + 2.0f);
+    for (size_t row = 0; row < rows.size(); ++row) {
+        const float centre = toast.y + kNoticePadding + rowStep * (static_cast<float>(row) + 0.5f);
+        r_.text(rows[row], toast.x + 52.0f, ui::baseline(r_, centre, kFontBody), kFontBody, kText, textWidth + 2.0f);
+    }
     r_.popOpacity();
 }
 

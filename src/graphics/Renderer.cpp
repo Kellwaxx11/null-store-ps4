@@ -482,8 +482,7 @@ float Renderer::textRight(const std::string& str, float right, float baseline, i
     return text(str, right - width, baseline, size, color, width + 2.0f);
 }
 
-void Renderer::textLines(const std::string& str, float x, float baseline, int size, const Color& color, float width,
-                         int maxLines)
+std::vector<std::string> Renderer::wrapLines(const std::string& str, int size, float width, int maxLines)
 {
     std::string rest = str;
     for (size_t cr; (cr = rest.find('\r')) != std::string::npos;) {
@@ -546,6 +545,13 @@ void Renderer::textLines(const std::string& str, float x, float baseline, int si
         }
         last += "...";
     }
+    return rows;
+}
+
+void Renderer::textLines(const std::string& str, float x, float baseline, int size, const Color& color, float width,
+                         int maxLines)
+{
+    const std::vector<std::string> rows = wrapLines(str, size, width, maxLines);
     for (size_t row = 0; row < rows.size(); ++row) {
         text(rows[row], x, baseline + static_cast<float>(row * (size + 5)), size, color, width);
     }
