@@ -258,7 +258,7 @@ assets/covers.idx: assets/covers.pack
 assets/covers.pack: $(wildcard resources/catalog/covers.pack resources/catalog/covers.idx) tools/pack_covers.py $(wildcard assets/covers/*.jpg)
 	$(PYTHON) tools/pack_covers.py
 
-pkg.gp4: assets/catalog.tsv $(ICONS) $(SERVICE_NOTICES) $(RUNTIME_MODULES) $(COVER_PACK) \
+pkg.gp4: assets/catalog.tsv assets/ps4-names.tsv $(ICONS) $(SERVICE_NOTICES) $(RUNTIME_MODULES) $(COVER_PACK) \
          assets/brand/nullstore-bag.png $(WORKER_PAYLOAD) eboot.bin \
          sce_sys/param.sfo tools/package.py assets/font.ttf $(wildcard assets/covers/*.jpg)
 	$(PYTHON) tools/package.py gp4

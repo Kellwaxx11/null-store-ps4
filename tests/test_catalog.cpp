@@ -177,6 +177,27 @@ int main(){
         chooser.action(BACK);
         assert(!chooser.archiveChooser && chooser.archiveChoices.empty());
     }
+    {
+        // One ID per game: the IDs of one game's regions and editions map to a canonical ID,
+        // a name finds its game's ID (accents folded), and a name shared by two games finds none.
+        TitleNames names;
+        names.load("assets/ps4-names.tsv");
+        assert(names.loaded);
+        assert(names.canonicalId("CUSA01715") == "CUSA01623");
+        assert(names.canonicalId("CUSA99999") == "CUSA99999");
+        assert(names.idForName("God of War III Remastered") == "CUSA01623");
+        assert(names.idForName("God of War").empty());
+        assert(!names.idForName("God of War Ragnarok").empty());
+        assert(names.idForName("God of War Ragnar\xC3\xB6k") == names.idForName("God of War Ragnarok"));
+        assert(names.idForName("Remake").empty()); // too short to name a game by itself
+        // Cards of one game, one with another region's ID and one with no ID, share a key.
+        StoreState merge("assets", "build/test-data");
+        merge.games = {{1, "God of War III Remastered", "2015", "", "https://gt.example.org/a", ""},
+                       {2, "God of War III Remastered-CUSA01715", "2015", "", "https://bt.example.org/b", ""},
+                       {3, "Some Other Game", "2015", "", "https://x.example.org/c", ""}};
+        merge.shareTitleIds();
+        assert(merge.gameKeys[0] == merge.gameKeys[1] && merge.gameKeys[0] != merge.gameKeys[2]);
+    }
     // Source picker: CONFIRM ticks a source and keeps the picker open; BACK closes it.
     ui.action(SETTINGS);assert(ui.settings);ui.action(CONFIRM);assert(ui.sourceFilterPicker);ui.sourceChoice=2;ui.action(CONFIRM);assert(ui.sourceFilterPicker&&ui.sourceIds.size()==1);ui.action(BACK);assert(!ui.sourceFilterPicker&&ui.settings);
     assert(ui.sourceFilter==2&&!ui.visible.empty());for(auto&group:ui.groups)for(int n:group)assert(sourceForURL(ui.games[n].url)==2);

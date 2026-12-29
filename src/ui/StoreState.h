@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <map>
 #include <set>
+#include "title_names.h"
 #include <string>
 #include <vector>
 
@@ -129,6 +130,7 @@ struct StoreState {
     std::map<int, std::string> titleIds, displayTitleIds;
     // title ID -> the title's official name (orbispatches.com, the PlayStation Store).
     std::map<std::string, std::string> officialNames;
+    TitleNames titleNames; // assets/ps4-names.tsv: one ID per game, and a name to its ID
     int selected = 0, tab = 0, sort = 0, key = 0;
     bool detail = false, keyboard = false, dirty = true;
     int sourceFilter = 0;                // the one source shown, 0 for all (kept for refresh and the label)
@@ -301,6 +303,7 @@ struct StoreState {
         separateListings = readFile(data + "/catalog-display.txt") == "separate";
         loadSettings();
         torrent = loadTorrentSettings(data);
+        titleNames.load(base + "/ps4-names.tsv");
         games = mergedCatalog(data + "/catalog.tsv", *sourceSnapshot(), base + "/catalog.tsv");
         shareTitleIds();
 
@@ -340,6 +343,10 @@ struct StoreState {
                 if (learnt != titleIds.end()) texts[i].titleId = learnt->second;
             }
             if (texts[i].titleId.empty()) texts[i].titleId = ns::sony::releaseTitleId(texts[i].title);
+            // One ID per game: another region's ID maps to the game's canonical ID, and a card
+            // with no ID takes the ID of the game its name names.
+            texts[i].titleId = texts[i].titleId.empty() ? titleNames.idForName(queries.empty() ? texts[i].title : queries.back())
+                                                        : titleNames.canonicalId(texts[i].titleId);
             candidates[i].title = names[i];
             candidates[i].year = games[i].year;
             if (!texts[i].titleId.empty()) candidates[i].title += " (" + texts[i].titleId + ")";
