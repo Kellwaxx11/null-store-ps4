@@ -498,7 +498,9 @@ void StoreView::drawCatalogueHints(StoreState& s)
                      ui::baseline(r_, kHintCenter, kFontLabel), kFontLabel, kMuted) +
              32.0f;
     }
-    ui::hintsFrom(r_, x, kHintTop, { { { Key::Touchpad }, tr(sortName(s.sort)) } }, kKeySize);
+    x = ui::hintsFrom(r_, x, kHintTop, { { { Key::Touchpad }, tr(sortName(s.sort)) } }, kKeySize);
+    ui::hintsFrom(r_, x + 24.0f, kHintTop,
+                  { { { Key::R3 }, tr(s.separateListings ? "Group listings" : "Separate listings") } }, kKeySize);
     ui::hintsUntil(r_, kContentRight, kHintTop,
                    { { { Key::Cross }, tr("Details") },
                      { { Key::Triangle }, tr("Search") },
@@ -1133,9 +1135,15 @@ void StoreView::drawSourceFilterPicker(const StoreState& s)
     const Rect frame = dialog(1200, 650, tr("Catalog source"));
     const int start = (s.sourceChoice / 5) * 5;
     const int count = int(sourceSnapshot()->items.size()) + 1;
+    const auto table = sourceSnapshot();
     for (int i = start; i < std::min(count, start + 5); ++i) {
-        option(box(frame.x + 56, frame.y + 122 + float(i - start) * 64, 560, 54),
-               tr(sourceName(i)), kFontBody, i == s.sourceChoice);
+        const Rect row = box(frame.x + 56, frame.y + 122 + float(i - start) * 64, 560, 54);
+        option(row, tr(sourceName(i)), kFontBody, i == s.sourceChoice);
+        // The tick box: filled when the source is on. Row 0 is "All sources", on when nothing is ticked.
+        const bool on = i == 0 ? s.sourceIds.empty() : (table->at(i) && s.sourceIds.count(table->at(i)->id) != 0);
+        const Rect tick = box(row.right() - 46.0f, row.y + 15.0f, 24.0f, 24.0f);
+        r_.roundedOutline(tick, 4.0f, 2.0f, kGlassBorder);
+        if (on) r_.roundedRect(box(tick.x + 5.0f, tick.y + 5.0f, 14.0f, 14.0f), 3.0f, kAccentBright);
     }
     const float x = frame.right() - 390, y = frame.y + 128;
     r_.textFit("Add a source from your phone", x, y - 24, kFontLabel, kDim, 340);
@@ -1146,7 +1154,7 @@ void StoreView::drawSourceFilterPicker(const StoreState& s)
     }
     r_.textFit(s.setupURL.empty() ? "Phone setup unavailable" : s.setupURL,
                frame.x + 56, frame.bottom() - 155, kFontBody, kText, frame.w - 112);
-    dialogHints(frame, { { { Key::Cross }, tr("Choose source") }, { { Key::Square }, s.separateListings ? "Group listings" : "Separate listings" }, { { Key::Circle }, tr("Back") } });
+    dialogHints(frame, { { { Key::Cross }, tr("Tick source") }, { { Key::Square }, s.separateListings ? "Group listings" : "Separate listings" }, { { Key::Circle }, tr("Back") } });
 }
 
 void StoreView::drawSortPicker(const StoreState& s)

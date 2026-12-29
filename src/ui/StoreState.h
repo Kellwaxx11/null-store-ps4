@@ -46,6 +46,7 @@ enum Action {
     TAB_PREV,
     TAB_NEXT,
     SORT,
+    GROUPING, // R3: group or separate the listings of a game, on the grid and in the source picker
     PAGE_PREV,
     PAGE_NEXT,
     MANAGE,
@@ -130,7 +131,9 @@ struct StoreState {
     std::map<std::string, std::string> officialNames;
     int selected = 0, tab = 0, sort = 0, key = 0;
     bool detail = false, keyboard = false, dirty = true;
-    int sourceFilter = 0;
+    int sourceFilter = 0;                // the one source shown, 0 for all (kept for refresh and the label)
+    std::set<std::string> sourceIds;     // multi-select: the source ids ticked in the picker; empty for all
+    bool sourceEnabled(const std::string& id) const { return sourceIds.empty() || sourceIds.count(id) != 0; }
 
     // Settings (OPTIONS on the catalogue) -------------------------------------------
     bool settings = false;
@@ -175,6 +178,12 @@ struct StoreState {
     std::string searchDraft, browseFolder;
     std::vector<std::pair<std::string,std::string>> folderChoices;
     bool separateListings = false;
+    void toggleGrouping()
+    {
+        separateListings = !separateListings;
+        writeFile(data + "/catalog-display.txt", separateListings ? "separate" : "grouped");
+        filter();
+    }
     bool confirmWorkerRemoval = false, uninstallWorker = false, workerRemovalBusy = false;
     bool workerMenu = false, removeMenu = false, removeFiles = false;
     bool startWorker = false, stopWorker = false, probeTorrent = false;
@@ -390,6 +399,18 @@ struct StoreState {
                         sourceFilter = table->at(value) ? value : 0;
                 }
                 if (name == "source-id") sourceFilter = table->indexForId(line.substr(equals + 1));
+                if (name == "source-ids") {
+                    sourceIds.clear();
+                    std::string list = line.substr(equals + 1);
+                    size_t start = 0;
+                    while (start <= list.size()) {
+                        const size_t comma = list.find(',', start);
+                        const std::string id = list.substr(start, comma == std::string::npos ? std::string::npos : comma - start);
+                        if (!id.empty() && table->indexForId(id)) sourceIds.insert(id);
+                        if (comma == std::string::npos) break;
+                        start = comma + 1;
+                    }
+                }
                 if (name == "sort") sort = std::max(0, std::min(3, value));
                 if (name == "official-art") officialArt = value != 0;
                 if (name == "debrid") debrid = std::max(0, std::min(kDebridCount - 1, value));
@@ -443,7 +464,9 @@ struct StoreState {
     {
         const auto table = sourceSnapshot();
         const auto* source = table->at(sourceFilter);
-        const std::string text = "source-id=" + (source ? source->id : std::string()) + "\nsort=" + std::to_string(sort) +
+        std::string ids;
+        for (const auto& id : sourceIds) ids += (ids.empty() ? "" : ",") + id;
+        const std::string text = "source-id=" + (source ? source->id : std::string()) + "\nsource-ids=" + ids + "\nsort=" + std::to_string(sort) +
                                  "\nofficial-art=" + (officialArt ? "1" : "0") + "\ndebrid=" + std::to_string(debrid) +
                                  "\nlanguage=" + std::to_string(language) + "\n";
         if (!writeFile(data + "/settings.txt", text)) {
@@ -545,6 +568,8 @@ struct StoreState {
             const Game& game = games[i];
             const int source = table->indexForURL(game.url);
             if (sourceFilter && sourceFilter != source)
+                continue;
+            if (!sourceIds.empty() && !sourceFilter && (source <= 0 || !sourceEnabled(table->at(source) ? table->at(source)->id : std::string())))
                 continue;
             if (sort == 1 || !search.empty()) {
                 auto name = lower(game.title);
@@ -822,9 +847,7 @@ struct StoreState {
         }
         if (sourceFilterPicker) {
             if (a == FAVORITE) {
-                separateListings = !separateListings;
-                writeFile(data + "/catalog-display.txt", separateListings ? "separate" : "grouped");
-                filter();
+                toggleGrouping();
                 return;
             }
             if (a == BACK) {
@@ -834,13 +857,18 @@ struct StoreState {
             if (a == UP) sourceChoice = std::max(0, sourceChoice - 1);
             if (a == DOWN) sourceChoice = std::min(int(sourceSnapshot()->items.size()), sourceChoice + 1);
             if (a == CONFIRM) {
-                sourceFilterPicker = false;
-                if (sourceChoice != sourceFilter) {
-                    sourceFilter = sourceChoice;
-                    selected = 0;
-                    saveSettings();
-                    filter();
+                // Row 0 clears the ticks (all sources); any other row ticks or unticks that source.
+                const auto table = sourceSnapshot();
+                if (sourceChoice == 0) {
+                    sourceIds.clear();
+                } else if (const auto* source = table->at(sourceChoice)) {
+                    if (sourceIds.count(source->id)) sourceIds.erase(source->id);
+                    else sourceIds.insert(source->id);
                 }
+                sourceFilter = sourceIds.size() == 1 ? table->indexForId(*sourceIds.begin()) : 0;
+                selected = 0;
+                saveSettings();
+                filter();
             }
             return;
         }
@@ -1148,6 +1176,10 @@ struct StoreState {
             sort = (sort + 1) % 4;
             saveSettings();
             filter();
+            return;
+        }
+        if (a == GROUPING) {
+            toggleGrouping();
             return;
         }
         const int count = static_cast<int>(visible.size());

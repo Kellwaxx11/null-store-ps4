@@ -124,6 +124,19 @@ int main(){
         assert(ambiguous.groups.size()==3 && !ambiguous.displayTitleIds.count(102));
     }
     {
+        // R3 on the grid toggles grouping, and the choice is kept.
+        StoreState grid("assets", "build/test-data");
+        grid.games = {{1, "Bubsy 4D", "", "", "https://one.example.org/a", ""}};
+        grid.shareTitleIds();
+        grid.filter();
+        const bool before = grid.separateListings;
+        grid.action(GROUPING);
+        assert(grid.separateListings == !before);
+        assert(readFile("build/test-data/catalog-display.txt") == (grid.separateListings ? "separate" : "grouped"));
+        grid.action(GROUPING);
+        assert(grid.separateListings == before);
+    }
+    {
         // Release names group with the bridge's titles of the same game.
         StoreState release("assets","build/test-data");
         release.games = {
@@ -140,9 +153,14 @@ int main(){
         assert(release.gameKeys[0] != release.gameKeys[2]);
     }
     // OPTIONS opens Settings; a source chosen there filters the catalogue and is kept.
-    ui.action(SETTINGS);assert(ui.settings);ui.action(CONFIRM);assert(ui.sourceFilterPicker);ui.sourceChoice=2;ui.action(CONFIRM);assert(ui.sourceFilter==2&&!ui.sourceFilterPicker&&ui.settings&&!ui.visible.empty());for(auto&group:ui.groups)for(int n:group)assert(sourceForURL(ui.games[n].url)==2);
-    {StoreState again("assets","build/test-data");assert(again.sourceFilter==2);}
-    ui.action(CONFIRM);ui.sourceChoice=0;ui.action(CONFIRM);assert(all(ui)==games.size());
+    // Source picker: CONFIRM ticks a source and keeps the picker open; BACK closes it.
+    ui.action(SETTINGS);assert(ui.settings);ui.action(CONFIRM);assert(ui.sourceFilterPicker);ui.sourceChoice=2;ui.action(CONFIRM);assert(ui.sourceFilterPicker&&ui.sourceIds.size()==1);ui.action(BACK);assert(!ui.sourceFilterPicker&&ui.settings);
+    assert(ui.sourceFilter==2&&!ui.visible.empty());for(auto&group:ui.groups)for(int n:group)assert(sourceForURL(ui.games[n].url)==2);
+    {StoreState again("assets","build/test-data");assert(again.sourceFilter==2&&again.sourceIds.size()==1);}
+    // Ticking a second source shows both; row 0 clears the ticks back to all sources.
+    ui.action(CONFIRM);ui.sourceChoice=1;ui.action(CONFIRM);assert(ui.sourceIds.size()==2&&ui.sourceFilter==0);ui.action(BACK);
+    {StoreState both("assets","build/test-data");assert(both.sourceIds.size()==2&&both.sourceFilter==0);}
+    ui.action(CONFIRM);ui.sourceChoice=0;ui.action(CONFIRM);assert(ui.sourceIds.empty()&&all(ui)==games.size());ui.action(BACK);
     ui.action(DOWN);ui.action(CONFIRM);assert(ui.sortPicker);ui.action(DOWN);ui.action(CONFIRM);assert(ui.sort==1&&!ui.sortPicker);ui.action(CONFIRM);ui.action(UP);ui.action(CONFIRM);assert(ui.sort==0);
     ui.settingsSelected=SETTING_LOCATION;ui.action(CONFIRM);assert(ui.downloadLocationPicker);ui.action(BACK);assert(!ui.downloadLocationPicker&&ui.settings);
     // Debrid: a service, then its key (asked for at once), both kept between runs.

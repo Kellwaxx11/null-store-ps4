@@ -295,6 +295,7 @@ void Application::handleInput()
         { BtnUp, UP },          { BtnDown, DOWN },       { BtnLeft, LEFT },       { BtnRight, RIGHT },
         { BtnCircle, BACK },    { BtnTriangle, SEARCH }, { BtnSquare, FAVORITE }, { BtnL1, TAB_PREV },
         { BtnL3, MANAGE }, { BtnR1, TAB_NEXT },    { BtnTouchpad, SORT },   { BtnL2, PAGE_PREV },    { BtnR2, PAGE_NEXT },
+        { BtnR3, GROUPING },
     };
     for (const Binding& binding : bindings) {
         if (pad_.pressed(binding.button)) {
