@@ -27,6 +27,7 @@ extern "C" int32_t sceKernelDlsym(int32_t,const char*,void**);
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <functional>
@@ -819,6 +820,8 @@ void ArchiveExtractor::loop()
             continue;
         }
         installLog("Archive extraction start: job=%d", jobId);
+        // Per-entry timing in the install log: elapsed seconds and bytes written so far.
+        const auto extractStart = std::chrono::steady_clock::now();
         // Archives an earlier pass already extracted are not read again.
         std::vector<ArchiveSet> sets;
         for (auto& set : collectArchiveSets(root_, job->directory, jobId))
@@ -1108,9 +1111,13 @@ void ArchiveExtractor::loop()
                 pthread_mutex_lock(&mutex_);
                 ++job->progress.entriesDone;
                 const size_t entryProgress = job->progress.entriesDone;
+                const uint64_t bytesWritten = job->progress.bytesDone;
                 pthread_mutex_unlock(&mutex_);
-                installLog("Archive extraction entry: job=%d item=%zu/%zu",
-                           jobId, entryProgress, totalEntries);
+                const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                           std::chrono::steady_clock::now() - extractStart).count();
+                installLog("Archive extraction entry: job=%d item=%zu/%zu elapsed_ms=%lld bytes=%llu",
+                           jobId, entryProgress, totalEntries, static_cast<long long>(elapsedMs),
+                           static_cast<unsigned long long>(bytesWritten));
                 if (cancelled()) break;
             }
             if (status != ARCHIVE_EOF && ok && !cancelled()) {
