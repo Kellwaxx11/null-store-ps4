@@ -228,6 +228,7 @@ struct StoreState {
     }
     int menuChoice = 0;
     int sourceChoice = 0, sortChoice = 0;
+    static constexpr int kChooserRows = 6; // rows shown in the archive chooser
     int debrid = 0, debridChoice = 0;        // the Debrid service (0: none)
     std::map<int, std::string> debridKeys;   // API key per service, in <data>/debrid-keys.txt
     bool debridPicker = false;
@@ -268,7 +269,18 @@ struct StoreState {
     bool updateRequest = false, updateAvailable = false;
     std::string updateStatus;
     bool installPicker = false, installLoading = false, installScanRequest = false, installSubmitRequest = false;
-    bool installExtractRequest = false;
+    // Archive chooser (R1 on the install picker): the files of the folder's archives,
+    // listed before extraction, ticked to extract. Application runs the listing and extraction.
+    struct ArchiveChoice {
+        std::string archive, path;
+        uint64_t bytes = 0;
+        bool on = true;
+    };
+    bool archiveChooser = false, archiveChooserLoading = false;
+    bool archiveListRequest = false, archiveChooseRequest = false;
+    int archiveChooserJob = 0, archiveChooserCursor = 0, archiveChooserTop = 0;
+    std::vector<ArchiveChoice> archiveChoices;
+    std::string archiveChooserError;
     bool installAllRequest=false,installContinueRequest=false,installCancelRemainingRequest=false;
     int installJob = 0, installSelected = 0;
     std::string installPath, installError;
@@ -477,7 +489,7 @@ struct StoreState {
     // Any dialog is open: the controller talks to it, not to the screen below.
     bool dialogOpen() const
     {
-        return workerStarting || confirmWorkerRemoval || removeMenu || workerMenu || settings || torrentSettings || sourceFilterPicker || sortPicker || debridPicker || downloadLocationPicker || installPicker || trailerOpen || screenshotOpen || versionPicker ||
+        return workerStarting || confirmWorkerRemoval || removeMenu || workerMenu || settings || torrentSettings || archiveChooser || sourceFilterPicker || sortPicker || debridPicker || downloadLocationPicker || installPicker || trailerOpen || screenshotOpen || versionPicker ||
                sourcePicker || keyboard;
     }
 
@@ -996,13 +1008,51 @@ struct StoreState {
             }
             return;
         }
+        if (archiveChooser) {
+            if (a == BACK) {
+                archiveChooser = false;
+                archiveChoices.clear();
+                return;
+            }
+            if (archiveChooserLoading) return;
+            const int count = int(archiveChoices.size());
+            if (a == UP && count) archiveChooserCursor = std::max(0, archiveChooserCursor - 1);
+            if (a == DOWN && count) archiveChooserCursor = std::min(count - 1, archiveChooserCursor + 1);
+            if (a == CONFIRM && count) archiveChoices[archiveChooserCursor].on = !archiveChoices[archiveChooserCursor].on;
+            if (a == FAVORITE) { // all on, or all off when all are on
+                bool anyOff = false;
+                for (const auto& choice : archiveChoices) anyOff = anyOff || !choice.on;
+                for (auto& choice : archiveChoices) choice.on = anyOff;
+            }
+            // Keep the cursor row in the window of kChooserRows rows.
+            if (archiveChooserCursor < archiveChooserTop) archiveChooserTop = archiveChooserCursor;
+            if (archiveChooserCursor >= archiveChooserTop + kChooserRows) archiveChooserTop = archiveChooserCursor - kChooserRows + 1;
+            if (a == SEARCH && count) { // Triangle extracts the ticked files
+                bool any = false;
+                for (const auto& choice : archiveChoices) any = any || choice.on;
+                if (!any) {
+                    archiveChooserError = "Tick at least one file.";
+                } else {
+                    archiveChooser = false;
+                    archiveChooseRequest = true;
+                }
+            }
+            return;
+        }
         if (installPicker) {
             if (a == BACK) {
                 installPicker = false;
                 return;
             }
             if (a == TAB_NEXT && installJob > 0 && !installLoading && !installBatch.active && !installBatch.paused) {
-                installExtractRequest = true;
+                // List the archives first; the chooser extracts only what is ticked.
+                archiveChooser = true;
+                archiveChooserLoading = true;
+                archiveListRequest = true;
+                archiveChooserJob = installJob;
+                archiveChooserCursor = archiveChooserTop = 0;
+                archiveChoices.clear();
+                archiveChooserError.clear();
                 return;
             }
             if (!packages.empty()) {

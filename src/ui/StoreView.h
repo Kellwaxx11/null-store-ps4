@@ -69,6 +69,7 @@ private:
     void drawTorrentSettings(const StoreState& s);
     void drawLocationPicker(const StoreState& s);
     void drawSourceFilterPicker(const StoreState& s);
+    void drawArchiveChooser(const StoreState& s);
     void drawSortPicker(const StoreState& s);
     void drawNotice(StoreState& s);
     void drawDebridPicker(const StoreState& s);

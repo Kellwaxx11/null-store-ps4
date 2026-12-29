@@ -153,6 +153,30 @@ int main(){
         assert(release.gameKeys[0] != release.gameKeys[2]);
     }
     // OPTIONS opens Settings; a source chosen there filters the catalogue and is kept.
+    {
+        // The archive chooser: ticks, all/none, the cursor, and Triangle extracting only what is ticked.
+        StoreState chooser("assets", "build/test-data");
+        chooser.archiveChooser = true;
+        chooser.archiveChooserLoading = false;
+        chooser.archiveChoices = {{"one.zip", "a.txt", 6, true}, {"two.zip", "b.txt", 5, true}};
+        chooser.action(CONFIRM);                       // untick the first file
+        assert(!chooser.archiveChoices[0].on && chooser.archiveChoices[1].on);
+        chooser.action(DOWN);
+        chooser.action(CONFIRM);                       // untick the second: none left
+        chooser.action(SEARCH);                        // Triangle needs one ticked file
+        assert(chooser.archiveChooser && !chooser.archiveChooseRequest);
+        assert(chooser.archiveChooserError == "Tick at least one file.");
+        chooser.action(FAVORITE);                      // all on
+        assert(chooser.archiveChoices[0].on && chooser.archiveChoices[1].on);
+        chooser.action(UP);
+        chooser.action(CONFIRM);                       // untick the first
+        chooser.action(SEARCH);                        // extract the ticked second file
+        assert(!chooser.archiveChooser && chooser.archiveChooseRequest);
+        chooser.archiveChooseRequest = false;
+        chooser.archiveChooser = true;
+        chooser.action(BACK);
+        assert(!chooser.archiveChooser && chooser.archiveChoices.empty());
+    }
     // Source picker: CONFIRM ticks a source and keeps the picker open; BACK closes it.
     ui.action(SETTINGS);assert(ui.settings);ui.action(CONFIRM);assert(ui.sourceFilterPicker);ui.sourceChoice=2;ui.action(CONFIRM);assert(ui.sourceFilterPicker&&ui.sourceIds.size()==1);ui.action(BACK);assert(!ui.sourceFilterPicker&&ui.settings);
     assert(ui.sourceFilter==2&&!ui.visible.empty());for(auto&group:ui.groups)for(int n:group)assert(sourceForURL(ui.games[n].url)==2);

@@ -473,15 +473,40 @@ void Application::handleRequests()
             ui.installError = "Installer worker could not start. Restart NULL_store.";
         }
     }
-    if (ui.installExtractRequest) {
-        ui.installExtractRequest = false;
-        if (archiveExtractorReady_ && ui.installJob > 0 &&
-            archiveExtractor_->enqueue(ui.installJob, ui.installPath, 1, true)) {
-            archiveScanNotified_.erase(ui.installJob);
+    // Archive chooser: list the folder's archives, then extract the files that are ticked.
+    if (ui.archiveListRequest) {
+        ui.archiveListRequest = false;
+        if (!archiveExtractorReady_ || !archiveExtractor_->requestListing(ui.archiveChooserJob, ui.installPath)) {
+            ui.archiveChooserLoading = false;
+            ui.archiveChooserError = "Archive contents could not be read. Wait for any extraction to finish.";
+        }
+    }
+    if (ui.archiveChooserLoading && archiveExtractorReady_) {
+        ArchiveListing listing;
+        if (archiveExtractor_->listing(ui.archiveChooserJob, listing) && (listing.ready || !listing.error.empty())) {
+            archiveExtractor_->forgetListing(ui.archiveChooserJob);
+            ui.archiveChooserLoading = false;
+            if (listing.ready) {
+                for (const auto& entry : listing.entries)
+                    ui.archiveChoices.push_back({entry.archive, entry.path, entry.bytes, true});
+            } else {
+                ui.archiveChooserError = listing.error;
+            }
+        }
+    }
+    if (ui.archiveChooseRequest) {
+        ui.archiveChooseRequest = false;
+        std::vector<std::string> keys;
+        for (const auto& choice : ui.archiveChoices)
+            if (choice.on) keys.push_back(archiveEntryKey(choice.archive, choice.path));
+        if (archiveExtractorReady_ && ui.archiveChooserJob > 0 && !keys.empty() &&
+            archiveExtractor_->enqueue(ui.archiveChooserJob, ui.installPath, 1, true, &keys)) {
+            archiveScanNotified_.erase(ui.archiveChooserJob);
             ui.installError = "Archive extraction started.";
         } else {
             ui.installError = "Archive extraction could not start for this download folder.";
         }
+        ui.archiveChoices.clear();
     }
     if (ui.installSubmitRequest) {
         ui.installSubmitRequest = false;

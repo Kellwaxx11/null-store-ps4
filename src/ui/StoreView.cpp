@@ -157,7 +157,8 @@ void StoreView::draw(StoreState& s, float dt, const Texture* trailerFrame, Trail
     const unsigned open = (s.workerStarting ? 1024u : s.confirmWorkerRemoval ? 512u : s.workerMenu || s.removeMenu ? 256u : 0u) | (s.sourcePicker ? 1u : 0u) | (s.keyboard ? 2u : 0u) | (s.installPicker ? 4u : 0u) |
                           (s.settings ? 8u : 0u) | (s.downloadLocationPicker ? 16u : 0u) |
                           (s.sourceFilterPicker ? 32u : 0u) | (s.sortPicker ? 64u : 0u) | (s.debridPicker ? 128u : 0u) | (s.torrentSettings ? 16384u : 0u) |
-                          (s.trailerOpen ? 2048u : 0u) | (s.screenshotOpen ? 4096u : 0u) | (s.versionPicker ? 8192u : 0u);
+                          (s.trailerOpen ? 2048u : 0u) | (s.screenshotOpen ? 4096u : 0u) | (s.versionPicker ? 8192u : 0u) |
+                          (s.archiveChooser ? 32768u : 0u);
     if (open != openDialogs_) {
         openDialogs_ = open;
         dialog_.snap(0.0f);
@@ -208,6 +209,7 @@ void StoreView::draw(StoreState& s, float dt, const Texture* trailerFrame, Trail
         if (s.sourcePicker) drawSourcePicker(s);
         if (s.keyboard) drawKeyboard(s);
         if (s.installPicker) drawInstallPicker(s);
+        if (s.archiveChooser) drawArchiveChooser(s);
         if (s.versionPicker) drawVersionPicker(s);
         if (s.screenshotOpen) drawScreenshot(s);
         if (s.trailerOpen) drawTrailer(s, trailerStatus, trailerProgress);
@@ -1128,6 +1130,34 @@ void StoreView::drawTrailer(const StoreState& s, TrailerState status, int progre
         r_.textFit(tr("Open this link on your phone"), frame.x + 56.0f, frame.y + 532.0f, kFontBody, kMuted, frame.w - 112.0f);
     }
     dialogHints(frame, {{{Key::Circle}, tr("Back")}});
+}
+
+void StoreView::drawArchiveChooser(const StoreState& s)
+{
+    const Rect frame = dialog(1200, 650, tr("Choose files to extract"));
+    if (s.archiveChooserLoading) {
+        spinner(frame.x + 80.0f, frame.y + 170.0f, 14);
+        r_.textFit(tr("Reading archive contents"), frame.x + 110.0f, frame.y + 158.0f, kFontBody, kText, frame.w - 160.0f);
+    } else if (s.archiveChoices.empty()) {
+        r_.textFit(trMessage(s.archiveChooserError), frame.x + 56.0f, frame.y + 158.0f, kFontBody, kError, frame.w - 112.0f);
+    } else {
+        const int count = int(s.archiveChoices.size());
+        for (int row = 0; row < StoreState::kChooserRows; ++row) {
+            const int i = s.archiveChooserTop + row;
+            if (i >= count) break;
+            const auto& choice = s.archiveChoices[i];
+            const Rect line = box(frame.x + 56.0f, frame.y + 122.0f + float(row) * 64.0f, 1000.0f, 54.0f);
+            option(line, choice.archive + kDot + choice.path + kDot + bytesText(choice.bytes), kFontBody,
+                   i == s.archiveChooserCursor);
+            const Rect tick = box(line.right() - 46.0f, line.y + 15.0f, 24.0f, 24.0f);
+            r_.roundedOutline(tick, 4.0f, 2.0f, kGlassBorder);
+            if (choice.on) r_.roundedRect(box(tick.x + 5.0f, tick.y + 5.0f, 14.0f, 14.0f), 3.0f, kAccentBright);
+        }
+        const std::string note = s.archiveChooserError.empty() ? std::string() : trMessage(s.archiveChooserError);
+        if (!note.empty()) r_.textFit(note, frame.x + 56.0f, frame.bottom() - 150.0f, kFontBody, kError, frame.w - 112.0f);
+    }
+    dialogHints(frame, {{{Key::Cross}, tr("Tick")}, {{Key::Square}, tr("All / none")},
+                        {{Key::Triangle}, tr("Extract ticked")}, {{Key::Circle}, tr("Back")}});
 }
 
 void StoreView::drawSourceFilterPicker(const StoreState& s)
