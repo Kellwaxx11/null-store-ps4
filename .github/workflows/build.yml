@@ -157,12 +157,12 @@ jobs:
             exit 1
           fi
           for attempt in 1 2 3; do
-            if gh release create "$TAG" dist/*.pkg dist/SHA256SUMS.txt \
+            if out="$(gh release create "$TAG" dist/*.pkg dist/SHA256SUMS.txt \
               --title "NULL_store $TAG" \
-              --notes "Built from commit $GITHUB_SHA by the Build workflow. Check the .pkg against SHA256SUMS.txt."; then
+              --notes "Built from commit $GITHUB_SHA by the Build workflow. Check the .pkg against SHA256SUMS.txt." 2>&1)"; then
               exit 0
             fi
-            echo "Release attempt $attempt failed; retrying."
+            echo "::error::Release attempt $attempt failed: $(echo "$out" | tr '\n' ' ' | cut -c1-900)"
             sleep 10
           done
           exit 1
