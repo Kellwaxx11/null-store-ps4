@@ -120,9 +120,10 @@ void UpdateCheck::run(bool install, bool announce) {
         return;
     }
 
-    // The PS4 does not install a package over an installed application with the same
-    // content ID, and removing the running store closes it. So the verified package goes
-    // where the GoldHEN Package Installer finds it, and the user installs it from there.
+    // BGFT does not install a package over an installed application with the same content
+    // ID. The verified package is saved first, then the system app installer is asked to
+    // apply it in place. If the system refuses, it stays where the GoldHEN Package Installer
+    // finds it, and the user installs it from there.
     const std::string target = "/data/pkg/NULL_store-update.pkg", path = target + ".part";
     mkdir("/data/pkg", 0777);
     unlink((data_ + "/update/NULL_store-update.pkg").c_str()); // left by earlier builds
@@ -187,6 +188,15 @@ void UpdateCheck::run(bool install, bool announce) {
         return;
     }
     portalNetworkTrace("update saved: %s", target.c_str());
+    std::string installError;
+    if (installPackageInPlace(target, installError)) {
+        portalNetworkTrace("update install accepted by the system: %s", target.c_str());
+        finish("Build " + std::to_string(release.build) + " is installing", false,
+               "NULL_store " + name + " is being installed by the system.");
+        return;
+    }
+    portalNetworkTrace("update install refused: %s", installError.c_str());
+    // The reason is in the installer log; the message keeps the manual install wording.
     finish("Build " + std::to_string(release.build) + " saved  \xC2\xB7  install it with Package Installer", false,
            "NULL_store " + name + " is saved as " + target +
                ". Close the store and install it with the GoldHEN Package Installer.");

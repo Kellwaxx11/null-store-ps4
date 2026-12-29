@@ -262,6 +262,37 @@ bool ps4WorkerInstallVerified() {
     return checkDownloadWorker() == WorkerInstallState::Current;
 }
 
+// The store's own update. BGFT refuses a package whose content ID is already installed,
+// so the system app installer is asked to apply the verified package in place
+// (sceAppInstUtilAppInstallPkg, declared in orbis/AppInstUtil.h). Returns false, with the
+// reason, when the system refuses; the caller then leaves the package for manual install.
+bool installPackageInPlace(const std::string& path, std::string& error) {
+    const std::lock_guard<std::mutex> lock(workerInventoryMutex);
+    const int handle = appInstallModule(error);
+    if (handle < 0) return false;
+
+    decltype(&sceAppInstUtilInitialize) init;
+    decltype(&sceAppInstUtilTerminate) term;
+    decltype(&sceAppInstUtilAppInstallPkg) install;
+    if (!appInstSymbol(handle, "sceAppInstUtilInitialize", init, error) ||
+        !appInstSymbol(handle, "sceAppInstUtilTerminate", term, error) ||
+        !appInstSymbol(handle, "sceAppInstUtilAppInstallPkg", install, error))
+        return false;
+    int result = init();
+    if (result != 0) {
+        error = apiError("Could not start the system installer", result);
+        return false;
+    }
+    result = install(path.c_str(), nullptr);
+    term();
+    installLog("sceAppInstUtilAppInstallPkg: result=0x%08X path=%s", static_cast<unsigned>(result), path.c_str());
+    if (result != 0) {
+        error = apiError("The system installer refused the update", result);
+        return false;
+    }
+    return true;
+}
+
 static bool uninstallDownloadWorker(std::string& error) {
     const std::lock_guard<std::mutex> lock(workerInventoryMutex);
     const int handle = appInstallModule(error);

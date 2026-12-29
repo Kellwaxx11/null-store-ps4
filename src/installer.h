@@ -51,5 +51,7 @@ public:
 };
 InstallBackend ps4InstallBackend();
 bool ps4WorkerInstallVerified();
+// Applies a verified package to the installed store in place (see installer_ps4.cpp).
+bool installPackageInPlace(const std::string&, std::string&);
 bool ps4QueueDirectDownload(const std::string& url, const std::string& contentId, const std::string& contentName,
                             uint64_t packageSize, std::string& error);
