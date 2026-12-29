@@ -254,6 +254,22 @@ void PackageInstaller::loop(){for(;;){pthread_mutex_lock(&mutex);if(quitting){pt
         const auto state = backend.checkWorker();
         pthread_mutex_lock(&mutex);
         workerState = state;
+        if (state == WorkerInstallState::Current) {
+            // The expected worker is on disk, so any saved worker task still marked as installing is stale.
+            bool changed = false;
+            for (auto& t : tasks) {
+                if (t.jobId != 0 || t.contentId != workerContentId || t.state == InstallState::Complete) continue;
+                installLog("Worker task %d marked installed: the expected worker package is on disk", t.taskId);
+                t.state = InstallState::Complete;
+                t.percent = 100;
+                t.note = "Installed";
+                changed = true;
+            }
+            if (changed) {
+                saveLocked();
+                updateViewLocked();
+            }
+        }
         pthread_mutex_unlock(&mutex);
         continue;
     }
