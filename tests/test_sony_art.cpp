@@ -137,5 +137,13 @@ int main()
     assert(ns::sony::searchTitleId([](const std::string&, std::string&, size_t, const std::string&) { return false; },
                                    "Tekken 7 PS4", answered) == "" && !answered);
 
+    // A release that names its title ID needs no store search.
+    calls = 0;
+    assert(ns::sony::releaseTitleId("God.of.War.III.Remastered-CUSA01623") == "CUSA01623");
+    assert(ns::sony::releaseTitleId("Dark.Souls.III.GOTY.MULTI-PRELUDE").empty());
+    assert(ns::sony::releaseTitleId("XCUSA01623").empty() && ns::sony::releaseTitleId("CUSA0162").empty());
+    assert(ns::sony::searchTitleId(fetchOk, "God.of.War.III.Remastered-CUSA01623", answered) == "CUSA01623" && answered);
+    assert(calls == 0);
+
     std::cout << "Sony store art parsing, host routing and region fallback passed.\n";
 }

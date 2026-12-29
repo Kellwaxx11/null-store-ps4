@@ -414,12 +414,31 @@ inline std::string titleIdFromSearch(const std::string& page, const std::string&
     return std::string();
 }
 
+// A release may name its title ID itself: "God.of.War.III.Remastered-CUSA01623".
+// The store's search cannot read such a name, so the ID is taken as it is.
+inline std::string releaseTitleId(const std::string& release)
+{
+    for (size_t at = 0; at + 9 <= release.size(); ++at) {
+        if (release.compare(at, 4, "CUSA") != 0 && release.compare(at, 4, "PPSA") != 0) continue;
+        if (at > 0 && isalnum(static_cast<unsigned char>(release[at - 1]))) continue;
+        bool digits = true;
+        for (size_t i = at + 4; i < at + 9; ++i) digits = digits && isdigit(static_cast<unsigned char>(release[i]));
+        if (digits && (at + 9 == release.size() || !isalnum(static_cast<unsigned char>(release[at + 9]))))
+            return release.substr(at, 9);
+    }
+    return std::string();
+}
+
 // Asks the store for the title ID of a release. `answered` tells whether the
 // store was reached at all: "" with answered means it knows no such game.
 inline std::string searchTitleId(bool (*fetch)(const std::string&, std::string&, size_t, const std::string&),
                                  const std::string& release, bool& answered)
 {
     answered = false;
+    if (const std::string named = releaseTitleId(release); !named.empty()) {
+        answered = true;
+        return named;
+    }
     for (const std::string& query : searchQueries(release)) {
         for (const char* region : { "US/en", "GB/en" }) {
             std::string page;
