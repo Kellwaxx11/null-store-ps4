@@ -95,36 +95,55 @@ jobs:
           path: dist/
           if-no-files-found: error
 
-  # Publishes the package of a build-<number> tag as a GitHub release. The
-  # in-app self-update reads the newest release, so only push such a tag on
-  # purpose. Nothing else creates releases.
+  # Publishes every build as a GitHub release tagged build-<number>, with its package
+  # and SHA-256 digest. A build-* tag push publishes that tag; a branch push tags its
+  # commit first. The in-app self-update reads the newest release, so each release is
+  # offered to the console. Only this repository publishes; forks build without releasing.
   release:
     name: Publish release
     needs: [build, tests]
-    if: startsWith(github.ref, 'refs/tags/build-')
+    if: github.repository == 'Kellwaxx11/null-store-ps4' && github.event_name == 'push'
     runs-on: ubuntu-24.04
     permissions:
       actions: read
       contents: write
     env:
       GH_REPO: ${{ github.repository }}
+      GH_TOKEN: ${{ github.token }}
     steps:
       - name: Download the package from this run
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: gh run download "$GITHUB_RUN_ID" --name NULL_store-PS4 --dir dist
 
-      - name: Check that the tag names this build
+      - name: Check the package and name the release
         run: |
-          test "$(cat dist/RELEASE_TAG.txt)" = "$GITHUB_REF_NAME"
+          tag="$(cat dist/RELEASE_TAG.txt)"
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$tag" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::The tag $GITHUB_REF_NAME does not name this build ($tag)."
+            exit 1
+          fi
           (cd dist && sha256sum -c SHA256SUMS.txt)
+          echo "TAG=$tag" >> "$GITHUB_ENV"
+
+      - name: Tag this commit
+        if: github.ref_type == 'branch'
+        run: |
+          existing="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq .object.sha 2>/dev/null || true)"
+          if [ -z "$existing" ]; then
+            gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$TAG" -f sha="$GITHUB_SHA" >/dev/null
+          elif [ "$existing" != "$GITHUB_SHA" ]; then
+            # The number is the commit count: another commit already holds this tag.
+            echo "::error::$TAG already names commit $existing, not $GITHUB_SHA."
+            exit 1
+          fi
 
       - name: Publish the release
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" dist/*.pkg dist/SHA256SUMS.txt \
-            --verify-tag --title "NULL_store $GITHUB_REF_NAME" \
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "$TAG is already published."
+            exit 0
+          fi
+          gh release create "$TAG" dist/*.pkg dist/SHA256SUMS.txt \
+            --verify-tag --title "NULL_store $TAG" \
             --notes "Built from commit $GITHUB_SHA by the Build workflow. Check the .pkg against SHA256SUMS.txt."
 
   tests:
