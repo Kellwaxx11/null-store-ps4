@@ -31,6 +31,25 @@ struct ArchiveFile {
 
 std::vector<ArchiveFile> scanArchiveFiles(const std::string& root, int jobId, const std::string& directory);
 
+// One file inside an archive, as listed before extraction. archive is the archive's
+// key (its name, or the stem of a multi-volume set); path is the file's path inside it.
+struct ArchiveEntryInfo {
+    std::string archive, path;
+    uint64_t bytes = 0;
+};
+
+// The result of a listing request: ready once the worker has read the headers.
+struct ArchiveListing {
+    bool ready = false;
+    std::vector<ArchiveEntryInfo> entries;
+    std::string error;
+};
+
+// Names one file for a selection: the value passed to enqueue in chosen.
+inline std::string archiveEntryKey(const std::string& archive, const std::string& path) {
+    return archive + "\t" + path;
+}
+
 class ArchiveExtractor {
     struct Job {
         ArchiveProgress progress;
@@ -42,6 +61,11 @@ class ArchiveExtractor {
         int depth = 0;
         std::set<std::string> processedKeys;
         std::vector<std::string> processedFiles;
+        // A listing request reads the headers only; the result goes to listings_.
+        bool listOnly = false;
+        // A selection extracts only the files in chosen; the rest are skipped.
+        bool selective = false;
+        std::set<std::string> chosen;
     };
 
     std::string root_;
@@ -51,10 +75,12 @@ class ArchiveExtractor {
     bool started_ = false;
     bool quitting_ = false;
     std::map<int, std::shared_ptr<Job>> jobs_;
+    std::map<int, ArchiveListing> listings_;
     std::vector<int> pending_;
 
     static void* entry(void*);
     void loop();
+    void list(int jobId, const std::shared_ptr<Job>& job);
 
 public:
     explicit ArchiveExtractor(std::string root);
@@ -64,7 +90,15 @@ public:
 
     bool start();
     // retryFailed: start again a job that failed or was cancelled.
-    bool enqueue(int jobId, const std::string& directory, int mode, bool retryFailed = false);
+    // chosen: archiveEntryKey() names of the files to extract; null extracts everything.
+    bool enqueue(int jobId, const std::string& directory, int mode, bool retryFailed = false,
+                 const std::vector<std::string>* chosen = nullptr);
+    // Reads the file list of the folder's archives on the worker thread. Refused while
+    // the job is extracting. Read the answer with listing().
+    bool requestListing(int jobId, const std::string& directory);
+    // Returns false until a listing was requested for jobId.
+    bool listing(int jobId, ArchiveListing& out);
+    void forgetListing(int jobId);
     void setPaused(int jobId, bool paused);
     void cancel(int jobId);
     bool snapshot(int jobId, ArchiveProgress& progress);

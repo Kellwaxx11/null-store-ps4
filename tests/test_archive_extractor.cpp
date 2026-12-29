@@ -208,6 +208,34 @@ int main()
     const auto volumes = scanArchiveFiles(root, 31, volumeJob);
     assert(volumes.size() == 1 && volumes[0].name == "Game.rar" && volumes[0].bytes == 600);
 
+    // 11. Listing reads the files without extracting them; a selection then extracts only
+    //     the chosen file and leaves the other archive's file alone.
+    const std::string pickJob = root + "/downloads/32";
+    assert(mkdir(pickJob.c_str(), 0777) == 0);
+    writeText(pickJob + "/one.zip", storedZip("a.txt", "alpha\n"));
+    writeText(pickJob + "/two.zip", storedZip("b.txt", "beta\n"));
+    ArchiveExtractor picker(root);
+    assert(picker.start());
+    assert(picker.requestListing(32, pickJob));
+    ArchiveListing listed;
+    for (int tries = 0; tries < 2000 && !(picker.listing(32, listed) && (listed.ready || !listed.error.empty())); ++tries)
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    assert(listed.ready && listed.entries.size() == 2);
+    assert(listed.entries[0].archive == "one.zip" && listed.entries[0].path == "a.txt" && listed.entries[0].bytes == 6);
+    assert(listed.entries[1].archive == "two.zip" && listed.entries[1].path == "b.txt");
+    assert(readText(pickJob + "/a.txt").empty());
+    picker.forgetListing(32);
+    const std::vector<std::string> chosen = {archiveEntryKey("one.zip", "a.txt")};
+    assert(picker.enqueue(32, pickJob, 1, false, &chosen));
+    assert(waitSettled(picker, 32) == ArchiveState::Complete);
+    assert(readText(pickJob + "/a.txt") == "alpha\n");
+    FILE* skippedFile = fopen((pickJob + "/b.txt").c_str(), "rb");
+    assert(skippedFile == nullptr); // not extracted
+    if (skippedFile) fclose(skippedFile);
+    ArchiveProgress pickedProgress;
+    assert(picker.snapshot(32, pickedProgress));
+    assert(pickedProgress.entriesTotal == 1 && pickedProgress.entriesDone == 1);
+
     std::cout << "Archive picker and extractor on a PS4-style stat: listing, stale records, failed retries, cancel, ZIP reading, shared folders and state files passed.\n";
     return 0;
 }

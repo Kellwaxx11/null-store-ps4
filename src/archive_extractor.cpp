@@ -375,7 +375,8 @@ bool archiveBytes(const ArchiveSet& set, uint64_t& bytes)
 }
 
 bool preflight(const ArchiveSet& set, const std::string& directory, const SavedState& saved,
-               uint64_t& unpackedBytes, size_t& entryCount, const std::function<bool()>& keepGoing)
+               const std::set<std::string>* chosen, uint64_t& unpackedBytes, size_t& entryCount,
+               const std::function<bool()>& keepGoing)
 {
     unpackedBytes = 0;
     entryCount = 0;
@@ -384,10 +385,11 @@ bool preflight(const ArchiveSet& set, const std::string& directory, const SavedS
 
     archive_entry* entry = nullptr;
     int status = ARCHIVE_OK;
+    size_t headers = 0;
     while ((status = archive_read_next_header(reader.value, &entry)) == ARCHIVE_OK) {
         // Pausing waits here; a cancel or shutdown stops the pass.
         if (!keepGoing()) return false;
-        if (++entryCount > kMaxEntries) return false;
+        if (++headers > kMaxEntries) return false;
         const char* rawPath = archive_entry_pathname(entry);
         const char* hardlink = archive_entry_hardlink(entry);
         const char* symlink = archive_entry_symlink(entry);
@@ -397,7 +399,10 @@ bool preflight(const ArchiveSet& set, const std::string& directory, const SavedS
         while (!relativePath.empty() && relativePath.back() == '/' && type == S_IFDIR)
             relativePath.pop_back();
         if (!safeArchiveEntryPath(relativePath, type, hardlink || symlink)) return false;
-        if (type == S_IFREG) {
+        // With a selection only the chosen files count; the rest are skipped unread.
+        const bool wanted = !chosen || (type == S_IFREG && chosen->count(archiveEntryKey(set.key, relativePath)) != 0);
+        if (wanted && chosen) ++entryCount;
+        if (type == S_IFREG && wanted) {
             if (!archive_entry_size_is_set(entry) || archive_entry_size(entry) < 0) return false;
             const int64_t expected = archive_entry_size(entry);
             struct stat outputInfo {};
@@ -408,7 +413,8 @@ bool preflight(const ArchiveSet& set, const std::string& directory, const SavedS
         }
         if (archive_read_data_skip(reader.value) < ARCHIVE_OK) return false;
     }
-    return status == ARCHIVE_EOF && entryCount != 0;
+    if (!chosen) entryCount = headers;
+    return status == ARCHIVE_EOF && headers != 0;
 }
 
 #ifndef PORTAL_HOST
@@ -587,7 +593,8 @@ void* ArchiveExtractor::entry(void* context)
     return nullptr;
 }
 
-bool ArchiveExtractor::enqueue(int jobId, const std::string& directory, int mode, bool retryFailed)
+bool ArchiveExtractor::enqueue(int jobId, const std::string& directory, int mode, bool retryFailed,
+                               const std::vector<std::string>* chosen)
 {
     if (jobId <= 0 || mode < 1 || mode > 2 || !validDownloadDir(root_, jobId, directory) ||
         !downloadDirectoryChain(directory))
@@ -617,6 +624,10 @@ bool ArchiveExtractor::enqueue(int jobId, const std::string& directory, int mode
     job->progress.jobId = jobId;
     job->directory = directory;
     job->mode = mode;
+    if (chosen) {
+        job->selective = true;
+        job->chosen.insert(chosen->begin(), chosen->end());
+    }
     SavedState saved;
     if (!readState(directory + "/" + kStateFile, saved)) {
         job->progress.state = ArchiveState::Failed;
@@ -638,6 +649,119 @@ bool ArchiveExtractor::enqueue(int jobId, const std::string& directory, int mode
     pthread_cond_signal(&changed_);
     pthread_mutex_unlock(&mutex_);
     return true;
+}
+
+bool ArchiveExtractor::requestListing(int jobId, const std::string& directory)
+{
+    if (jobId <= 0 || !validDownloadDir(root_, jobId, directory) || !downloadDirectoryChain(directory)) return false;
+    pthread_mutex_lock(&mutex_);
+    const auto existing = jobs_.find(jobId);
+    if (existing != jobs_.end()) {
+        const ArchiveState state = existing->second->progress.state;
+        if (state == ArchiveState::Queued || state == ArchiveState::Extracting || state == ArchiveState::Paused) {
+            pthread_mutex_unlock(&mutex_);
+            return false;
+        }
+        jobs_.erase(existing);
+    }
+    listings_.erase(jobId);
+    auto job = std::make_shared<Job>();
+    job->progress.jobId = jobId;
+    job->directory = directory;
+    job->listOnly = true;
+    jobs_[jobId] = std::move(job);
+    pending_.push_back(jobId);
+    pthread_cond_signal(&changed_);
+    pthread_mutex_unlock(&mutex_);
+    return true;
+}
+
+bool ArchiveExtractor::listing(int jobId, ArchiveListing& out)
+{
+    pthread_mutex_lock(&mutex_);
+    const auto found = listings_.find(jobId);
+    const bool exists = found != listings_.end();
+    if (exists) out = found->second;
+    pthread_mutex_unlock(&mutex_);
+    return exists;
+}
+
+void ArchiveExtractor::forgetListing(int jobId)
+{
+    pthread_mutex_lock(&mutex_);
+    listings_.erase(jobId);
+    pthread_mutex_unlock(&mutex_);
+}
+
+// Reads the headers of every archive in the folder and records the files in them.
+// Nothing is extracted. Runs on the worker thread, so extraction waits its turn.
+void ArchiveExtractor::list(int jobId, const std::shared_ptr<Job>& job)
+{
+    ArchiveListing result;
+    result.ready = true;
+    for (const auto& set : collectArchiveSets(root_, job->directory, jobId)) {
+        Reader reader;
+        if (!reader.open(set.files)) {
+            result.ready = false;
+            result.error = "Could not open or decode an archive.";
+            break;
+        }
+        archive_entry* entry = nullptr;
+        int status = ARCHIVE_OK;
+        bool bad = false;
+        while ((status = archive_read_next_header(reader.value, &entry)) == ARCHIVE_OK) {
+            pthread_mutex_lock(&mutex_);
+            const bool stop = quitting_;
+            pthread_mutex_unlock(&mutex_);
+            if (stop) {
+                bad = true;
+                break;
+            }
+            const char* rawPath = archive_entry_pathname(entry);
+            const char* hardlink = archive_entry_hardlink(entry);
+            const char* symlink = archive_entry_symlink(entry);
+            const mode_t type = archive_entry_filetype(entry);
+            if (!rawPath || !safeArchiveEntryPath(rawPath, type, hardlink || symlink)) {
+                result.error = "Archive contains an unsafe path, link, or special file.";
+                bad = true;
+                break;
+            }
+            std::string relative = rawPath;
+            while (!relative.empty() && relative.back() == '/' && type == S_IFDIR) relative.pop_back();
+            if (type == S_IFREG) {
+                ArchiveEntryInfo info;
+                info.archive = set.key;
+                info.path = relative;
+                info.bytes = archive_entry_size_is_set(entry) && archive_entry_size(entry) > 0
+                                 ? static_cast<uint64_t>(archive_entry_size(entry)) : 0;
+                result.entries.push_back(std::move(info));
+                if (result.entries.size() > kMaxEntries) {
+                    result.error = "The archive holds too many files to list.";
+                    bad = true;
+                    break;
+                }
+            }
+            if (archive_read_data_skip(reader.value) < ARCHIVE_OK) {
+                result.error = "Could not read an archive entry.";
+                bad = true;
+                break;
+            }
+        }
+        if (!bad && status != ARCHIVE_EOF) result.error = "Could not read the archive contents.";
+        if (!result.error.empty() || bad) {
+            result.ready = false;
+            break;
+        }
+    }
+    if (result.ready && result.entries.empty()) {
+        result.ready = false;
+        result.error = "No archive files were found in this folder.";
+    }
+    installLog("Archive listing: job=%d files=%zu ready=%d", jobId, result.entries.size(), result.ready ? 1 : 0);
+    pthread_mutex_lock(&mutex_);
+    listings_[jobId] = std::move(result);
+    if (jobs_.count(jobId) && jobs_[jobId] == job) jobs_.erase(jobId);
+    pthread_mutex_unlock(&mutex_);
 }
 
 void ArchiveExtractor::setPaused(int jobId, bool paused)
@@ -690,6 +814,10 @@ void ArchiveExtractor::loop()
         const auto job = jobs_[jobId];
         pthread_mutex_unlock(&mutex_);
 
+        if (job->listOnly) {
+            list(jobId, job);
+            continue;
+        }
         installLog("Archive extraction start: job=%d", jobId);
         // Archives an earlier pass already extracted are not read again.
         std::vector<ArchiveSet> sets;
@@ -741,7 +869,7 @@ void ArchiveExtractor::loop()
             uint64_t unpacked = 0;
             size_t entries = 0;
             uint64_t sourceBytes = 0; // checked to exist; not new space, see below
-            if (!preflight(set, job->directory, saved, unpacked, entries, keepGoing)) {
+            if (!preflight(set, job->directory, saved, job->selective ? &job->chosen : nullptr, unpacked, entries, keepGoing)) {
                 if (stopped) break;
                 failureReason = "Archive is invalid or contains an unsafe entry.";
                 ok = false;
@@ -831,6 +959,15 @@ void ArchiveExtractor::loop()
                 std::string relative = rawPath;
                 while (!relative.empty() && relative.back() == '/' && type == S_IFDIR)
                     relative.pop_back();
+                // A selection extracts only the chosen files; the rest are passed over unread.
+                if (job->selective && (type != S_IFREG || !job->chosen.count(archiveEntryKey(set.key, relative)))) {
+                    if (archive_read_data_skip(reader.value) < ARCHIVE_OK) {
+                        failureReason = "Could not read an archive entry.";
+                        ok = false;
+                        break;
+                    }
+                    continue;
+                }
                 if (!pathInsideDownloadDir(root_, jobId, job->directory,
                                            job->directory + "/" + relative)) {
                     failureReason = "Archive entry escapes its download folder.";
