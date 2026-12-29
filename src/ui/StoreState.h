@@ -81,6 +81,7 @@ enum SettingsRow {
     SETTING_ARTWORK,
     SETTING_REFRESH,
     SETTING_UPDATE,
+    SETTING_NAMES,
     SETTING_LANGUAGE,
     SETTING_COUNT
 };
@@ -269,6 +270,9 @@ struct StoreState {
     // Installing downloaded packages ------------------------------------------------
     // Self-update: the Settings row asks, the application answers (src/app/UpdateCheck.cpp).
     bool updateRequest = false, updateAvailable = false;
+    // Names list: the Settings row asks, the application downloads it (src/app/NamesUpdate.cpp).
+    bool namesRequest = false;
+    std::string namesStatus = "Bundled list";
     std::string updateStatus;
     bool installPicker = false, installLoading = false, installScanRequest = false, installSubmitRequest = false;
     // Archive chooser (R1 on the install picker): the files of the folder's archives,
@@ -303,7 +307,7 @@ struct StoreState {
         separateListings = readFile(data + "/catalog-display.txt") == "separate";
         loadSettings();
         torrent = loadTorrentSettings(data);
-        titleNames.load(base + "/ps4-names.tsv");
+        namesStatus = loadNamesList() ? "Updated list" : "Bundled list";
         games = mergedCatalog(data + "/catalog.tsv", *sourceSnapshot(), base + "/catalog.tsv");
         shareTitleIds();
 
@@ -318,6 +322,23 @@ struct StoreState {
             p = end + 1;
         }
         filter();
+    }
+
+    // The names list: the copy downloaded into the data folder when it loads, else the bundled one.
+    // True when the downloaded copy is in use.
+    bool loadNamesList()
+    {
+        titleNames.load(data + "/ps4-names.tsv");
+        if (titleNames.loaded) return true;
+        titleNames.load(base + "/ps4-names.tsv");
+        return false;
+    }
+
+    // Called after a new names list is saved: regroup the cards with it.
+    void reloadTitleNames()
+    {
+        namesStatus = loadNamesList() ? "Updated list" : "Bundled list";
+        if (shareTitleIds()) filter();
     }
 
     // One source writes the title ID into its titles; the others do not. A
@@ -1003,6 +1024,9 @@ struct StoreState {
                     break;
                 case SETTING_UPDATE:
                     updateRequest = true;
+                    break;
+                case SETTING_NAMES:
+                    namesRequest = true;
                     break;
                 case SETTING_LANGUAGE:
                     language = (language + 1) % (static_cast<int>(Language::Count) + 1);

@@ -1009,10 +1009,11 @@ void StoreView::drawSettings(const StoreState& s)
         { tr("Official artwork"), s.officialArt ? tr("On  \xC2\xB7  official icons") : tr("Off  \xC2\xB7  source covers") },
         { tr("Refresh catalogue"), trMessage(s.status) },
         { tr("Check for updates"), s.updateStatus.empty() ? tr("Not checked") : trMessage(s.updateStatus) },
+        { tr("Names list"), trMessage(s.namesStatus) },
         { tr("Language"), s.language > 0 && s.language <= static_cast<int>(Language::Count) ? kLanguageNames[s.language - 1] : tr("Automatic") },
     };
     for (int i = 0; i < SETTING_COUNT; ++i) {
-        settingRow(box(x, frame.y + 120.0f + static_cast<float>(i) * 74.0f, width, 62.0f), rows[i][0], rows[i][1],
+        settingRow(box(x, frame.y + 120.0f + static_cast<float>(i) * 68.0f, width, 62.0f), rows[i][0], rows[i][1],
                    i == s.settingsSelected);
     }
     if (s.settingsSelected == SETTING_DEBRID_KEY && s.debrid > 0) {
@@ -1025,6 +1026,7 @@ void StoreView::drawSettings(const StoreState& s)
     dialogHints(frame, { { { Key::Cross }, s.settingsSelected == SETTING_ARTWORK      ? tr("Turn on / off")
                                            : s.settingsSelected == SETTING_REFRESH    ? tr("Refresh now")
                                            : s.settingsSelected == SETTING_UPDATE     ? (s.updateAvailable ? tr("Install update") : tr("Check now"))
+                                           : s.settingsSelected == SETTING_NAMES      ? tr("Update names")
                                            : s.settingsSelected == SETTING_DEBRID_KEY ? tr("Enter key")
                                            : s.settingsSelected == SETTING_TORRENT ? tr("Open")
                                                                                       : tr("Change") },

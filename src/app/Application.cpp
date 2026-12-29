@@ -198,6 +198,7 @@ bool Application::init()
     }
     refresh_ = std::make_unique<CatalogRefresh>(data_);
     update_ = std::make_unique<UpdateCheck>(data_);
+    names_ = std::make_unique<NamesUpdate>(data_);
     update_->start(false, true);
     displayedSources_ = sourceSnapshot();
     NS_LOG_INFO("Startup ready to draw the cached catalogue");
@@ -429,6 +430,11 @@ void Application::handleRequests()
     if (ui.updateRequest) {
         ui.updateRequest = false;
         update_->start(ui.updateAvailable); // a second press downloads what the first one found
+    }
+
+    if (ui.namesRequest) {
+        ui.namesRequest = false;
+        names_->start();
     }
 
     if (ui.artworkChanged) {
@@ -723,6 +729,8 @@ void Application::syncWorkers()
     refresh_->pollStatus(ui.status, ui.refreshing);
     update_->poll(ui.updateStatus, ui.updateAvailable);
     update_->takeNotice(ui.notice);
+    names_->poll(ui.namesStatus);
+    if (names_->takeReload()) ui.reloadTitleNames();
     const Game* selected = ui.current();
     const int selectedId = selected ? selected->id : -1;
     const Game* variant = ui.detail ? ui.variant() : nullptr;
