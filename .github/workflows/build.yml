@@ -111,6 +111,13 @@ jobs:
       GH_REPO: ${{ github.repository }}
       GH_TOKEN: ${{ github.token }}
     steps:
+      # First, so that the download below is not cleared by the checkout.
+      - name: Check out this commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+
       - name: Download the package from this run
         run: gh run download "$GITHUB_RUN_ID" --name NULL_store-PS4 --dir dist
 
@@ -123,13 +130,6 @@ jobs:
           fi
           (cd dist && sha256sum -c SHA256SUMS.txt)
           echo "TAG=$tag" >> "$GITHUB_ENV"
-
-      - name: Check out this commit
-        if: github.ref_type == 'branch'
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          ref: ${{ github.sha }}
-          fetch-depth: 1
 
       - name: Tag this commit
         if: github.ref_type == 'branch'
