@@ -4,7 +4,7 @@
 #include <pthread.h>
 #include <functional>
 enum class InstallState {Ready,Registering,Registered,Installing,Complete,Error,Unavailable};
-struct InstallPackage {int jobId=0,taskId=-1;std::string path,name,contentId,titleId,note;uint64_t bytes=0;uint32_t contentType=0,contentFlags=0;bool patch=false,verifiedWorkerInstall=false,batchRequest=false,completedThisSession=false;InstallState state=InstallState::Ready;int percent=-1;};
+struct InstallPackage {int jobId=0,taskId=-1,pollFailures=0;std::string path,name,contentId,titleId,note;uint64_t bytes=0;uint32_t contentType=0,contentFlags=0;bool patch=false,verifiedWorkerInstall=false,batchRequest=false,completedThisSession=false;InstallState state=InstallState::Ready;int percent=-1;};
 inline std::string installStatusText(const InstallPackage& package){
     if(package.state==InstallState::Complete)return "Installed";
     if(package.state!=InstallState::Installing)return package.note;

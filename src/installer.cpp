@@ -80,6 +80,14 @@ static void orderPackages(std::vector<InstallPackage>&packages){
 }
 std::vector<InstallPackage> scanPackages(const std::string&root,int job,const std::string&downloadDir,std::string&error,bool extractArchives){std::vector<InstallPackage>v;int entries=0;if(job<=0||!validDownloadDir(root,job,downloadDir)||!downloadDirectoryChain(downloadDir)){error="Select a valid completed download first";installLog("scan packages rejected: job=%d path=%s",job,downloadDir.c_str());return v;}std::string path=downloadDir;installLog("scan packages begin: job=%d path=%s",job,path.c_str());scanDir(path,job,v,error,0,entries);orderPackages(v);if(v.empty()&&error.empty())error=extractArchives?"No complete .pkg files found.":"No complete .pkg files found. Archives must be extracted first.";installLog("scan packages complete: job=%d entries=%d packages=%zu error=%s",job,entries,v.size(),error.c_str());return v;}
 std::vector<InstallPackage> scanPackages(const std::string&root,int job,std::string&error,bool extractArchives){return scanPackages(root,job,defaultDownloadDir(root,job),error,extractArchives);}
+// A worker install that the PS4 refuses this many polls in a row is ended (about a minute).
+constexpr int kWorkerPollFailureLimit = 30;
+static void publishWorkerTaskLive(const std::vector<InstallPackage>& tasks,const std::vector<InstallPackage>& requests){
+    bool live=false;
+    for(const auto*list:{&tasks,&requests})for(const auto&t:*list)
+        if(t.jobId==0&&(t.state==InstallState::Registering||t.state==InstallState::Registered||t.state==InstallState::Installing))live=true;
+    workerInstallTaskLive.store(live);
+}
 static std::string cleanInstall(std::string s){for(char&c:s)if(c=='\t'||c=='\r'||c=='\n')c=' ';return s;}
 PackageInstaller::PackageInstaller(std::string p,InstallBackend b,bool allowWorker,
                                    std::function<bool(int,const std::string&,bool,std::string&)> cleanup)
@@ -104,11 +112,12 @@ PackageInstaller::PackageInstaller(std::string p,InstallBackend b,bool allowWork
         }
         tasks.push_back(t);
     }
+    publishWorkerTaskLive(tasks,requests);
 }
 PackageInstaller::~PackageInstaller(){pthread_mutex_lock(&mutex);quitting=true;pthread_cond_broadcast(&changed);pthread_mutex_unlock(&mutex);if(started)pthread_join(worker,0);pthread_cond_destroy(&changed);pthread_mutex_destroy(&mutex);}
 bool PackageInstaller::start(){if(started)return true;started=pthread_create(&worker,0,entry,this)==0;return started;}
 void* PackageInstaller::entry(void*p){static_cast<PackageInstaller*>(p)->loop();return 0;}
-bool PackageInstaller::saveLocked(){std::string s;for(auto&t:tasks)s+=std::to_string(t.jobId)+"\t"+cleanInstall(t.path)+"\t"+cleanInstall(t.name)+"\t"+t.contentId+"\t"+std::to_string(t.bytes)+"\t"+std::to_string(t.taskId)+"\t"+std::to_string(int(t.state))+"\t"+std::to_string(t.percent)+"\t"+cleanInstall(t.note)+"\n";bool wasDirty=journalDirty;
+bool PackageInstaller::saveLocked(){publishWorkerTaskLive(tasks,requests);std::string s;for(auto&t:tasks)s+=std::to_string(t.jobId)+"\t"+cleanInstall(t.path)+"\t"+cleanInstall(t.name)+"\t"+t.contentId+"\t"+std::to_string(t.bytes)+"\t"+std::to_string(t.taskId)+"\t"+std::to_string(int(t.state))+"\t"+std::to_string(t.percent)+"\t"+cleanInstall(t.note)+"\n";bool wasDirty=journalDirty;
     bool ok=saveQueue(root+"/installs.tsv",s,0644);int code=ok?0:errno;
     journalDirty=!ok;
     if(!ok&&(!wasDirty||journalError!=code))installLog("Installer recovery save failed: path=%s/installs.tsv errno=%d (%s); continuing task monitoring",root.c_str(),code,strerror(code));
@@ -343,10 +352,15 @@ void PackageInstaller::loop(){for(;;){pthread_mutex_lock(&mutex);if(quitting){pt
         pthread_mutex_lock(&mutex);
         for(auto&owned:tasks)if(owned.taskId==t.taskId){
             const bool batchTask=owned.batchRequest;
-            const InstallState state=!ok?(batchTask?InstallState::Error:InstallState::Unavailable):
+            // A worker install the PS4 keeps refusing is ended: nothing else stops the poll.
+            owned.pollFailures=ok?0:owned.pollFailures+1;
+            const bool abandonWorker=!ok&&owned.jobId==0&&owned.pollFailures>=kWorkerPollFailureLimit;
+            const InstallState state=abandonWorker?InstallState::Error:!ok?(batchTask?InstallState::Error:InstallState::Unavailable):
                                      complete?InstallState::Complete:InstallState::Installing;
             const int value=complete?100:std::max(-1,std::min(99,percent));
-            const std::string note=!ok?error:complete?"Installed":"Installing";
+            const std::string note=abandonWorker?"The PS4 no longer reports this worker install ("+error+"). Try the install again.":
+                                   !ok?error:complete?"Installed":"Installing";
+            if(abandonWorker)installLog("Worker install ended after %d refused polls: task=%d error=%s",owned.pollFailures,owned.taskId,error.c_str());
             const bool changed=owned.state!=state||owned.percent!=value||owned.note!=note;
             owned.state=state;owned.percent=value;owned.note=note;
             if(complete&&ok)owned.completedThisSession=true;

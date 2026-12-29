@@ -19,6 +19,11 @@ enum class WorkerPackageMatch { Unverified, Different, Current };
 // so a later app session must check the installed package again.
 inline std::atomic<bool> workerInstallConfirmedThisSession{false};
 
+// True while the installer tracks a worker install that is still running or
+// waiting to start. The PS4 keeps an "installing" flag for the worker after an
+// install task is dropped; that flag alone must not show the worker as installing.
+inline std::atomic<bool> workerInstallTaskLive{false};
+
 inline bool readWorkerPackageDigest(const char* path, unsigned char (&digest)[32], long offset = 0x440) {
     FILE* file = fopen(path, "rb");
     if (!file) return false;
