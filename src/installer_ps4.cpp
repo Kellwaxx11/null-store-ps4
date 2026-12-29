@@ -232,8 +232,9 @@ static WorkerInstallState checkDownloadWorker() {
     const bool installingKnown = appInstSymbol(handle, "sceAppInstUtilAppIsInInstalling", installing, error);
     const bool busy = installingKnown && installing(kWorkerContent);
     term();
-    // The system's installing flag counts only while this app still tracks a worker install.
-    if (busy && workerInstallTaskLive.load()) {
+    // The system's installing flag counts only while this app tracks a worker install,
+    // live or confirmed in this session; a flag left behind by an earlier install does not.
+    if (busy && (workerInstallTaskLive.load() || workerInstallConfirmedThisSession.load())) {
         // The expected build on disk means the install finished; a stale installing flag must not hide it.
         int pkgError = 0, manifestError = 0;
         if (result == 0 && present && installedWorkerPackageMatch(pkgError, manifestError) == WorkerPackageMatch::Current)
