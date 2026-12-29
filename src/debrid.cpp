@@ -208,7 +208,7 @@ public:
     const char* name() const { return kNames[config_.service]; }
 
     // Hands the torrent to the service; false with `why`.
-    bool add(const std::string& meta, std::string& id, std::string& why);
+    bool add(const std::string& meta, std::string& id, std::string& why, bool fromMagnet = false);
     // Where the transfer is.
     bool status(const std::string& id, Remote& remote, std::string& why);
     // The download address of one file.
@@ -284,16 +284,30 @@ private:
     bool premiumizeFolder(const std::string& folder, std::vector<RemoteFile>& out, std::string& why, int depth) const;
 };
 
-bool Client::add(const std::string& meta, std::string& id, std::string& why)
+bool Client::add(const std::string& meta, std::string& id, std::string& why, bool fromMagnet)
 {
     json::Value answer;
     int status = 0;
     switch (config_.service) {
     case REAL_DEBRID: {
         std::vector<std::string> headers = auth();
-        headers.push_back("Content-Type: application/x-bittorrent");
-        if (!call("PUT", "https://api.real-debrid.com/rest/1.0/torrents/addTorrent", headers, meta, answer, status, why))
-            return false;
+        if (fromMagnet) {
+            // A magnet source is added as the magnet. The torrent built from the
+            // peers' metadata is not sent: Real-Debrid answers torrent_file_invalid to it.
+            headers.push_back("Content-Type: application/x-www-form-urlencoded");
+            const std::string magnet = debridMagnet(meta);
+            if (magnet.empty()) {
+                why = "the torrent details are not usable";
+                return false;
+            }
+            if (!call("POST", "https://api.real-debrid.com/rest/1.0/torrents/addMagnet", headers,
+                      "magnet=" + urlEncode(magnet), answer, status, why))
+                return false;
+        } else {
+            headers.push_back("Content-Type: application/x-bittorrent");
+            if (!call("PUT", "https://api.real-debrid.com/rest/1.0/torrents/addTorrent", headers, meta, answer, status, why))
+                return false;
+        }
         id = answer["id"].str();
         break;
     }
@@ -1628,7 +1642,7 @@ std::string debridMagnet(const std::string& metainfo)
 
 int debridRun(const DebridNet& net, const DebridConfig& config, const std::string& metainfo,
               const std::string& statePath, const std::string& destination, const torrent_callbacks* callbacks,
-              const std::string& contentName)
+              const std::string& contentName, bool fromMagnet)
 {
     Run run{ net, callbacks };
     Client client(net, config);
@@ -1656,7 +1670,7 @@ int debridRun(const DebridNet& net, const DebridConfig& config, const std::strin
         if (run.stopped()) return 1;
         if (id.empty()) {
             run.report("Sending the torrent to " + service, 0, 0, true);
-            if (!client.add(metainfo, id, why)) {
+            if (!client.add(metainfo, id, why, fromMagnet)) {
                 run.fail(why);
                 return -1;
             }

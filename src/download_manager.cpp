@@ -341,7 +341,7 @@ void DownloadManager::loop(WorkerContext*worker){for(;;){pthread_mutex_lock(&mut
             portalNetworkTrace("debrid start job=%d service=%s",id,debridServiceName(debrid.service));
 #endif
             std::string contentName=job.title;const size_t release=contentName.rfind(" / ");if(release!=std::string::npos)contentName.resize(release);
-            result=debridRun(*net,debrid,meta,path+".debrid",dest,&cb,contentName);}
+            result=debridRun(*net,debrid,meta,path+".debrid",dest,&cb,contentName,isMagnetLink(job.url));}
         else result=torrent_run(path.c_str(),dest.c_str(),&cb);}
     pthread_mutex_lock(&mutex);j=findLocked(id);bool cleanup=j&&j->deleteFiles;
     if(cleanup){

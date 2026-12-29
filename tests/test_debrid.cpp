@@ -319,6 +319,56 @@ int main()
         assert(readFile(dir + "/game.pkg") == std::string(500, 'r') && selected);
     }
 
+    // Real-Debrid with a magnet source: the magnet is added, and no torrent file
+    // is uploaded (Real-Debrid rejects the file built from the peers' metadata).
+    {
+        writeFile("build/debrid-test/settings.txt", "debrid=1\n");
+        remove("build/debrid-test/state-magnet");
+        Script s;
+        script = &s;
+        s.interruptions = 0;
+        s.chunk = 64;
+        bool selected = false;
+        bool added = false;
+        s.files["https://dl.rd/game.pkg"] = std::string(500, 'r');
+        s.answer = [&](const Call& call, int& status) -> std::string {
+            if (has(call, "/torrents/addTorrent")) {
+                assert(!"a magnet source must not upload a torrent file");
+                return "";
+            }
+            if (has(call, "/torrents/addMagnet")) {
+                assert(call.method == "POST" && call.body.rfind("magnet=magnet%3A%3Fxt%3Durn%3Abtih%3A", 0) == 0);
+                added = true;
+                status = 201;
+                return "{\"id\":\"RDID\",\"uri\":\"https://api.real-debrid.com/rest/1.0/torrents/info/RDID\"}";
+            }
+            if (has(call, "/torrents/info/RDID")) {
+                if (!selected)
+                    return "{\"id\":\"RDID\",\"status\":\"waiting_files_selection\",\"progress\":0,\"bytes\":500,\"files\":[],\"links\":[]}";
+                return "{\"id\":\"RDID\",\"status\":\"downloaded\",\"progress\":100,\"bytes\":500,"
+                       "\"files\":[{\"id\":1,\"path\":\"/Game/game.pkg\",\"bytes\":500,\"selected\":1}],"
+                       "\"links\":[\"https://real-debrid.com/d/ABC\"]}";
+            }
+            if (has(call, "/torrents/selectFiles/RDID")) {
+                assert(call.body == "files=all");
+                selected = true;
+                status = 204;
+                return "";
+            }
+            if (has(call, "/unrestrict/link")) {
+                return "{\"filename\":\"game.pkg\",\"filesize\":500,\"download\":\"https://dl.rd/game.pkg\"}";
+            }
+            assert(!"unexpected Real-Debrid call");
+            return "";
+        };
+        clean(dir);
+        torrent_callbacks cb = callbacks();
+        assert(debridRun(net, debridConfig("build/debrid-test"), meta, "build/debrid-test/state-magnet", dir, &cb,
+                         "", true) == 0);
+        assert(added && selected);
+        assert(readFile(dir + "/game.pkg") == std::string(500, 'r'));
+    }
+
     // Resolved Real-Debrid packages are probed and handed to the native
     // downloader; a failed registration and archive files stay in the app.
     for (int scenario = 0; scenario < 6; ++scenario) {

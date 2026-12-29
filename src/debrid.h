@@ -60,9 +60,10 @@ const char* debridServiceName(int service);
 // package was queued in the system downloader, or -1 on failure
 // (callbacks->error says why). `statePath` keeps the transfer's id at the
 // service, so a resumed download does not add the torrent again.
+// `fromMagnet`: the torrent came from a magnet link; Real-Debrid is then given the magnet.
 int debridRun(const DebridNet& net, const DebridConfig& config, const std::string& metainfo,
               const std::string& statePath, const std::string& destination, const torrent_callbacks* callbacks,
-              const std::string& contentName = "");
+              const std::string& contentName = "", bool fromMagnet = false);
 
 // For tests: the magnet link of a torrent (its info hash, name and trackers).
 std::string debridMagnet(const std::string& metainfo);
