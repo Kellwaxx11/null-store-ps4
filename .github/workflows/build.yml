@@ -150,9 +150,22 @@ jobs:
             echo "$TAG is already published."
             exit 0
           fi
-          gh release create "$TAG" dist/*.pkg dist/SHA256SUMS.txt \
-            --verify-tag --title "NULL_store $TAG" \
-            --notes "Built from commit $GITHUB_SHA by the Build workflow. Check the .pkg against SHA256SUMS.txt."
+          # The tag was pushed by the step before; check that it names this commit.
+          remote="$(git ls-remote --tags origin "refs/tags/$TAG" | awk '{print $1}')"
+          if [ "$remote" != "$GITHUB_SHA" ]; then
+            echo "::error::$TAG is not on this commit yet ($remote)."
+            exit 1
+          fi
+          for attempt in 1 2 3; do
+            if gh release create "$TAG" dist/*.pkg dist/SHA256SUMS.txt \
+              --title "NULL_store $TAG" \
+              --notes "Built from commit $GITHUB_SHA by the Build workflow. Check the .pkg against SHA256SUMS.txt."; then
+              exit 0
+            fi
+            echo "Release attempt $attempt failed; retrying."
+            sleep 10
+          done
+          exit 1
 
   tests:
     name: Host tests
