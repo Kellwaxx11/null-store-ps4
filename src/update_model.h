@@ -12,8 +12,8 @@
 #define NULLSTORE_BUILD 0 // a build made outside git; any release is newer
 #endif
 
-inline const char* updateFeedURL() { return "https://api.github.com/repos/ntamas94/null-store-ps4/releases/latest"; }
-inline const char* updateAssetPrefix() { return "https://github.com/ntamas94/null-store-ps4/releases/download/"; }
+inline const char* updateFeedURL() { return "https://api.github.com/repos/Kellwaxx11/null-store-ps4/releases/latest"; }
+inline const char* updateAssetPrefix() { return "https://github.com/Kellwaxx11/null-store-ps4/releases/download/"; }
 inline const char* updateContentId() { return "IV0000-NULL00001_00-NULLSTOR00000000"; }
 
 struct UpdateRelease {
