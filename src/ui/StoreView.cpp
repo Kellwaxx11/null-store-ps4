@@ -176,10 +176,9 @@ void StoreView::draw(StoreState& s, float dt, const Texture* trailerFrame, Trail
             r_.textFit(s.workerRunning ? "The background worker keeps downloading after NULL_store closes." :
                        "Downloads in NULL_store pause when it closes.",
                        frame.x + 56, frame.y + 145, kFontBody, kDim, frame.w - 112);
-            option(box(frame.x + 56, frame.y + 195, frame.w - 112, 58), "Minimize (keep running)", kFontBody, s.menuChoice == 0);
-            option(box(frame.x + 56, frame.y + 265, frame.w - 112, 58), "Exit NULL_store", kFontBody, s.menuChoice == 1);
-            option(box(frame.x + 56, frame.y + 335, frame.w - 112, 58), "Stop worker and exit", kFontBody, s.menuChoice == 2);
-            option(box(frame.x + 56, frame.y + 405, frame.w - 112, 58), tr("Cancel"), kFontBody, s.menuChoice == 3);
+            option(box(frame.x + 56, frame.y + 195, frame.w - 112, 58), "Exit NULL_store", kFontBody, s.menuChoice == 0);
+            option(box(frame.x + 56, frame.y + 265, frame.w - 112, 58), "Stop worker and exit", kFontBody, s.menuChoice == 1);
+            option(box(frame.x + 56, frame.y + 335, frame.w - 112, 58), tr("Cancel"), kFontBody, s.menuChoice == 2);
             dialogHints(frame, {{{Key::Cross}, tr("Select")}, {{Key::Circle}, tr("Back")}});
         } else if (s.confirmWorkerRemoval) {
             const bool uninstall = s.confirmedWorkerAction == WorkerAction::Uninstall;

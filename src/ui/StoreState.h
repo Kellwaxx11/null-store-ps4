@@ -191,7 +191,7 @@ struct StoreState {
     bool workerMenu = false, removeMenu = false, removeFiles = false;
     bool startWorker = false, stopWorker = false, probeTorrent = false;
     // Circle on the main screen: the exit menu, and the requests it makes of the application.
-    bool exitMenu = false, exitRequest = false, minimizeRequest = false, quitRequest = false, stopAndQuitRequest = false;
+    bool exitMenu = false, exitRequest = false, quitRequest = false, stopAndQuitRequest = false;
     bool workerRunning = false, workerStarting = false, reinstallWorker = false;
     WorkerAction confirmedWorkerAction = WorkerAction::Uninstall;
     WorkerInstallState workerInstall = WorkerInstallState::Unchecked;
@@ -829,13 +829,12 @@ struct StoreState {
 
         if (exitMenu) {
             if (a == UP) menuChoice = std::max(0, menuChoice - 1);
-            if (a == DOWN) menuChoice = std::min(3, menuChoice + 1);
+            if (a == DOWN) menuChoice = std::min(2, menuChoice + 1);
             if (a == BACK) { exitMenu = false; return; }
             if (a == CONFIRM) {
                 exitMenu = false;
-                if (menuChoice == 0) minimizeRequest = true;
-                else if (menuChoice == 1) quitRequest = true;
-                else if (menuChoice == 2) stopAndQuitRequest = true;
+                if (menuChoice == 0) quitRequest = true;
+                else if (menuChoice == 1) stopAndQuitRequest = true;
             }
             return;
         }
@@ -1201,7 +1200,7 @@ struct StoreState {
                 tab = TAB_ALL;
                 filter();
             } else {
-                exitRequest = true; // main screen: the application minimizes, or opens the exit menu
+                exitRequest = true; // main screen: the application opens the exit menu
             }
             return;
         }

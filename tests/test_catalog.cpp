@@ -333,10 +333,9 @@ int main(){
     ui.action(BACK);assert(ui.exitRequest&&!ui.exitMenu);
     ui.exitRequest=false;ui.tab=TAB_FAVORITES;ui.action(BACK);assert(ui.tab==TAB_ALL&&!ui.exitRequest);
     ui.action(BACK);assert(ui.exitRequest);ui.exitRequest=false;
-    ui.exitMenu=true;ui.menuChoice=0;ui.action(CONFIRM);assert(ui.minimizeRequest&&!ui.exitMenu&&!ui.quitRequest);ui.minimizeRequest=false;
-    ui.exitMenu=true;ui.menuChoice=0;ui.action(DOWN);assert(ui.menuChoice==1);ui.action(CONFIRM);assert(ui.quitRequest&&!ui.exitMenu);ui.quitRequest=false;
-    ui.exitMenu=true;ui.menuChoice=0;ui.action(DOWN);ui.action(DOWN);ui.action(CONFIRM);assert(ui.stopAndQuitRequest&&!ui.exitMenu);ui.stopAndQuitRequest=false;
-    ui.exitMenu=true;ui.menuChoice=0;ui.action(DOWN);ui.action(DOWN);ui.action(DOWN);ui.action(DOWN);assert(ui.menuChoice==3);ui.action(CONFIRM);assert(!ui.exitMenu&&!ui.quitRequest&&!ui.minimizeRequest&&!ui.stopAndQuitRequest);
-    ui.exitMenu=true;ui.action(BACK);assert(!ui.exitMenu&&!ui.quitRequest&&!ui.minimizeRequest);
+    ui.exitMenu=true;ui.menuChoice=0;ui.action(CONFIRM);assert(ui.quitRequest&&!ui.exitMenu&&!ui.stopAndQuitRequest);ui.quitRequest=false;
+    ui.exitMenu=true;ui.menuChoice=0;ui.action(DOWN);assert(ui.menuChoice==1);ui.action(CONFIRM);assert(ui.stopAndQuitRequest&&!ui.exitMenu&&!ui.quitRequest);ui.stopAndQuitRequest=false;
+    ui.exitMenu=true;ui.menuChoice=0;ui.action(DOWN);ui.action(DOWN);ui.action(DOWN);assert(ui.menuChoice==2);ui.action(CONFIRM);assert(!ui.exitMenu&&!ui.quitRequest&&!ui.stopAndQuitRequest);
+    ui.exitMenu=true;ui.action(BACK);assert(!ui.exitMenu&&!ui.quitRequest&&!ui.stopAndQuitRequest);
     std::cout<<"Catalog parser, round trip, source restriction, settings, search, navigation, sorting and the download queue passed ("<<games.size()<<" games).\n";
 }
