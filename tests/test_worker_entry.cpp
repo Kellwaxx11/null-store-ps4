@@ -29,13 +29,13 @@ int main() {
     assert(workerEntry(1, home) == 0);
     assert(workerEntry(2, other) == 0);
     assert(workerEntry(3, extras) == 0);
-    assert(starts == 0 && exits == 4);
+    assert(starts == 0 && exits == 0); // no LoadExec from the worker
 
     char* launch[] = { expected, nullptr };
     char* prefixed[] = { executable, expected, nullptr };
     assert(workerEntry(1, launch) == 17);
     assert(workerEntry(2, prefixed) == 17);
-    assert(starts == 2 && exits == 4); // a started worker returns from main without LoadExec
+    assert(starts == 2 && exits == 0); // a started worker returns from main without LoadExec
 
     char folder[] = "/tmp/nullstore-worker-launch-XXXXXX";
     assert(mkdtemp(folder));
