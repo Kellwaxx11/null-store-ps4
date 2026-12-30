@@ -84,11 +84,22 @@ std::vector<InstallPackage> scanPackages(const std::string&root,int job,std::str
 // (about a minute); other installs get longer, since a download can be refused for a moment.
 constexpr int kWorkerPollFailureLimit = 30;
 constexpr int kInstallPollFailureLimit = 30;
-static void publishWorkerTaskLive(const std::vector<InstallPackage>& tasks,const std::vector<InstallPackage>& requests){
+// A worker install is live while a worker request is queued, or while this process has a worker task it registered.
+// Worker rows loaded from disk are not live: they are checked against the PS4 before they count.
+static void publishWorkerTaskLive(const std::vector<InstallPackage>& tasks,const std::vector<InstallPackage>& requests,bool startedHere){
     bool live=false;
-    for(const auto*list:{&tasks,&requests})for(const auto&t:*list)
-        if(t.jobId==0&&(t.state==InstallState::Registering||t.state==InstallState::Registered||t.state==InstallState::Installing))live=true;
+    for(const auto&t:requests)if(t.jobId==0&&(t.state==InstallState::Registering||t.state==InstallState::Registered||t.state==InstallState::Installing))live=true;
+    if(startedHere)for(const auto&t:tasks)if(t.jobId==0&&(t.state==InstallState::Registering||t.state==InstallState::Registered||t.state==InstallState::Installing))live=true;
     workerInstallTaskLive.store(live);
+}
+// A BGFT task ID belongs to one install. When the PS4 hands an ID out again, the older row that still holds it is stale:
+// a worker row is dropped; any other row keeps its record as an error and gives up the ID, so a retry registers it again.
+// Returns true when the row must be removed.
+static bool releaseStaleTask(InstallPackage& t){
+    installLog("Stale task released: task=%d job=%d package=%s state=%d",t.taskId,t.jobId,t.name.c_str(),int(t.state));
+    if(t.jobId==0)return true;
+    t.taskId=-1;t.state=InstallState::Error;t.percent=-1;t.note="The PS4 reused this task for another install. Try the install again.";
+    return false;
 }
 static std::string cleanInstall(std::string s){for(char&c:s)if(c=='\t'||c=='\r'||c=='\n')c=' ';return s;}
 PackageInstaller::PackageInstaller(std::string p,InstallBackend b,bool allowWorker,
@@ -114,12 +125,13 @@ PackageInstaller::PackageInstaller(std::string p,InstallBackend b,bool allowWork
         }
         tasks.push_back(t);
     }
-    publishWorkerTaskLive(tasks,requests);
+    claimTaskIdsLocked();
+    publishWorkerTaskLive(tasks,requests,false);
 }
 PackageInstaller::~PackageInstaller(){pthread_mutex_lock(&mutex);quitting=true;pthread_cond_broadcast(&changed);pthread_mutex_unlock(&mutex);if(started)pthread_join(worker,0);pthread_cond_destroy(&changed);pthread_mutex_destroy(&mutex);}
 bool PackageInstaller::start(){if(started)return true;started=pthread_create(&worker,0,entry,this)==0;return started;}
 void* PackageInstaller::entry(void*p){static_cast<PackageInstaller*>(p)->loop();return 0;}
-bool PackageInstaller::saveLocked(){publishWorkerTaskLive(tasks,requests);std::string s;for(auto&t:tasks)s+=std::to_string(t.jobId)+"\t"+cleanInstall(t.path)+"\t"+cleanInstall(t.name)+"\t"+t.contentId+"\t"+std::to_string(t.bytes)+"\t"+std::to_string(t.taskId)+"\t"+std::to_string(int(t.state))+"\t"+std::to_string(t.percent)+"\t"+cleanInstall(t.note)+"\n";bool wasDirty=journalDirty;
+bool PackageInstaller::saveLocked(){publishWorkerTaskLive(tasks,requests,workerTaskStartedHere);std::string s;for(auto&t:tasks)s+=std::to_string(t.jobId)+"\t"+cleanInstall(t.path)+"\t"+cleanInstall(t.name)+"\t"+t.contentId+"\t"+std::to_string(t.bytes)+"\t"+std::to_string(t.taskId)+"\t"+std::to_string(int(t.state))+"\t"+std::to_string(t.percent)+"\t"+cleanInstall(t.note)+"\n";bool wasDirty=journalDirty;
     bool ok=saveQueue(root+"/installs.tsv",s,0644);int code=ok?0:errno;
     journalDirty=!ok;
     if(!ok&&(!wasDirty||journalError!=code))installLog("Installer recovery save failed: path=%s/installs.tsv errno=%d (%s); continuing task monitoring",root.c_str(),code,strerror(code));
@@ -161,12 +173,60 @@ bool PackageInstaller::queueNextBatchLocked(){
     }
     return false;
 }
+// Loading the journal: when two rows hold the same task ID, the later row is the current one.
+void PackageInstaller::claimTaskIdsLocked(){
+    std::set<int> claimed;std::vector<InstallPackage> kept;
+    for(size_t i=tasks.size();i-->0;){
+        InstallPackage t=tasks[i];
+        if(t.taskId>=0){
+            const bool stale=claimed.count(t.taskId)&&t.state!=InstallState::Complete;
+            claimed.insert(t.taskId);
+            if(stale&&releaseStaleTask(t))continue;
+        }
+        kept.push_back(t);
+    }
+    std::reverse(kept.begin(),kept.end());tasks.swap(kept);
+}
+// The check found no worker the PS4 still reports, so saved worker rows are stale. When no worker is installed at
+// all (missing), even a row marked complete is stale. A worker task that this process registered and that is still
+// running is kept; the poll settles it.
+bool PackageInstaller::dropStaleWorkerTasksLocked(bool missing){
+    bool dropped=false;
+    for(auto it=tasks.begin();it!=tasks.end();){
+        const bool live=workerTaskStartedHere&&(it->state==InstallState::Registered||it->state==InstallState::Installing);
+        const bool complete=it->state==InstallState::Complete&&!missing;
+        if(it->jobId==0&&it->contentId==workerContentId&&!complete&&!live){
+            installLog("Stale worker task removed: task=%d state=%d",it->taskId,int(it->state));
+            for(auto&v:view)if(v.path==it->path){v.state=InstallState::Ready;v.note="Ready to install";}
+            it=tasks.erase(it);dropped=true;
+        }else ++it;
+    }
+    return dropped;
+}
+// Starts a scan of the included worker. The scan branch of loop() queues the result as an install.
+void PackageInstaller::queueWorkerReinstallLocked(){
+    if(!busyPath.empty()||!requests.empty()||batchActive||batchPaused||scanPending||loading){
+        installLog("Worker reinstall skipped: another install is active");return;
+    }
+    scanJob=viewJob=0;scanDir.clear();scanArchivesEnabled=false;scanPending=loading=true;view.clear();viewError.clear();
+    autoWorkerSubmit=true;++version;
+    installLog("Worker reinstall: the included worker is missing; staging it");
+}
+bool PackageInstaller::workerStaged(const std::string& root){return access(workerPath(root).c_str(),F_OK)==0;}
+void PackageInstaller::reinstallWorkerIfMissing(){
+    pthread_mutex_lock(&mutex);
+    if(workerPackages&&backend.checkWorker&&workerStaged(root)){
+        autoWorkerPending=checkWorkerPending=true;pthread_cond_signal(&changed);
+    }
+    pthread_mutex_unlock(&mutex);
+}
 void PackageInstaller::scan(int job){scan(job,defaultDownloadDir(root,job));}
 void PackageInstaller::scan(int job,const std::string&dir,bool extractArchives){pthread_mutex_lock(&mutex);if(batchActive||batchPaused)cancelBatchLocked();scanJob=viewJob=job;scanDir=dir;scanArchivesEnabled=extractArchives;scanPending=loading=true;view.clear();viewError.clear();++version;pthread_cond_signal(&changed);pthread_mutex_unlock(&mutex);}
 void PackageInstaller::submit(const std::string&path){pthread_mutex_lock(&mutex);if(batchActive){viewError="Install all is active. Cancel the remaining packages before installing one separately.";++version;pthread_mutex_unlock(&mutex);return;}for(auto&p:view)if(p.path==path){if(p.state==InstallState::Registering||(p.taskId>=0&&p.state!=InstallState::Error&&p.state!=InstallState::Unavailable)){viewError="Already handed to the system installer. Check PS4 Notifications.";++version;break;}bool duplicate=busyPath==path||std::find_if(requests.begin(),requests.end(),[&](const InstallPackage&r){return r.path==path;})!=requests.end();if(!duplicate){requests.push_back(p);p.state=InstallState::Registering;p.note="Preparing system installation";++version;pthread_cond_signal(&changed);}break;}pthread_mutex_unlock(&mutex);}
 void PackageInstaller::submitAll(int job){
     pthread_mutex_lock(&mutex);
-    if(loading||job<=0||job!=viewJob||batchActive||batchPaused||!busyPath.empty()||!requests.empty()){
+    if(job<=0){pthread_mutex_unlock(&mutex);return;}
+    if(loading||job!=viewJob||batchActive||batchPaused||!busyPath.empty()||!requests.empty()){
         viewError="Wait for the current installation to finish before starting Install all.";++version;
         pthread_mutex_unlock(&mutex);return;
     }
@@ -243,6 +303,7 @@ void PackageInstaller::loop(){for(;;){pthread_mutex_lock(&mutex);if(quitting){pt
         pthread_mutex_lock(&mutex);
         if (ok) {
             workerState = WorkerInstallState::Missing;
+            workerTaskStartedHere = false;
             unlink((root + "/worker-enabled.txt").c_str());
             unlink(workerPath(root).c_str());
             removeWorkerLaunchRecords(root, "");
@@ -281,10 +342,15 @@ void PackageInstaller::loop(){for(;;){pthread_mutex_lock(&mutex);if(quitting){pt
                 updateViewLocked();
             }
         }
+        if (state != WorkerInstallState::Installing && state != WorkerInstallState::Unknown) {
+            if (dropStaleWorkerTasksLocked(state == WorkerInstallState::Missing)) { saveLocked(); updateViewLocked(); }
+        }
+        if (state == WorkerInstallState::Missing && autoWorkerPending) queueWorkerReinstallLocked();
+        autoWorkerPending = false;
         pthread_mutex_unlock(&mutex);
         continue;
     }
-    if(scanPending){int job=scanJob;std::string dir=scanDir;bool extractArchives=scanArchivesEnabled;scanPending=false;pthread_mutex_unlock(&mutex);std::string error;auto found=workerPackages&&job==0&&dir.empty()?prepareWorker(root,error):scanPackages(root,job,dir,error,extractArchives);pthread_mutex_lock(&mutex);if(viewJob==job&&scanDir==dir){
+    if(scanPending){int job=scanJob;std::string dir=scanDir;bool extractArchives=scanArchivesEnabled;scanPending=false;pthread_mutex_unlock(&mutex);std::string error;auto found=workerPackages&&job==0&&dir.empty()?prepareWorker(root,error):scanPackages(root,job,dir,error,extractArchives);pthread_mutex_lock(&mutex);const bool autoSubmit=autoWorkerSubmit;autoWorkerSubmit=false;if(viewJob==job&&scanDir==dir){
         // An explicit worker installation can be repeated after the user removes it in system settings.
         if(job==0&&!found.empty()){
             auto finished=std::remove_if(tasks.begin(),tasks.end(),[&](const InstallPackage& t){
@@ -292,7 +358,12 @@ void PackageInstaller::loop(){for(;;){pthread_mutex_lock(&mutex);if(quitting){pt
             });
             if(finished!=tasks.end()){tasks.erase(finished,tasks.end());saveLocked();}
         }
-        view=found;viewError=error;loading=false;updateViewLocked();}pthread_mutex_unlock(&mutex);continue;}
+        view=found;viewError=error;loading=false;updateViewLocked();
+        if(autoSubmit&&job==0&&!found.empty()&&busyPath.empty()&&requests.empty()&&!batchActive){
+            // Launch-time reinstall: the included worker goes through the same path as a manual install.
+            InstallPackage request=found.front();request.state=InstallState::Registering;request.note="Preparing system installation";
+            requests.push_back(request);installLog("Worker reinstall queued");pthread_cond_signal(&changed);
+        }}pthread_mutex_unlock(&mutex);continue;}
     if(!requests.empty()){
         InstallPackage request=requests.front();requests.erase(requests.begin());std::string path=request.path;busyPath=path;int job=request.jobId;
         pthread_mutex_unlock(&mutex);
@@ -331,7 +402,12 @@ void PackageInstaller::loop(){for(;;){pthread_mutex_lock(&mutex);if(quitting){pt
         pthread_mutex_lock(&mutex);
         if(ok&&!reused){
             pkg.state=InstallState::Registered;pkg.note="Registered with PS4 installer";
+            for(auto it=tasks.begin();it!=tasks.end();){
+                if(it->taskId==pkg.taskId&&it->path!=path&&it->state!=InstallState::Complete&&releaseStaleTask(*it))it=tasks.erase(it);
+                else ++it;
+            }
             tasks.erase(std::remove_if(tasks.begin(),tasks.end(),[&](const InstallPackage&t){return t.path==path;}),tasks.end());tasks.push_back(pkg);
+            if(job==0)workerTaskStartedHere=true;
             saveLocked();
         }
         pthread_mutex_unlock(&mutex);
@@ -339,7 +415,7 @@ void PackageInstaller::loop(){for(;;){pthread_mutex_lock(&mutex);if(quitting){pt
         pthread_mutex_lock(&mutex);
         if(ok){
             if (alreadyComplete && pkg.verifiedWorkerInstall) workerInstallConfirmedThisSession = true;
-            viewError.clear();for(auto&t:tasks)if(t.taskId==pkg.taskId){t.state=alreadyComplete?InstallState::Complete:InstallState::Installing;t.percent=alreadyComplete?100:std::max(-1,std::min(99,pkg.percent));t.note=alreadyComplete?"Installed":"Installing";}saveLocked();
+            viewError.clear();for(auto&t:tasks)if(t.taskId==pkg.taskId&&t.path==path){t.state=alreadyComplete?InstallState::Complete:InstallState::Installing;t.percent=alreadyComplete?100:std::max(-1,std::min(99,pkg.percent));t.note=alreadyComplete?"Installed":"Installing";}saveLocked();
             if(request.batchRequest&&batchActive){
                 if(alreadyComplete){batchWaitingTask=-1;queueNextBatchLocked();}
                 else batchWaitingTask=pkg.taskId;
@@ -364,7 +440,7 @@ void PackageInstaller::loop(){for(;;){pthread_mutex_lock(&mutex);if(quitting){pt
         if(ok)ok=backend.pollTask&&backend.pollTask(t.taskId,percent,complete,error);
         int cleanupJob=0;std::string cleanupPath;bool allowFolderRemoval=false;
         pthread_mutex_lock(&mutex);
-        for(auto&owned:tasks)if(owned.taskId==t.taskId){
+        for(auto&owned:tasks)if(owned.taskId==t.taskId&&owned.path==t.path){
             const bool batchTask=owned.batchRequest;
             // An install the PS4 keeps refusing is ended: nothing else stops the poll.
             owned.pollFailures=ok?0:owned.pollFailures+1;
@@ -418,7 +494,7 @@ void PackageInstaller::loop(){for(;;){pthread_mutex_lock(&mutex);if(quitting){pt
             if(!cleaned){
                 if(cleanupError.empty())cleanupError="Post-install cleanup is unavailable.";
                 pthread_mutex_lock(&mutex);
-                for(auto&owned:tasks)if(owned.taskId==t.taskId){
+                for(auto&owned:tasks)if(owned.taskId==t.taskId&&owned.path==t.path){
                     owned.note="Installed; cleanup failed: "+cleanupError;
                     saveLocked();updateViewLocked();break;
                 }

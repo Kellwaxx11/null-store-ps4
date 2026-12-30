@@ -1090,7 +1090,7 @@ struct StoreState {
                 if (a == UP) installSelected = std::max(0, installSelected - 1);
                 if (a == DOWN) installSelected = std::min(int(packages.size()) - 1, installSelected + 1);
                 if (!installLoading&&installBatch.paused&&a==SEARCH)installContinueRequest=true;
-                else if (!installLoading&&!installBatch.active&&!installBatch.paused&&a==SEARCH)installAllRequest=true;
+                else if (!installLoading&&!installBatch.active&&!installBatch.paused&&installJob>0&&a==SEARCH)installAllRequest=true;
                 else if (installBatch.active&&a==FAVORITE)installCancelRemainingRequest=true;
                 else if (installBatch.paused&&a==FAVORITE)installCancelRemainingRequest=true;
                 else if (a == CONFIRM && !installLoading&&!installBatch.active) installSubmitRequest = true;

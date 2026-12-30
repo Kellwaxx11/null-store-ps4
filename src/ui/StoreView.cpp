@@ -968,7 +968,7 @@ void StoreView::drawInstallPicker(const StoreState& s)
     if(s.installBatch.paused)hints.push_back({{Key::Triangle},tr("Continue with next package")});
     else if(!s.installBatch.active&&!s.installBatch.finished&&!s.installBatch.cancelled)
         hints.push_back({{Key::Cross},tr("Install selected package")});
-    if(!s.installBatch.active&&!s.installBatch.paused&&!s.installBatch.finished&&!s.installBatch.cancelled)
+    if(s.installJob>0&&!s.installBatch.active&&!s.installBatch.paused&&!s.installBatch.finished&&!s.installBatch.cancelled)
         hints.push_back({{Key::Triangle},tr("Install all")});
     if(s.installBatch.active||s.installBatch.paused)hints.push_back({{Key::Square},tr("Cancel remaining")});
     if(s.installJob>0&&!s.installLoading&&!s.installBatch.active&&!s.installBatch.paused)

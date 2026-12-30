@@ -231,6 +231,14 @@ bool Application::frame()
         NS_LOG_INFO("Starting catalogue refresh after first frame");
         refresh_->start();
     }
+    if (splashHidden_ && !workerStartupChecked_) {
+        // A worker installed by this store before is reinstalled when it is missing, without opening the menu.
+        workerStartupChecked_ = true;
+        if (PackageInstaller::workerStaged(data_)) {
+            if (!installerReady_) installerReady_ = installer_->start();
+            if (installerReady_) installer_->reinstallWorkerIfMissing();
+        }
+    }
     if (textInput_.isOpen()) {
         pad_.ignoreUntilReleased();
     }

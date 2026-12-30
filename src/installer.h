@@ -40,8 +40,17 @@ class PackageInstaller {
     std::string removalError;
     bool checkWorkerPending = false;
     WorkerInstallState workerState = WorkerInstallState::Unchecked;
+    // True once this process registered a worker task. Worker rows loaded from disk are not live until then.
+    bool workerTaskStartedHere = false;
+    // Set by reinstallWorkerIfMissing(): queue the included worker when the check finds it missing.
+    bool autoWorkerPending = false, autoWorkerSubmit = false;
     static void* entry(void*);void loop();bool saveLocked();void updateViewLocked();bool queueNextBatchLocked();void cancelBatchLocked();
+    void claimTaskIdsLocked();bool dropStaleWorkerTasksLocked(bool missing);void queueWorkerReinstallLocked();
 public:
+    // True when the included worker was installed by this store before (its staged copy is kept until removal).
+    static bool workerStaged(const std::string& root);
+    // Installs the included worker again if the check finds it missing. Used at launch.
+    void reinstallWorkerIfMissing();
     void checkWorker();
     WorkerInstallState workerInstallState();
     bool canRemoveWorker(std::string& error);

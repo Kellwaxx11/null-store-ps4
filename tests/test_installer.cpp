@@ -137,6 +137,95 @@ int main(){char dir[]="/tmp/portal-installer-tests-XXXXXX";assert(mkdtemp(dir));
         assert(finished);
         std::lock_guard<std::mutex> lock(batchMutex);assert(batchOrder.size()==1&&batchOrder[0]=="b-next.pkg");
     }
+    {
+        // A worker row and a game row can hold the same BGFT task ID after the PS4 hands the ID out again.
+        auto workerRowFor=[](const std::string& dir){return std::string("0\t")+dir+"/bundled-download-worker-1.1.pkg\tNULL_store Download Worker\tIV0000-NULL00003_00-NULLSTOREWORKER0\t4096\t296\t3\t-1\tInstalling\n";};
+        const auto staleRoot=root+"/stale";
+        mkdir(staleRoot.c_str(),0700);mkdir((staleRoot+"/downloads").c_str(),0700);mkdir((staleRoot+"/downloads/8").c_str(),0700);
+        putPackage(staleRoot+"/downloads/8","base.pkg","IV0000-GAME00008_00-GAMEBASE00000000",0x1b);
+        const std::string gameRow="8\t"+staleRoot+"/downloads/8/base.pkg\tbase.pkg\tIV0000-GAME00008_00-GAMEBASE00000000\t4096\t296\t3\t-1\tInstalling\n";
+        assert(saveQueue(staleRoot+"/installs.tsv",workerRowFor(staleRoot)+gameRow));
+        InstallBackend idBackend={
+            [](const InstallPackage&,int&,std::string&){return false;},
+            [](int,std::string&){return true;},
+            [](int id,int& percent,bool& complete,std::string&){percent=100;complete=id==296;return true;}
+        };
+        {
+            // The older worker row is dropped; the game keeps task 296 and its poll completes the game, not the worker.
+            PackageInstaller installer(staleRoot,idBackend);assert(installer.start());
+            std::string saved;
+            for(int i=0;i<300;i++){saved=loadQueue(staleRoot+"/installs.tsv");if(saved.find("\t296\t4\t100\t")!=std::string::npos)break;pauseMs(10);}
+            assert(saved.find("\t296\t4\t100\t")!=std::string::npos);
+            assert(saved.find("NULL00003")==std::string::npos);
+        }
+        // A saved worker row is stale once the PS4 reports no worker: the check removes it.
+        const auto missingRoot=root+"/stale-missing";
+        mkdir(missingRoot.c_str(),0700);
+        assert(saveQueue(missingRoot+"/installs.tsv",workerRowFor(missingRoot)));
+        InstallBackend missingBackend={
+            [](const InstallPackage&,int&,std::string&){return false;},
+            [](int,std::string&){return true;},
+            [](int,int& percent,bool& complete,std::string&){percent=-1;complete=false;return true;}
+        };
+        missingBackend.checkWorker=[](){return WorkerInstallState::Missing;};
+        {
+            PackageInstaller installer(missingRoot,missingBackend);assert(installer.start());
+            installer.checkWorker();
+            std::string saved=loadQueue(missingRoot+"/installs.tsv");
+            for(int i=0;i<300&&saved.find("NULL00003")!=std::string::npos;i++){pauseMs(10);saved=loadQueue(missingRoot+"/installs.tsv");}
+            assert(saved.find("NULL00003")==std::string::npos);
+            assert(installer.workerInstallState()==WorkerInstallState::Missing);
+        }
+        // A worker installed before (its staged copy is kept) is installed again at launch when it is missing.
+        const auto autoRoot=root+"/stale-auto";
+        mkdir(autoRoot.c_str(),0700);
+        const auto noneRoot=root+"/stale-none";
+        mkdir(noneRoot.c_str(),0700);
+        {
+            static std::atomic<int> autoRegistered(0);
+            char previousDirectory[4096];
+            assert(getcwd(previousDirectory,sizeof previousDirectory));
+            assert(chdir(autoRoot.c_str())==0);
+            assert(mkdir("assets",0700)==0 && mkdir("assets/worker",0700)==0);
+            auto fixture=package();
+            fixture.replace(0x40,36,"IV0000-NULL00003_00-NULLSTOREWORKER0");
+            assert(writeFile("assets/worker/download-worker.pkg",fixture));
+            assert(durableReplace(autoRoot+"/bundled-download-worker-1.1.pkg",fixture));
+            InstallBackend autoBackend={
+                [](const InstallPackage& p,int& id,std::string&){assert(p.jobId==0&&p.contentId=="IV0000-NULL00003_00-NULLSTOREWORKER0");id=44;++autoRegistered;return true;},
+                [](int id,std::string&){return id==44;},
+                [](int id,int& percent,bool& complete,std::string&){percent=100;complete=id==44;return id==44;}
+            };
+            autoBackend.checkWorker=[](){return WorkerInstallState::Missing;};
+            {
+                PackageInstaller installer(autoRoot,autoBackend);assert(installer.start());
+                installer.reinstallWorkerIfMissing();
+                std::string saved;
+                for(int i=0;i<500;i++){saved=loadQueue(autoRoot+"/installs.tsv");if(saved.find("\t44\t4\t100\t")!=std::string::npos)break;pauseMs(10);}
+                assert(autoRegistered==1&&saved.find("\t44\t4\t100\t")!=std::string::npos);
+                // The Install all key does nothing for the worker: no banner, no batch.
+                uint64_t version=0;std::vector<InstallPackage> view;bool loading=false;std::string shown;InstallBatchProgress batch;
+                installer.snapshot(version,view,loading,shown,&batch);
+                installer.submitAll(0);
+                assert(!installer.snapshot(version,view,loading,shown,&batch)&&shown.empty()&&!batch.active);
+            }
+            assert(chdir(previousDirectory)==0);
+            {
+                // No staged copy: the store never installed the worker, so nothing is installed at launch.
+                PackageInstaller idle(noneRoot,autoBackend);assert(idle.start());
+                idle.reinstallWorkerIfMissing();
+                pauseMs(100);
+                assert(autoRegistered==1);
+            }
+            unlink((autoRoot+"/assets/worker/download-worker.pkg").c_str());rmdir((autoRoot+"/assets/worker").c_str());rmdir((autoRoot+"/assets").c_str());
+            unlink((autoRoot+"/bundled-download-worker-1.1.pkg").c_str());
+        }
+        for(const auto& file:std::vector<std::string>{staleRoot+"/installs.tsv",staleRoot+"/installs.tsv.bak",staleRoot+"/downloads/8/base.pkg",staleRoot+"/bundled-download-worker-1.1.pkg",
+                                                       missingRoot+"/installs.tsv",missingRoot+"/installs.tsv.bak",autoRoot+"/installs.tsv",autoRoot+"/installs.tsv.bak",noneRoot+"/installs.tsv"})
+            unlink(file.c_str());
+        rmdir((staleRoot+"/downloads/8").c_str());rmdir((staleRoot+"/downloads").c_str());rmdir(staleRoot.c_str());
+        rmdir(missingRoot.c_str());rmdir(autoRoot.c_str());rmdir(noneRoot.c_str());
+    }
     for (const char* name : {"z-base-two.pkg","b-base-one.pkg","a-patch-two.pkg","z-patch-one.pkg","a-extra.pkg"})
         unlink((batchDir+"/"+name).c_str());
     unlink((retryDir+"/a-first.pkg").c_str());unlink((retryDir+"/b-next.pkg").c_str());
