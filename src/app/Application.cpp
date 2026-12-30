@@ -233,15 +233,11 @@ bool Application::frame()
         refresh_->start();
     }
     if (splashHidden_ && !workerStartupChecked_) {
-        // A worker installed by this store before is reinstalled when it is missing, and updated when it
-        // differs from this store's build, without opening the menu.
+        // A worker installed by this store before is reinstalled when it is missing, without opening the menu.
         workerStartupChecked_ = true;
         if (PackageInstaller::workerStaged(data_)) {
             if (!installerReady_) installerReady_ = installer_->start();
-            if (installerReady_) {
-                installer_->reinstallWorkerIfMissing();
-                installer_->requestWorkerUpdateCheck();
-            }
+            if (installerReady_) installer_->reinstallWorkerIfMissing();
         }
     }
     if (textInput_.isOpen()) {
@@ -418,21 +414,6 @@ void Application::handleRequests()
             ui.workerRemovalBusy = true;
             workerStopDeadline_ = sceKernelGetProcessTime() + 30000000;
             ui.notice = "Stopping the worker and returning downloads to the store…";
-        }
-    }
-    if (installerReady_ && !workerUpdateStarted_ && downloads_->workerStatusKnown() && installer_->takeWorkerUpdate()) {
-        // A store update brought another worker build. It is replaced once per launch, and only while it is not running.
-        workerUpdateStarted_ = true;
-        bool running = false, verified = false;
-        downloads_->workerStatus(running, verified);
-        if (running) {
-            NS_LOG_INFO("Worker update postponed: the installed worker is still running");
-        } else if (!ui.workerRemovalBusy && installer_->canRemoveWorker(ui.notice) && downloads_->stopForRemoval(ui.notice)) {
-            NS_LOG_INFO("Updating the download worker to this store's build");
-            reinstallAfterRemoval_ = autoWorkerUpdate_ = true;
-            ui.workerRemovalBusy = true;
-            workerStopDeadline_ = sceKernelGetProcessTime() + 30000000;
-            ui.notice = "Updating the download worker to match this store…";
         }
     }
     if (ui.stopWorker) { ui.stopWorker = false; downloads_->stopService(); }
@@ -692,15 +673,8 @@ void Application::syncWorkers()
             ui.notice = "Could not return downloads to the store. Worker removal cancelled.";
         } else if (installer_->takeWorkerRemoval(error)) {
             ui.workerRemovalBusy = false;
-            const bool updating = autoWorkerUpdate_ && error.empty();
-            if (error.empty() && reinstallAfterRemoval_) {
-                if (updating) installer_->reinstallWorkerAfterRemoval();
-                else ui.openWorkerInstaller();
-            }
-            reinstallAfterRemoval_ = autoWorkerUpdate_ = false;
-            ui.notice = !error.empty() ? error :
-                updating ? "Installing the updated download worker…" :
-                "Download worker removed. Downloads continue while the store is open.";
+            if (error.empty() && reinstallAfterRemoval_) ui.openWorkerInstaller();
+            ui.notice = error.empty() ? "Download worker removed. Downloads continue while the store is open." : error;
         }
     }
     if (installerReady_) installer_->snapshot(installVersion_, ui.packages, ui.installLoading, ui.installError,&ui.installBatch);
