@@ -190,6 +190,8 @@ struct StoreState {
     bool confirmWorkerRemoval = false, uninstallWorker = false, workerRemovalBusy = false;
     bool workerMenu = false, removeMenu = false, removeFiles = false;
     bool startWorker = false, stopWorker = false, probeTorrent = false;
+    // Circle on the main screen: the exit menu, and the requests it makes of the application.
+    bool exitMenu = false, exitRequest = false, minimizeRequest = false, quitRequest = false, stopAndQuitRequest = false;
     bool workerRunning = false, workerStarting = false, reinstallWorker = false;
     WorkerAction confirmedWorkerAction = WorkerAction::Uninstall;
     WorkerInstallState workerInstall = WorkerInstallState::Unchecked;
@@ -517,7 +519,7 @@ struct StoreState {
     // Any dialog is open: the controller talks to it, not to the screen below.
     bool dialogOpen() const
     {
-        return workerStarting || confirmWorkerRemoval || removeMenu || workerMenu || settings || torrentSettings || archiveChooser || sourceFilterPicker || sortPicker || debridPicker || downloadLocationPicker || installPicker || trailerOpen || screenshotOpen || versionPicker ||
+        return workerStarting || exitMenu || confirmWorkerRemoval || removeMenu || workerMenu || settings || torrentSettings || archiveChooser || sourceFilterPicker || sortPicker || debridPicker || downloadLocationPicker || installPicker || trailerOpen || screenshotOpen || versionPicker ||
                sourcePicker || keyboard;
     }
 
@@ -825,6 +827,18 @@ struct StoreState {
             return;
         }
 
+        if (exitMenu) {
+            if (a == UP) menuChoice = std::max(0, menuChoice - 1);
+            if (a == DOWN) menuChoice = std::min(3, menuChoice + 1);
+            if (a == BACK) { exitMenu = false; return; }
+            if (a == CONFIRM) {
+                exitMenu = false;
+                if (menuChoice == 0) minimizeRequest = true;
+                else if (menuChoice == 1) quitRequest = true;
+                else if (menuChoice == 2) stopAndQuitRequest = true;
+            }
+            return;
+        }
         // The dialogs of Settings: closing one goes back to Settings.
         if (confirmWorkerRemoval) {
             if (a == UP || a == DOWN) menuChoice = 1 - menuChoice;
@@ -1182,10 +1196,12 @@ struct StoreState {
                 keyboard = false;
             } else if (detail) {
                 detail = false;
-            } else {
+            } else if (!query.empty() || tab != TAB_ALL) {
                 query.clear();
                 tab = TAB_ALL;
                 filter();
+            } else {
+                exitRequest = true; // main screen: the application minimizes, or opens the exit menu
             }
             return;
         }

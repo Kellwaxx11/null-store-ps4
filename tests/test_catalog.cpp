@@ -328,5 +328,15 @@ int main(){
     ui.jobs.clear();ui.hideDeletedJobs();assert(ui.deletingJobs.empty());
     ui.action(BACK);assert(ui.tab==TAB_ALL);ui.action(TAB_NEXT);assert(ui.tab==TAB_FAVORITES&&ui.visible.empty());ui.action(TAB_PREV);assert(ui.tab==TAB_ALL);ui.action(SORT);assert(ui.sort==1);for(int i=0;i<3;++i)ui.action(SORT);assert(ui.sort==0);
     remove("build/test-data/settings.txt");remove("build/test-data/settings.txt.tmp");remove("build/test-data/debrid-keys.txt");
+    // Circle on the main screen: first back to All games, then the exit menu; its choices are reported to the application.
+    ui.keyboard=false;ui.detail=false;ui.query.clear();ui.tab=TAB_ALL;ui.exitMenu=false;ui.exitRequest=false;
+    ui.action(BACK);assert(ui.exitRequest&&!ui.exitMenu);
+    ui.exitRequest=false;ui.tab=TAB_FAVORITES;ui.action(BACK);assert(ui.tab==TAB_ALL&&!ui.exitRequest);
+    ui.action(BACK);assert(ui.exitRequest);ui.exitRequest=false;
+    ui.exitMenu=true;ui.menuChoice=0;ui.action(CONFIRM);assert(ui.minimizeRequest&&!ui.exitMenu&&!ui.quitRequest);ui.minimizeRequest=false;
+    ui.exitMenu=true;ui.menuChoice=0;ui.action(DOWN);assert(ui.menuChoice==1);ui.action(CONFIRM);assert(ui.quitRequest&&!ui.exitMenu);ui.quitRequest=false;
+    ui.exitMenu=true;ui.menuChoice=0;ui.action(DOWN);ui.action(DOWN);ui.action(CONFIRM);assert(ui.stopAndQuitRequest&&!ui.exitMenu);ui.stopAndQuitRequest=false;
+    ui.exitMenu=true;ui.menuChoice=0;ui.action(DOWN);ui.action(DOWN);ui.action(DOWN);ui.action(DOWN);assert(ui.menuChoice==3);ui.action(CONFIRM);assert(!ui.exitMenu&&!ui.quitRequest&&!ui.minimizeRequest&&!ui.stopAndQuitRequest);
+    ui.exitMenu=true;ui.action(BACK);assert(!ui.exitMenu&&!ui.quitRequest&&!ui.minimizeRequest);
     std::cout<<"Catalog parser, round trip, source restriction, settings, search, navigation, sorting and the download queue passed ("<<games.size()<<" games).\n";
 }

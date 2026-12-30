@@ -72,6 +72,8 @@ private:
     bool resumeAttempted_ = false;
     uint64_t workerStopDeadline_ = 0, nextWorkerCheck_ = 0;
     bool reinstallAfterRemoval_ = false, workerMenuWasBusy_ = false;
+    bool quitRequested_ = false, quitAfterWorkerStop_ = false;
+    uint64_t quitDeadline_ = 0;
     bool installerReady_ = false;
     bool workerStartupChecked_ = false;
     bool archiveExtractorReady_ = false;

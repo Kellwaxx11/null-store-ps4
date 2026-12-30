@@ -213,7 +213,7 @@ int Application::run()
     // The application paces its own frames (see GLContextPs4.cpp).
     uint64_t deadline = sceKernelGetProcessTime() + kFrameMicros;
     for (;;) {
-        if (!frame()) return 1;
+        if (!frame()) return quitRequested_ ? 0 : 1;
         const uint64_t now = sceKernelGetProcessTime();
         if (now < deadline) {
             sceKernelUsleep(static_cast<unsigned int>(deadline - now));
@@ -224,8 +224,12 @@ int Application::run()
     }
 }
 
+// Minimizes the store the way the PS button does: the window is hidden and NULL_store keeps running.
+extern "C" int applicationHideMainWindow(void) __asm__("sceSystemServiceHideMainWindow");
+
 bool Application::frame()
 {
+    if (quitRequested_) return false;
     if (splashHidden_ && !catalogueRefreshStarted_) {
         catalogueRefreshStarted_ = true;
         NS_LOG_INFO("Starting catalogue refresh after first frame");
@@ -416,6 +420,40 @@ void Application::handleRequests()
         }
     }
     if (ui.stopWorker) { ui.stopWorker = false; downloads_->stopService(); }
+    if (ui.exitRequest) {
+        ui.exitRequest = false;
+        bool running = false, verified = false;
+        downloads_->workerStatus(running, verified);
+        if (running) {
+            ui.exitMenu = true; // the worker is downloading: let the user choose
+            ui.menuChoice = 0;
+        } else {
+            NS_LOG_INFO("Minimizing NULL_store (no background worker running)");
+            applicationHideMainWindow();
+        }
+    }
+    if (ui.minimizeRequest) {
+        ui.minimizeRequest = false;
+        NS_LOG_INFO("Minimizing NULL_store from the exit menu");
+        applicationHideMainWindow();
+    }
+    if (ui.quitRequest) {
+        ui.quitRequest = false;
+        NS_LOG_INFO("Exiting NULL_store; the background worker keeps running if it was started");
+        quitRequested_ = true;
+    }
+    if (ui.stopAndQuitRequest) {
+        ui.stopAndQuitRequest = false;
+        NS_LOG_INFO("Stopping the background worker before exiting NULL_store");
+        downloads_->stopService();
+        quitAfterWorkerStop_ = true;
+        quitDeadline_ = sceKernelGetProcessTime() + 15000000;
+    }
+    if (quitAfterWorkerStop_) {
+        bool running = false, verified = false;
+        downloads_->workerStatus(running, verified);
+        if (!running || sceKernelGetProcessTime() >= quitDeadline_) quitRequested_ = true;
+    }
     if (ui.probeTorrent) {
         ui.probeTorrent = false;
         Game game;

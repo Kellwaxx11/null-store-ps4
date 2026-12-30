@@ -157,7 +157,7 @@ void StoreView::draw(StoreState& s, float dt, const Texture* trailerFrame, Trail
     }
 
     // Dialogs fade in; the one open is told apart by its flag.
-    const unsigned open = (s.confirmWorkerRemoval ? 512u : s.workerMenu || s.removeMenu ? 256u : 0u) | (s.sourcePicker ? 1u : 0u) | (s.keyboard ? 2u : 0u) | (s.installPicker ? 4u : 0u) |
+    const unsigned open = (s.exitMenu ? 65536u : 0u) | (s.confirmWorkerRemoval ? 512u : s.workerMenu || s.removeMenu ? 256u : 0u) | (s.sourcePicker ? 1u : 0u) | (s.keyboard ? 2u : 0u) | (s.installPicker ? 4u : 0u) |
                           (s.settings ? 8u : 0u) | (s.downloadLocationPicker ? 16u : 0u) |
                           (s.sourceFilterPicker ? 32u : 0u) | (s.sortPicker ? 64u : 0u) | (s.debridPicker ? 128u : 0u) | (s.torrentSettings ? 16384u : 0u) |
                           (s.trailerOpen ? 2048u : 0u) | (s.screenshotOpen ? 4096u : 0u) | (s.versionPicker ? 8192u : 0u) |
@@ -171,7 +171,17 @@ void StoreView::draw(StoreState& s, float dt, const Texture* trailerFrame, Trail
     if (open) {
         r_.rect(box(0, 0, kScreenW, kScreenH), kScrim.withAlpha(kScrim.a * shown));
         r_.pushOpacity(shown);
-        if (s.confirmWorkerRemoval) {
+        if (s.exitMenu) {
+            const Rect frame = dialog(1000, 500, "Exit NULL_store?");
+            r_.textFit(s.workerRunning ? "The background worker keeps downloading after NULL_store closes." :
+                       "Downloads in NULL_store pause when it closes.",
+                       frame.x + 56, frame.y + 145, kFontBody, kDim, frame.w - 112);
+            option(box(frame.x + 56, frame.y + 195, frame.w - 112, 58), "Minimize (keep running)", kFontBody, s.menuChoice == 0);
+            option(box(frame.x + 56, frame.y + 265, frame.w - 112, 58), "Exit NULL_store", kFontBody, s.menuChoice == 1);
+            option(box(frame.x + 56, frame.y + 335, frame.w - 112, 58), "Stop worker and exit", kFontBody, s.menuChoice == 2);
+            option(box(frame.x + 56, frame.y + 405, frame.w - 112, 58), tr("Cancel"), kFontBody, s.menuChoice == 3);
+            dialogHints(frame, {{{Key::Cross}, tr("Select")}, {{Key::Circle}, tr("Back")}});
+        } else if (s.confirmWorkerRemoval) {
             const bool uninstall = s.confirmedWorkerAction == WorkerAction::Uninstall;
             const Rect frame = dialog(1000, 500, uninstall ? "Uninstall download worker?" :
                                       s.confirmedWorkerAction == WorkerAction::Reinstall ?
