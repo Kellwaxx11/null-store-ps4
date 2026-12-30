@@ -26,8 +26,10 @@ with tempfile.TemporaryDirectory(dir=root / 'build') as scratch:
         shutil.copyfile(root / source, target)
     builder.ROOT = stage
     builder.CID = 'IV0000-NULL00003_00-NULLSTOREWORKER0'
-    # gde, not gdd: the PS4 lists gde applications under Settings > Applications, so the worker can be
-    # removed there. Changing this changes the worker build ID, so the old install is replaced.
-    builder.sfo(title='NULL_store Download Worker (manage in Downloads)', title_id='NULL00003', category='gde')
+    # gdd, as the rooted service: the worker must be able to bind its local listener, which the
+    # gde (ordinary app) category refused with EACCES on console. Removal goes through the
+    # Downloads menu (sceAppInstUtilAppUnInstall), not Settings > Applications.
+    # Changing this changes the worker build ID, so the old install is replaced.
+    builder.sfo(title='NULL_store Download Worker (manage in Downloads)', title_id='NULL00003', category='gdd')
     builder.gp4()
     builder.build_package(stage / 'pkg.gp4', root / 'build', tool)
