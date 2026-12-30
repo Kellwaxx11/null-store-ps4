@@ -517,7 +517,7 @@ struct StoreState {
     // Any dialog is open: the controller talks to it, not to the screen below.
     bool dialogOpen() const
     {
-        return workerStarting || confirmWorkerRemoval || removeMenu || workerMenu || settings || torrentSettings || archiveChooser || sourceFilterPicker || sortPicker || debridPicker || downloadLocationPicker || installPicker || trailerOpen || screenshotOpen || versionPicker ||
+        return confirmWorkerRemoval || removeMenu || workerMenu || settings || torrentSettings || archiveChooser || sourceFilterPicker || sortPicker || debridPicker || downloadLocationPicker || installPicker || trailerOpen || screenshotOpen || versionPicker ||
                sourcePicker || keyboard;
     }
 
@@ -797,7 +797,7 @@ struct StoreState {
 
     void action(Action a)
     {
-        if (workerStarting || startWorker) return;
+        if (startWorker) return;
         dirty = true;
         notice.clear();
         if (trailerOpen) {

@@ -3,6 +3,7 @@
 #include "worker_launch_attempt.h"
 
 #include <cassert>
+#include <ctime>
 #include <cstdio>
 #include <cstdlib>
 #include <fcntl.h>
@@ -43,6 +44,14 @@ int main() {
 
     // A missing folder is not an error.
     removeWorkerLaunchRecords(root + "/missing", "");
+
+    // A record blocks while its start may still be running, and expires after the age limit.
+    touch(current);
+    const time_t written = [&] { struct stat info {}; assert(stat(current.c_str(), &info) == 0); return info.st_mtime; }();
+    assert(!workerLaunchRecordStale(current, 120, written + 119));
+    assert(workerLaunchRecordStale(current, 120, written + 120));
+    assert(!workerLaunchRecordStale(root + "/missing.pending", 120, written + 1000));
+    unlink(current.c_str());
 
     unlink(other.c_str());
     unlink(lookalike.c_str());

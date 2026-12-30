@@ -65,9 +65,13 @@ bool portalStartPackagedWorker(std::string& error) {
         const std::string root = nullStoreDataRoot();
         attempt = root + "/worker-launch-" + expected + ".pending";
         if (access(attempt.c_str(), F_OK) == 0) {
-            error = "This worker's previous start failed or was interrupted. Keep NULL_store open to download.";
-            serviceSetupLog(false, "Worker launch blocked by previous start record");
-            return false;
+            if (!workerLaunchRecordStale(attempt, 120, time(nullptr))) {
+                error = "This worker's previous start failed or was interrupted. Keep NULL_store open to download.";
+                serviceSetupLog(false, "Worker launch blocked by previous start record");
+                return false;
+            }
+            serviceSetupLog(false, "Removing stale worker start record");
+            unlink(attempt.c_str());
         }
         if (!ps4WorkerInstallVerified()) {
             error = "The installed worker could not be verified. Keep NULL_store open to download.";

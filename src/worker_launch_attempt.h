@@ -2,8 +2,10 @@
 
 #include <cerrno>
 #include <cstring>
+#include <ctime>
 #include <dirent.h>
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <string>
 
@@ -24,6 +26,14 @@ inline void removeWorkerLaunchRecords(const std::string& root, const std::string
         unlink(path.c_str());
     }
     closedir(dir);
+}
+
+// A start record older than `maxAge` seconds belongs to a start that has already ended
+// (the worker never answered), so it no longer blocks a new attempt.
+inline bool workerLaunchRecordStale(const std::string& path, time_t maxAge, time_t now) {
+    struct stat info {};
+    if (stat(path.c_str(), &info) != 0) return false;
+    return now - info.st_mtime >= maxAge;
 }
 
 inline bool recordWorkerLaunch(const std::string& root, const std::string& path, std::string& error) {
