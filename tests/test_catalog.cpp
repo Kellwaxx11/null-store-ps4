@@ -314,8 +314,14 @@ int main(){
     assert(ui.uninstallWorker&&!ui.reinstallWorker&&!ui.confirmWorkerRemoval);ui.uninstallWorker=false;
     ui.updateWorkerOptions(WorkerInstallState::Different, false);
     ui.action(MANAGE);assert(ui.workerActions.front()==WorkerAction::Replace);ui.action(BACK);
+    // Installed but not verified after a restart: Start is offered first, and Stop replaces it while running.
     ui.updateWorkerOptions(WorkerInstallState::Installed, false);
+    assert(ui.workerActions.front()==WorkerAction::Start);
+    assert(std::find(ui.workerActions.begin(), ui.workerActions.end(), WorkerAction::Replace)!=ui.workerActions.end());
+    ui.updateWorkerOptions(WorkerInstallState::Installed, true);
     assert(std::find(ui.workerActions.begin(), ui.workerActions.end(), WorkerAction::Start)==ui.workerActions.end());
+    assert(ui.workerActions.front()==WorkerAction::Stop);
+    ui.updateWorkerOptions(WorkerInstallState::Installed, false);
     ui.workerStarting=true;
     ui.action(TAB_NEXT);ui.action(MANAGE);ui.action(CONFIRM);
     assert(ui.tab==TAB_DOWNLOADS&&!ui.workerMenu&&!ui.startWorker);

@@ -211,6 +211,8 @@ struct StoreState {
                 workerActions.push_back(WorkerAction::Reinstall);
                 workerActions.push_back(WorkerAction::Uninstall);
             } else if (installed == WorkerInstallState::Installed || installed == WorkerInstallState::Different) {
+                // Installed but not verified after a restart: the store still offers Start, as for a Current worker.
+                if (!running && installed == WorkerInstallState::Installed) workerActions.push_back(WorkerAction::Start);
                 workerActions.push_back(WorkerAction::Replace);
                 workerActions.push_back(WorkerAction::Uninstall);
             } else if (!running && installed == WorkerInstallState::Missing) {
