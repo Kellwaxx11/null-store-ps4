@@ -75,7 +75,8 @@ private:
     bool quitRequested_ = false, quitAfterWorkerStop_ = false;
     uint64_t quitDeadline_ = 0;
     bool installerReady_ = false;
-    bool workerStartupChecked_ = false;
+    bool uninstallWaiting_ = false;
+    uint64_t uninstallDeadline_ = 0, nextUninstallCheck_ = 0;
     bool archiveExtractorReady_ = false;
     std::set<int> archiveScanNotified_;
     bool keyboardFallback_ = false;

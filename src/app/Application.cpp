@@ -232,14 +232,6 @@ bool Application::frame()
         NS_LOG_INFO("Starting catalogue refresh after first frame");
         refresh_->start();
     }
-    if (splashHidden_ && !workerStartupChecked_) {
-        // A worker installed by this store before is reinstalled when it is missing, without opening the menu.
-        workerStartupChecked_ = true;
-        if (PackageInstaller::workerStaged(data_)) {
-            if (!installerReady_) installerReady_ = installer_->start();
-            if (installerReady_) installer_->reinstallWorkerIfMissing();
-        }
-    }
     if (textInput_.isOpen()) {
         pad_.ignoreUntilReleased();
     }
@@ -405,10 +397,30 @@ void Application::handleRequests()
             ui.notice = "Could not start the download controller. Reopen NULL_store to retry.";
         }
     }
+    if (uninstallWaiting_) {
+        // Removal waits while the system reports the worker as installing, and is retried once that ends.
+        const uint64_t now = sceKernelGetProcessTime();
+        if (installer_->workerInstallState() != WorkerInstallState::Installing) {
+            uninstallWaiting_ = false;
+            ui.uninstallWorker = true;
+        } else if (now >= uninstallDeadline_) {
+            uninstallWaiting_ = false;
+            ui.notice = "The worker is still installing. Try removing it again when the install finishes.";
+        } else if (now >= nextUninstallCheck_) {
+            nextUninstallCheck_ = now + 2000000;
+            installer_->checkWorker();
+        }
+    }
     if (ui.uninstallWorker) {
         ui.uninstallWorker = false;
         if (!installerReady_) installerReady_ = installer_->start();
         if (!installerReady_ || !downloadsReady_) ui.notice = "Download or installer thread unavailable. Reopen the store.";
+        else if (installer_->workerInstallState() == WorkerInstallState::Installing) {
+            uninstallWaiting_ = true;
+            uninstallDeadline_ = sceKernelGetProcessTime() + 120000000;
+            nextUninstallCheck_ = 0;
+            ui.notice = "Waiting for the worker installation to finish before removing it…";
+        }
         else if (installer_->canRemoveWorker(ui.notice) && downloads_->stopForRemoval(ui.notice)) {
             reinstallAfterRemoval_ = ui.reinstallWorker;
             ui.workerRemovalBusy = true;
