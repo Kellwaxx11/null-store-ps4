@@ -225,7 +225,18 @@ int Application::run()
 }
 
 // Minimizes the store the way the PS button does: the window is hidden and NULL_store keeps running.
-extern "C" int applicationHideMainWindow(void) __asm__("sceSystemServiceHideMainWindow");
+// The symbol is weak so that a system library without it still links; the store then logs it and stays open.
+extern "C" int applicationHideMainWindow(void) __asm__("sceSystemServiceHideMainWindow") __attribute__((weak));
+
+static void minimizeStore()
+{
+    if (!applicationHideMainWindow) {
+        NS_LOG_INFO("Minimize unavailable: sceSystemServiceHideMainWindow is not exported by this system");
+        return;
+    }
+    const int result = applicationHideMainWindow();
+    NS_LOG_INFO("sceSystemServiceHideMainWindow => 0x%08X", static_cast<unsigned>(result));
+}
 
 bool Application::frame()
 {
@@ -429,13 +440,13 @@ void Application::handleRequests()
             ui.menuChoice = 0;
         } else {
             NS_LOG_INFO("Minimizing NULL_store (no background worker running)");
-            applicationHideMainWindow();
+            minimizeStore();
         }
     }
     if (ui.minimizeRequest) {
         ui.minimizeRequest = false;
         NS_LOG_INFO("Minimizing NULL_store from the exit menu");
-        applicationHideMainWindow();
+        minimizeStore();
     }
     if (ui.quitRequest) {
         ui.quitRequest = false;
