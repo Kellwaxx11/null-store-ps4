@@ -109,7 +109,7 @@ TORRENT_SRC_PS4 := $(filter-out src/torrent/platform_posix.c,$(TORRENT_SRC))
 TORRENT_SRC_HOST := $(filter-out src/torrent/platform_ps4.c,$(TORRENT_SRC))
 SETUP_SRC := src/service_installer.cpp src/installer.cpp src/installer_ps4.cpp src/packaged_worker_launch.cpp src/service_protocol.cpp src/network_ps4.cpp
 DAEMON_SRC := src/worker_entry.cpp src/service_main.cpp src/service_server.cpp src/network_ps4.cpp src/service_log.cpp src/core/Log.cpp
-DAEMON_SRC += src/installer_ps4.cpp
+DAEMON_SRC += src/installer_ps4.cpp src/worker_privileges.cpp
 # The socket transport stays linked for catalog and Debrid API requests;
 # Debrid file transfers use libSceHttp/libSceSsl in src/network_ps4.cpp.
 # BearSSL and the net/Socket helpers are vendored under third_party/.

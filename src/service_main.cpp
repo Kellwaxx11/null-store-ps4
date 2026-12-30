@@ -17,6 +17,7 @@ int main(int argc,char**argv){if(argc<2)return 1;return runPortalService(argv[1]
 #include <sys/stat.h>
 #ifdef NULLSTORE_PACKAGED_WORKER
 #include "worker_entry.h"
+#include "worker_privileges.h"
 #else
 static void serviceEarlyStartup() __attribute__((constructor));
 static void serviceEarlyStartup(){serviceLogReopen();serviceLogInstallCrashHandlers();serviceLog("early constructor reached; entering C++ runtime, pid=%d uid=%d",getpid(),getuid());}
@@ -33,6 +34,12 @@ int main(){
     if(atexit(serviceAtExit)!=0)serviceLog("could not register C runtime exit marker");
 #ifdef NULLSTORE_PACKAGED_WORKER
     serviceLog("Packaged worker started by request from the Downloads menu or service setup");
+    {
+        // Without this the local listener is refused (EACCES) and the store never reaches the worker.
+        std::string grantError;
+        const bool granted = workerGrantPrivileges(grantError);
+        serviceLog("worker permission grant result=%d uid=%d error=%s", granted ? 1 : 0, getuid(), grantError.c_str());
+    }
 #else
     std::string error;
     serviceLog("permission elevation begin");
