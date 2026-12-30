@@ -35,7 +35,7 @@ int main() {
     char* prefixed[] = { executable, expected, nullptr };
     assert(workerEntry(1, launch) == 17);
     assert(workerEntry(2, prefixed) == 17);
-    assert(starts == 2 && exits == 6);
+    assert(starts == 2 && exits == 4); // a started worker returns from main without LoadExec
 
     char folder[] = "/tmp/nullstore-worker-launch-XXXXXX";
     assert(mkdtemp(folder));

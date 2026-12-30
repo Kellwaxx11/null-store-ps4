@@ -176,6 +176,26 @@ int main(){char dir[]="/tmp/portal-installer-tests-XXXXXX";assert(mkdtemp(dir));
             assert(saved.find("NULL00003")==std::string::npos);
             assert(installer.workerInstallState()==WorkerInstallState::Missing);
         }
+        // A worker that differs from this store's build is reported once at launch; a current one is not reported.
+        {
+            const auto updateRoot=root+"/update-check";
+            mkdir(updateRoot.c_str(),0700);
+            InstallBackend differentBackend=missingBackend;
+            differentBackend.checkWorker=[](){return WorkerInstallState::Different;};
+            PackageInstaller different(updateRoot,differentBackend);assert(different.start());
+            different.requestWorkerUpdateCheck();
+            bool wanted=false;
+            for(int i=0;i<500&&!wanted;i++){wanted=different.takeWorkerUpdate();if(!wanted)pauseMs(10);}
+            assert(wanted&&!different.takeWorkerUpdate());
+            assert(different.workerInstallState()==WorkerInstallState::Different);
+
+            InstallBackend currentBackend=missingBackend;
+            currentBackend.checkWorker=[](){return WorkerInstallState::Current;};
+            PackageInstaller current(updateRoot,currentBackend);assert(current.start());
+            current.requestWorkerUpdateCheck();
+            pauseMs(100);
+            assert(!current.takeWorkerUpdate()&&current.workerInstallState()==WorkerInstallState::Current);
+        }
         // A worker installed before (its staged copy is kept) is installed again at launch when it is missing.
         const auto autoRoot=root+"/stale-auto";
         mkdir(autoRoot.c_str(),0700);

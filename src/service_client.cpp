@@ -39,6 +39,12 @@ bool ServiceClient::takeNotice(std::string&out){pthread_mutex_lock(&mutex);bool 
 std::string ServiceClient::connectionStatus(){pthread_mutex_lock(&mutex);auto s=status;pthread_mutex_unlock(&mutex);return s;}
 void ServiceClient::setup(){pthread_mutex_lock(&mutex);setupRequested=true;setupBusy=true;pthread_cond_signal(&changed);pthread_mutex_unlock(&mutex);}
 void ServiceClient::stopService(bool quiet){pthread_mutex_lock(&mutex);stopRequested=true;quietStop=quiet;pthread_cond_signal(&changed);pthread_mutex_unlock(&mutex);}
+bool ServiceClient::workerStatusKnown() {
+    pthread_mutex_lock(&mutex);
+    const bool known = statusKnown;
+    pthread_mutex_unlock(&mutex);
+    return known;
+}
 void ServiceClient::workerStatus(bool& running, bool& current) {
     pthread_mutex_lock(&mutex);
     running = processRunning;
@@ -72,7 +78,7 @@ if(!compatible)error="Background service version is incompatible. Stop it before
 #ifndef PORTAL_HOST
     if(!ok)verifiedPid=0;
 #endif
-    pthread_mutex_lock(&mutex);launchBusy=false;processRunning=ok;if(ok)verifiedCurrent=compatible;connected=ok&&compatible;if(!connected)queueReady=false;
+    pthread_mutex_lock(&mutex);launchBusy=false;processRunning=ok;statusKnown=true;if(ok)verifiedCurrent=compatible;connected=ok&&compatible;if(!connected)queueReady=false;
     if(connected)status="Background service connected | "+runningBuild+" | continues after closing";
     else if(ok)status=error+" | L3 Service";
     else if(!lastSetupError.empty())status="Service setup failed: "+lastSetupError+" | L3 to retry";

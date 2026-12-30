@@ -220,6 +220,26 @@ void PackageInstaller::reinstallWorkerIfMissing(){
     }
     pthread_mutex_unlock(&mutex);
 }
+void PackageInstaller::requestWorkerUpdateCheck(){
+    pthread_mutex_lock(&mutex);
+    if(workerPackages&&backend.checkWorker){
+        autoWorkerUpdateCheck=checkWorkerPending=true;pthread_cond_signal(&changed);
+    }
+    pthread_mutex_unlock(&mutex);
+}
+bool PackageInstaller::takeWorkerUpdate(){
+    pthread_mutex_lock(&mutex);
+    const bool wanted=workerUpdateWanted;workerUpdateWanted=false;
+    pthread_mutex_unlock(&mutex);
+    return wanted;
+}
+void PackageInstaller::reinstallWorkerAfterRemoval(){
+    pthread_mutex_lock(&mutex);
+    if(workerPackages&&backend.checkWorker){
+        autoWorkerPending=checkWorkerPending=true;pthread_cond_signal(&changed);
+    }
+    pthread_mutex_unlock(&mutex);
+}
 void PackageInstaller::scan(int job){scan(job,defaultDownloadDir(root,job));}
 void PackageInstaller::scan(int job,const std::string&dir,bool extractArchives){pthread_mutex_lock(&mutex);if(batchActive||batchPaused)cancelBatchLocked();scanJob=viewJob=job;scanDir=dir;scanArchivesEnabled=extractArchives;scanPending=loading=true;view.clear();viewError.clear();++version;pthread_cond_signal(&changed);pthread_mutex_unlock(&mutex);}
 void PackageInstaller::submit(const std::string&path){pthread_mutex_lock(&mutex);if(batchActive){viewError="Install all is active. Cancel the remaining packages before installing one separately.";++version;pthread_mutex_unlock(&mutex);return;}for(auto&p:view)if(p.path==path){if(p.state==InstallState::Registering||(p.taskId>=0&&p.state!=InstallState::Error&&p.state!=InstallState::Unavailable)){viewError="Already handed to the system installer. Check PS4 Notifications.";++version;break;}bool duplicate=busyPath==path||std::find_if(requests.begin(),requests.end(),[&](const InstallPackage&r){return r.path==path;})!=requests.end();if(!duplicate){requests.push_back(p);p.state=InstallState::Registering;p.note="Preparing system installation";++version;pthread_cond_signal(&changed);}break;}pthread_mutex_unlock(&mutex);}
@@ -326,6 +346,10 @@ void PackageInstaller::loop(){for(;;){pthread_mutex_lock(&mutex);if(quitting){pt
         const auto state = backend.checkWorker();
         pthread_mutex_lock(&mutex);
         workerState = state;
+        if (state != WorkerInstallState::Unknown && state != WorkerInstallState::Installing) {
+            if (state == WorkerInstallState::Different && autoWorkerUpdateCheck) workerUpdateWanted = true;
+            autoWorkerUpdateCheck = false;
+        }
         if (state == WorkerInstallState::Current) {
             // The expected worker is on disk, so any saved worker task still marked as installing is stale.
             bool changed = false;

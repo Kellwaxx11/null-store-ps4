@@ -44,6 +44,8 @@ class PackageInstaller {
     bool workerTaskStartedHere = false;
     // Set by reinstallWorkerIfMissing(): queue the included worker when the check finds it missing.
     bool autoWorkerPending = false, autoWorkerSubmit = false;
+    // Set by requestWorkerUpdateCheck(): report once when the installed worker differs from the included one.
+    bool autoWorkerUpdateCheck = false, workerUpdateWanted = false;
     static void* entry(void*);void loop();bool saveLocked();void updateViewLocked();bool queueNextBatchLocked();void cancelBatchLocked();
     void claimTaskIdsLocked();bool dropStaleWorkerTasksLocked(bool missing);void queueWorkerReinstallLocked();
 public:
@@ -51,6 +53,11 @@ public:
     static bool workerStaged(const std::string& root);
     // Installs the included worker again if the check finds it missing. Used at launch.
     void reinstallWorkerIfMissing();
+    // Checks at launch whether the installed worker differs from this store's build; takeWorkerUpdate() reports it once.
+    void requestWorkerUpdateCheck();
+    bool takeWorkerUpdate();
+    // Installs the included worker after a removal made for an update (the removal deletes the staged copy).
+    void reinstallWorkerAfterRemoval();
     void checkWorker();
     WorkerInstallState workerInstallState();
     bool canRemoveWorker(std::string& error);
