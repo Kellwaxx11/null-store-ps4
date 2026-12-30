@@ -678,6 +678,7 @@ void Application::syncWorkers()
         if (workerStopDeadline_ && !running && downloads_->ownsQueue()) {
             workerStopDeadline_ = 0;
             ui.notice = "Uninstalling download worker…";
+            portalEndStoppedWorker();
             installer_->removeWorker();
         } else if (workerStopDeadline_ && sceKernelGetProcessTime() >= workerStopDeadline_) {
             workerStopDeadline_ = 0;

@@ -115,3 +115,27 @@ bool portalStartPackagedWorker(std::string& error) {
     serviceSetupLog(false, "Packaged worker result: %s", error.empty() ? "ready" : error.c_str());
     return error.empty();
 }
+
+// The system's application ids are used the same way for the rooted service (service_start_ps4.cpp).
+extern "C" int workerAppId(const char*) __asm__("sceLncUtilGetAppId");
+extern "C" int workerKillApp(uint32_t) __asm__("sceLncUtilKillApp");
+
+// After a worker STOP, the system can still list the worker's application instance as running, and it then
+// refuses to uninstall the worker. If that instance is still there, it is ended with the same system call the
+// rooted service uses. Each step is logged to service-setup.log.
+void portalEndStoppedWorker() {
+    const char* title = "NULL00003";
+    const uint32_t id = static_cast<uint32_t>(workerAppId(title));
+    if ((id & 0xff000000u) != 0x60000000u) {
+        serviceSetupLog(false, "worker instance before uninstall: none (0x%08X)", static_cast<unsigned>(id));
+        return;
+    }
+    const int result = workerKillApp(id);
+    serviceSetupLog(false, "worker instance 0x%08X before uninstall: kill => 0x%08X", static_cast<unsigned>(id),
+                    static_cast<unsigned>(result));
+    for (int i = 0; i < 30; i++) {
+        if (static_cast<uint32_t>(workerAppId(title)) != id) break;
+        sceKernelUsleep(100000);
+    }
+    serviceSetupLog(false, "worker instance after kill: 0x%08X", static_cast<unsigned>(workerAppId(title)));
+}
