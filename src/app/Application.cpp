@@ -297,8 +297,8 @@ void Application::handleInput()
             ui.action(CONFIRM);
         }
     }
-    if (pad_.pressed(BtnOptions) && (ui.tab != TAB_DOWNLOADS || ui.settings)) {
-        ui.action(SETTINGS);
+    if (pad_.pressed(BtnOptions)) {
+        ui.action(SETTINGS); // Settings on the catalogue, the torrent client on the Downloads tab
     }
 }
 

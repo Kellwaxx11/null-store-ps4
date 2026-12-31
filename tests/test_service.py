@@ -101,7 +101,10 @@ class ServiceTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):rpc(port,u32(1)+b'junk')
             for body in (b'',b'x',u32(0x7fffffff)):
                 with socket.create_connection(('127.0.0.1',port),timeout=2) as client:
-                    client.sendall(body if len(body)==4 else u32(len(body))+body);client.shutdown(socket.SHUT_WR)
+                    # The service may reject the frame and reset the connection before
+                    # these calls finish: that is the behaviour under test, not a failure.
+                    try:client.sendall(body if len(body)==4 else u32(len(body))+body);client.shutdown(socket.SHUT_WR)
+                    except OSError:pass
                     try:client.recv(1024)
                     except ConnectionResetError:pass
             self.assertIsNone(service.poll());self.assertEqual(rpc(port,u32(1)).n(),8)

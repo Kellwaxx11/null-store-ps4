@@ -78,7 +78,7 @@ jobs:
 
       - name: Name the package after the version
         run: |
-          version="$(python3 -c "import re;print(re.search(r\"'APP_VER':'([^']+)'\", open('tools/package.py').read()).group(1))")"
+          version="$(python3 tools/package.py version)"
           mkdir -p dist
           cp build/NULL_store-test.pkg "dist/NULL_store-PS4-${version}.pkg"
           (cd dist && sha256sum *.pkg | tee SHA256SUMS.txt)
