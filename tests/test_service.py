@@ -1,5 +1,6 @@
 """Independent service/client process tests using generated payloads and local peers."""
-import hashlib, os, socket, struct, subprocess, tempfile, time, unittest
+import hashlib, os, re, socket, struct, subprocess, tempfile, threading, time, unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import test_torrent_transfer as transfer_fixture
 ROOT=transfer_fixture.ROOT
@@ -34,6 +35,44 @@ def queue(port):
         j.update(done=r.q(),total=r.q(),rate=r.q(),peers=r.n());rows.append(j)
     return rows
 class ServiceTests(unittest.TestCase):
+    def test_http_transfer_resumes_after_worker_restart(self):
+        with tempfile.TemporaryDirectory() as d:
+            fixture=Path(d)/'fixture.pkg'
+            fixture.write_bytes(b'r'*4096)
+            offsets=[]
+            class FixtureHandler(BaseHTTPRequestHandler):
+                def do_GET(self):
+                    found=re.fullmatch(r'bytes=(\d{1,4})-',self.headers.get('Range',''))
+                    if self.path!='/fixture.pkg' or not found or int(found[1])>=4096:
+                        self.send_error(416)
+                        return
+                    start=int(found[1])
+                    content=fixture.read_bytes()[start:]
+                    offsets.append(start)
+                    self.send_response(206)
+                    self.send_header('Content-Range',f'bytes {start}-4095/4096')
+                    self.send_header('Content-Length',str(len(content)))
+                    self.end_headers()
+                    self.wfile.write(content)
+
+                def log_message(self,*args):
+                    pass
+
+            with ThreadingHTTPServer(('127.0.0.1',0),FixtureHandler) as server:
+                serving=threading.Thread(target=server.serve_forever,daemon=True)
+                serving.start()
+                try:
+                    env=dict(os.environ,NULLSTORE_WORKER_HTTP_PORT=str(server.server_port))
+                    run=subprocess.run([str(ROOT/'build/test_queue_handoff'),'--http-background'],
+                                       env=env,capture_output=True,text=True,timeout=25)
+                    self.assertEqual(run.returncode,0,run.stdout+run.stderr)
+                    self.assertEqual(len(offsets),2)
+                    self.assertEqual(offsets[0],0)
+                    self.assertGreater(offsets[1],0)
+                finally:
+                    server.shutdown()
+                    serving.join()
+
     def fixture(self,root,port,prepare=None,*,fast_idle=False):
         # Reuse the generated-content peer fixture without running other test methods.
         helper=transfer_fixture.Transfers();self.addCleanup(helper.doCleanups)

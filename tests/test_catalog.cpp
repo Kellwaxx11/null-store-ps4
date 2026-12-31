@@ -1,10 +1,22 @@
 #include "../src/ui/StoreState.h"
+#include "../src/firmware_version.h"
 #include "test_source_setup.h"
 using namespace ns;
 #include <cassert>
 #include <iostream>
 #include <sys/stat.h>
 int main(){
+    {
+        assert(isFirmware1402(0,"14.02") && isFirmware1402(0,"14.020.000"));
+        assert(isFirmware1402(0," 14.020.001 "));
+        assert(!isFirmware1402(-1,"14.020.000") && !isFirmware1402(1,"14.02"));
+        assert(!isFirmware1402(0,"") && !isFirmware1402(0,"unknown"));
+        assert(!isFirmware1402(0,"13.00") && !isFirmware1402(0,"14.00") && !isFirmware1402(0,"14.03"));
+        assert(!isFirmware1402(0,"14.021.000") && !isFirmware1402(0,"14.020.X00"));
+        assert(!isFirmware1402(0,"14.02beta") && !isFirmware1402(0,"114.020.000"));
+        const char unterminated[] = {'1','4','.','0','2'};
+        assert(!isFirmware1402(0,unterminated));
+    }
     {
         replaceSources(builtInSources());
         char dir[] = "/tmp/null-store-catalog-XXXXXX";
@@ -82,6 +94,7 @@ int main(){
     }
     {
         StoreState queue("assets", "build/test-data");
+        queue.queueState = DownloadQueueState::Ready;
         queue.games = {{1, "Wrong listing", "", "", "https://one.example.org/game", ""},
                        {2, "[PS4] Game / Episode (CUSA02010) [1.54]", "", "", "https://two.example.org/game", ""}};
         DownloadRow job;
@@ -99,6 +112,126 @@ int main(){
         assert(text.title == "Saved title" && text.titleId == "CUSA12345");
         job.title = "Big Buck Bunny connection test";
         assert(describe(queue.downloadListing(job)).title == job.title);
+    }
+    {
+        StoreState queue("assets", "build/test-data");
+        queue.tab = TAB_DOWNLOADS;
+        assert(queue.queueState == DownloadQueueState::Loading && !queue.canEditQueue());
+        assert(std::string(queue.queueMessage().title) == "Checking the download queue…");
+        DownloadRow active, finished;
+        active.id = 7;
+        active.state = DownloadState::Active;
+        finished.id = 8;
+        finished.state = DownloadState::Complete;
+        for (auto state : {DownloadQueueState::Loading, DownloadQueueState::Saved, DownloadQueueState::Unavailable}) {
+            queue.queueState = state;
+            queue.jobs.clear();
+            assert(!queue.canEditQueue());
+            const auto message = queue.queueMessage();
+            assert(std::string(message.title) != "Your download queue is empty");
+            assert(std::string(message.detail).find("Open a game") == std::string::npos);
+            if (state == DownloadQueueState::Saved)
+                assert(std::string(message.detail).find("Reconnecting") != std::string::npos);
+            queue.jobs = {active, finished};
+            assert(std::string(queue.queueMessage().title) == message.title);
+            queue.jobSelected = 0;
+            queue.action(FAVORITE);
+            queue.action(DOWN);
+            assert(!queue.removeMenu && queue.selectedJob() == 8);
+            queue.action(SEARCH);
+            queue.action(FAVORITE);
+            assert(!queue.installPicker && !queue.installScanRequest && !queue.removeMenu);
+            queue.action(UP);
+            assert(queue.selectedJob() == 7);
+            queue.action(MANAGE);
+            assert(queue.workerMenu);
+            queue.action(BACK);
+
+            // Losing control with Delete selected must never remove or hide the job.
+            queue.queueState = DownloadQueueState::Ready;
+            queue.action(FAVORITE);
+            queue.action(UP);
+            assert(queue.removeMenu && queue.menuChoice == 1);
+            queue.queueState = state;
+            queue.action(CONFIRM);
+            assert(!queue.removeMenu && !queue.cancelRequest);
+            assert(queue.jobs.size() == 2 && queue.jobs.front().id == 7);
+
+            queue.queueState = DownloadQueueState::Ready;
+            queue.action(DOWN);
+            queue.action(SEARCH);
+            assert(queue.installPicker && queue.installJob == 8);
+            queue.queueState = state;
+            queue.clampSelections();
+            assert(!queue.installPicker && !queue.installScanRequest && !queue.installSubmitRequest);
+            queue.openWorkerInstaller();
+            queue.clampSelections();
+            assert(queue.installPicker && queue.installJob == 0);
+            queue.action(BACK);
+            queue.installScanRequest = false;
+        }
+        queue.queueState = DownloadQueueState::WorkerUpdate;
+        queue.jobs = {active, finished};
+        queue.jobSelected = 0;
+        assert(queue.canEditQueue() && std::string(queue.queueMessage().detail).find("L3") != std::string::npos);
+        queue.action(FAVORITE);
+        assert(queue.removeMenu);
+        queue.action(BACK);
+        queue.action(DOWN);
+        queue.action(SEARCH);
+        assert(queue.installPicker && queue.installJob == 8);
+        queue.action(BACK);
+        for (auto state : {DownloadQueueState::Ready, DownloadQueueState::WorkerUpdate}) {
+            // Confirmations do not mutate a snapshot while the owner is still
+            // processing the request. A second request targets its own ID.
+            queue.queueState = state;
+            queue.jobs = {active, finished};
+            queue.jobSelected = 0;
+            queue.action(FAVORITE);
+            queue.action(UP);
+            queue.action(CONFIRM);
+            assert(queue.cancelRequest && queue.cancelJob == 7 && queue.removeFiles);
+            assert(queue.jobs.size() == 2 && queue.selectedJob() == 7);
+            queue.cancelRequest = false;
+            queue.action(DOWN);
+            queue.action(FAVORITE);
+            queue.action(UP);
+            queue.action(CONFIRM);
+            assert(queue.cancelRequest && queue.cancelJob == 8 && queue.removeFiles);
+            queue.cancelRequest = false;
+            assert(queue.jobs.size() == 2 && queue.selectedJob() == 8);
+
+            // A late snapshot can arrive before either request has succeeded.
+            queue.jobs = {active, finished};
+            queue.clampSelections();
+            assert(queue.jobs.size() == 2);
+            DownloadRow failed = finished;
+            failed.state = DownloadState::Failed;
+            failed.error = "Storage unavailable";
+            queue.jobs = {failed};
+            queue.clampSelections();
+            assert(queue.jobs.size() == 1 && queue.selectedJob() == 8 && queue.jobs.front().error == failed.error);
+            queue.action(FAVORITE);
+            queue.action(UP);
+            queue.action(UP);
+            queue.action(CONFIRM);
+            assert(queue.cancelRequest && queue.cancelJob == 8 && !queue.removeFiles && queue.jobs.size() == 1);
+            queue.cancelRequest = false;
+
+            // Keep the dialog tied to its ID when a row above it disappears.
+            queue.jobs = {active, finished};
+            queue.action(DOWN);
+            queue.action(FAVORITE);
+            queue.jobs = {finished};
+            queue.clampSelections();
+            assert(queue.removeMenu && queue.selectedJob() == 8 && queue.jobSelected == 0);
+            queue.jobs = {active};
+            queue.clampSelections();
+            assert(!queue.removeMenu && !queue.cancelRequest && queue.selectedJob() == 7);
+        }
+        queue.jobs.clear();
+        queue.queueState = DownloadQueueState::Ready;
+        assert(queue.canEditQueue() && std::string(queue.queueMessage().title) == "Your download queue is empty");
     }
     {
         StoreState ambiguous("assets","build/test-data");
@@ -120,6 +253,33 @@ int main(){
     // Debrid: a service, then its key (asked for at once), both kept between runs.
     ui.settingsSelected=SETTING_DEBRID_KEY;ui.action(CONFIRM);assert(ui.debridPicker&&ui.debridChoice==1);ui.action(BACK);ui.settingsSelected=SETTING_DEBRID;ui.action(CONFIRM);assert(ui.debridPicker);ui.action(DOWN);ui.action(CONFIRM);assert(ui.debrid==1&&!ui.debridPicker&&ui.debridKeyRequest&&ui.settingsSelected==SETTING_DEBRID_KEY);ui.debridKeyRequest=false;
     ui.setDebridKey("  ABC123xyz \n");assert(ui.debridKey()=="ABC123xyz");{StoreState again("assets","build/test-data");assert(again.debrid==1&&again.debridKey()=="ABC123xyz");}
+    ui.settingsSelected=SETTING_DOWNLOAD_METHOD;
+    ui.action(CONFIRM);assert(ui.downloadPolicyPicker);
+    ui.action(DOWN);ui.action(DOWN);ui.action(CONFIRM);
+    assert(ui.downloadPolicy==DOWNLOAD_ASK && !ui.downloadPolicyPicker);
+    {
+        StoreState again("assets","build/test-data");
+        assert(again.downloadPolicy==DOWNLOAD_ASK && again.debridConfigured());
+        again.sources={{"One","https://example.org/one.torrent"},{"Two","https://example.org/two.torrent"}};
+        again.sourcePicker=true;
+        again.action(DOWN);again.action(CONFIRM);
+        assert(again.downloadMethodPrompt && !again.enqueueRequest);
+        again.action(BACK);
+        assert(!again.downloadMethodPrompt && again.sourcePicker && again.sourceSelected==1);
+        again.action(CONFIRM);again.action(DOWN);again.action(CONFIRM);
+        assert(again.enqueueRequest && again.enqueueProvider==1 && !again.downloadMethodPrompt);
+        again.enqueueRequest=false;
+        again.action(CONFIRM);again.action(CONFIRM);
+        assert(again.enqueueRequest && again.enqueueProvider==0);
+        again.enqueueRequest=false;
+        again.downloadPolicy=DOWNLOAD_DEBRID;
+        again.action(CONFIRM);
+        assert(again.enqueueRequest && again.enqueueProvider==1 && !again.downloadMethodPrompt);
+        again.debridKeys.clear();
+        again.enqueueRequest=false;
+        again.action(CONFIRM);again.action(CONFIRM);
+        assert(!again.enqueueRequest && again.settings && again.settingsSelected==SETTING_DEBRID_KEY);
+    }
     ui.setDebridKey("");assert(ui.debridKey().empty());ui.settingsSelected=SETTING_DEBRID;ui.action(CONFIRM);ui.action(UP);ui.action(CONFIRM);assert(ui.debrid==0&&!ui.debridKeyRequest);
     // Torrent client: its own screen; a choice cycles, is written to torrent.txt and survives a restart.
     remove("build/test-data/torrent.txt");
@@ -176,11 +336,40 @@ int main(){
     ui.action(UP);assert(ui.detailFocus==DetailFocus::Download);
     DownloadRow other;other.id=80;other.gameId=ui.variant()->id;other.page="https://example.com/other-version";
     DownloadRow queued;queued.id=81;queued.page=ui.variant()->url;
+    ui.queueState=DownloadQueueState::Ready;
     ui.jobs={other,queued};
     ui.action(CONFIRM);assert(ui.tab==TAB_DOWNLOADS&&!ui.detail&&!ui.sourcePicker&&ui.selectedJob()==81);
     ui.jobs.clear();ui.action(BACK);
     // Download queue: Settings stays closed, only finished downloads install, Square cancels and deletes.
     ui.action(TAB_PREV);assert(ui.tab==TAB_DOWNLOADS);ui.action(SETTINGS);assert(!ui.settings&&ui.torrentSettings&&ui.dialogOpen()&&ui.tab==TAB_DOWNLOADS&&ui.torrentSelected==0);ui.action(CONFIRM);assert(ui.torrent.activeDownloads()==3);ui.action(SETTINGS);assert(!ui.torrentSettings&&!ui.settings&&ui.tab==TAB_DOWNLOADS);ui.torrent=TorrentSettings();saveTorrentSettings("build/test-data",ui.torrent);ui.action(SEARCH);assert(!ui.installPicker);
+    // Recovery requires a separate start action, but it uses the usual labels.
+    {
+        const char* started = "BG worker started. You can close NULL_store.";
+        assert(!ui.showWorkerWarning);
+        ui.updateWorkerOptions(WorkerInstallState::Current, true);
+        ui.setDownloadNotice(started);
+        assert(ui.notice == started && std::string(ui.workerStatusLabel()) == "Running. You can close NULL_store.");
+        ui.showWorkerWarning = isFirmware1402(0,"14.020.000");
+        ui.setDownloadNotice(started);
+        assert(ui.notice == "BG worker started." && std::string(ui.workerStatusLabel()) == "Running.");
+        ui.setDownloadNotice("Unrelated notification");
+        assert(ui.notice == "Unrelated notification");
+        ui.updateWorkerOptions(WorkerInstallState::Missing, false);
+        assert(std::string(ui.workerStatusLabel()) == "Not installed.");
+        ui.updateWorkerOptions(WorkerInstallState::Current, false);
+        ui.action(MANAGE);ui.action(CONFIRM);
+        assert(ui.startWorker && !ui.workerMenu);
+        ui.startWorker = false;
+        ui.showWorkerWarning = false;
+        ui.notice.clear();
+    }
+    for (auto action : {WorkerAction::Install, WorkerAction::InstallReplacement})
+        assert(std::string(workerActionLabel(action)) == "Install BG worker");
+    for (auto action : {WorkerAction::Start, WorkerAction::StartReplacement})
+        assert(std::string(workerActionLabel(action)) == "Start BG worker");
+    for (auto action : {WorkerAction::Stop, WorkerAction::Replace, WorkerAction::Reinstall, WorkerAction::Uninstall,
+                        WorkerAction::UpdateAndStart, WorkerAction::RepairAndStart})
+        assert(std::string(workerActionLabel(action)).find("BG worker") != std::string::npos);
     ui.updateWorkerOptions(WorkerInstallState::Missing, false);
     ui.action(MANAGE);assert(ui.workerActions.front()==WorkerAction::Install);
     ui.action(CONFIRM);assert(ui.installPicker&&ui.installScanRequest&&!ui.startWorker);ui.action(BACK);
@@ -193,28 +382,78 @@ int main(){
     ui.updateWorkerOptions(WorkerInstallState::Current, false);
     ui.action(MANAGE);assert(ui.workerActions.front()==WorkerAction::Start);
     ui.action(DOWN);ui.action(CONFIRM);
-    assert(ui.confirmWorkerRemoval&&ui.confirmedWorkerAction==WorkerAction::Reinstall);
-    ui.action(DOWN);ui.action(CONFIRM);
-    assert(ui.uninstallWorker&&ui.reinstallWorker);ui.uninstallWorker=ui.reinstallWorker=false;
+    assert(ui.installPicker && !ui.uninstallWorker && !ui.startAfterWorkerUpdate);
+    ui.action(BACK);
     ui.action(MANAGE);ui.action(DOWN);ui.action(DOWN);ui.action(CONFIRM);
     assert(ui.confirmWorkerRemoval&&!ui.uninstallWorker&&ui.menuChoice==0);
     ui.action(CONFIRM);assert(ui.workerMenu&&!ui.uninstallWorker);
     ui.action(CONFIRM);ui.action(DOWN);ui.action(CONFIRM);
-    assert(ui.uninstallWorker&&!ui.reinstallWorker&&!ui.confirmWorkerRemoval);ui.uninstallWorker=false;
+    assert(ui.uninstallWorker&&!ui.confirmWorkerRemoval);ui.uninstallWorker=false;
     ui.updateWorkerOptions(WorkerInstallState::Different, false);
-    ui.action(MANAGE);assert(ui.workerActions.front()==WorkerAction::Replace);ui.action(BACK);
+    ui.action(MANAGE);assert(ui.workerActions.front()==WorkerAction::UpdateAndStart);
+    ui.action(CONFIRM);assert(ui.installPicker&&ui.startAfterWorkerUpdate&&!ui.uninstallWorker);
+    ui.action(BACK);assert(!ui.startAfterWorkerUpdate);
+    ui.updateWorkerOptions(WorkerInstallState::RepairRequired, false);
+    ui.action(MANAGE);
+    assert(ui.workerActions.front()==WorkerAction::RepairAndStart);
+    assert(std::find(ui.workerActions.begin(),ui.workerActions.end(),WorkerAction::Uninstall)!=ui.workerActions.end());
+    ui.action(CONFIRM);assert(ui.installPicker&&ui.startAfterWorkerUpdate&&!ui.startWorker);
+    ui.action(BACK);
+    ui.updateWorkerOptions(WorkerInstallState::LaunchBlocked,false);
+    assert((ui.workerActions==std::vector<WorkerAction>{WorkerAction::Uninstall,WorkerAction::Test}));
+    ui.updateWorkerOptions(WorkerInstallState::ReplacementAvailable,false);
+    ui.action(MANAGE);assert(ui.workerActions.front()==WorkerAction::InstallReplacement);
+    ui.action(CONFIRM);assert(ui.installPicker&&!ui.startAfterWorkerUpdate&&!ui.startWorker);
+    ui.action(BACK);
+    ui.updateWorkerOptions(WorkerInstallState::ReplacementReady,false);
+    ui.action(MANAGE);assert(ui.workerActions.front()==WorkerAction::StartReplacement);
+    ui.action(CONFIRM);assert(ui.startWorker&&ui.startReplacementWorker);
+    ui.startWorker=ui.startReplacementWorker=false;
     ui.updateWorkerOptions(WorkerInstallState::Installed, false);
-    assert(std::find(ui.workerActions.begin(), ui.workerActions.end(), WorkerAction::Start)==ui.workerActions.end());
+    assert(ui.workerActions.front()==WorkerAction::UpdateAndStart);
+    ui.updateWorkerOptions(WorkerInstallState::Installed, true);
+    assert((ui.workerActions==std::vector<WorkerAction>{WorkerAction::UpdateAndStart,WorkerAction::Stop,WorkerAction::Uninstall,WorkerAction::Test}));
+    ui.action(MANAGE);
+    ui.action(CONFIRM);
+    assert(ui.installPicker && ui.startAfterWorkerUpdate && !ui.uninstallWorker && !ui.stopWorker);
+    ui.packages = {InstallPackage{}};
+    ui.packages.front().path = ui.updateWorkerPath = "worker.pkg";
+    ui.installLoading = false;
+    ui.updateStopDeadline = 100;
+    ui.action(CONFIRM);
+    assert(!ui.installSubmitRequest && !ui.workerUpdateReady(true, true, 10));
+    assert(!ui.workerUpdateReady(false, false, 11));
+    assert(ui.workerUpdateReady(false, true, 12) && !ui.workerUpdateReady(false, true, 13));
+    ui.updateStopDeadline = 100;
+    assert(!ui.workerUpdateReady(true, false, 101) && !ui.installError.empty() && !ui.updateStopDeadline);
+    ui.updateStopDeadline = 200;
+    ui.packages.front().path = "changed.pkg";
+    assert(!ui.workerUpdateReady(false, true, 102) && !ui.updateStopDeadline);
+    ui.updateStopDeadline = 200;
+    ui.action(BACK);
+    assert(!ui.updateStopDeadline && !ui.installPicker && !ui.startAfterWorkerUpdate);
+    ui.updateWorkerOptions(WorkerInstallState::RepairRequired, true);
+    assert(ui.workerActions.front() == WorkerAction::RepairAndStart);
     ui.workerStarting=true;
     ui.action(TAB_NEXT);ui.action(MANAGE);ui.action(CONFIRM);
     assert(ui.tab==TAB_DOWNLOADS&&!ui.workerMenu&&!ui.startWorker);
     ui.workerStarting=false;
     DownloadRow running;running.id=2;running.state=DownloadState::Active;ui.jobs.push_back(running);ui.action(SEARCH);assert(!ui.installPicker);ui.jobs.clear();
     DownloadRow completed;completed.id=1;completed.state=DownloadState::Complete;ui.jobs.push_back(completed);ui.action(SEARCH);assert(ui.installPicker&&ui.installScanRequest&&ui.installJob==1);InstallPackage package;package.path="/generated/base.pkg";ui.packages.push_back(package);ui.installLoading=false;ui.action(CONFIRM);assert(ui.installSubmitRequest);ui.action(BACK);assert(!ui.installPicker);
-    ui.action(FAVORITE);ui.menuChoice=1;ui.action(CONFIRM);assert(ui.cancelRequest&&ui.cancelJob==1&&ui.jobs.empty()&&ui.deletingJobs.count(1));ui.cancelRequest=false;
-    ui.jobs.push_back(completed);ui.hideDeletedJobs();assert(ui.jobs.empty());
-    DownloadRow failed=completed;failed.state=DownloadState::Failed;failed.error="Could not delete downloaded files: busy";ui.jobs.push_back(failed);ui.hideDeletedJobs();assert(ui.jobs.size()==1);
-    ui.jobs.clear();ui.hideDeletedJobs();assert(ui.deletingJobs.empty());
+    ui.installSubmitRequest=false;
+    ui.action(SEARCH);
+    package.jobId=1;package.taskId=55;package.state=InstallState::Error;
+    package.note="System installation needs attention (0x80990019). See installer.log for details.";
+    ui.packages={package};ui.installLoading=false;
+    ui.action(SEARCH);assert(ui.confirmInstallTask==55&&!ui.installSubmitRequest);
+    ui.action(BACK);assert(ui.confirmInstallTask<0&&ui.installPicker&&!ui.installSubmitRequest);
+    ui.action(SEARCH);ui.packages.front().state=InstallState::Installing;
+    ui.action(CONFIRM);assert(ui.confirmInstallTask<0&&!ui.installSubmitRequest);
+    ui.packages.front()=package;ui.action(CONFIRM);
+    assert(ui.installSubmitRequest&&!ui.installAsNew);ui.installSubmitRequest=false;
+    ui.action(SEARCH);ui.action(CONFIRM);assert(ui.installSubmitRequest&&ui.installAsNew);
+    ui.installSubmitRequest=ui.installAsNew=false;ui.action(BACK);
+    ui.jobs.clear();ui.clampSelections();
     ui.action(BACK);assert(ui.tab==TAB_ALL);ui.action(TAB_NEXT);assert(ui.tab==TAB_FAVORITES&&ui.visible.empty());ui.action(TAB_PREV);assert(ui.tab==TAB_ALL);ui.action(SORT);assert(ui.sort==1);for(int i=0;i<3;++i)ui.action(SORT);assert(ui.sort==0);
     remove("build/test-data/settings.txt");remove("build/test-data/settings.txt.tmp");remove("build/test-data/debrid-keys.txt");
     std::cout<<"Catalog parser, round trip, source restriction, settings, search, navigation, sorting and the download queue passed ("<<games.size()<<" games).\n";

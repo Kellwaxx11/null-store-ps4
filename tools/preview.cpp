@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "graphics/Renderer.h"
+#include "firmware_version.h"
 #include "ui/CoverCache.h"
 #include "ui/GameArt.h"
 #include "ui/StoreState.h"
@@ -49,6 +50,7 @@ DownloadRow sampleJob(int id, const char* title, DownloadState state, uint64_t d
 void showQueue(StoreState& ui)
 {
     ui.tab = TAB_DOWNLOADS;
+    ui.queueState = DownloadQueueState::Ready;
     ui.serviceStatus = "Background service connected (preview)";
     ui.jobs.push_back(sampleJob(1, "Generated sample / sample.torrent", DownloadState::Active, 34000000, 100000000));
     ui.jobs.push_back(sampleJob(2, "Second sample / waiting", DownloadState::Queued, 0, 0));
@@ -56,6 +58,24 @@ void showQueue(StoreState& ui)
     DownloadRow failed = sampleJob(4, "Unreachable sample", DownloadState::Failed, 1200000, 90000000);
     failed.error = "No peers answered. Retry later or try another source.";
     ui.jobs.push_back(failed);
+}
+
+void showInstallError(StoreState& ui)
+{
+    showQueue(ui);
+    ui.jobSelected = 2;
+    ui.action(SEARCH);
+    ui.installLoading = false;
+    InstallPackage package;
+    package.jobId = ui.installJob;
+    package.taskId = 12;
+    package.name = "Sample.pkg";
+    package.titleId = "TEST00001";
+    package.bytes = 700000000;
+    package.state = InstallState::Error;
+    package.note = "System installation needs attention (0x80990019). See installer.log for details.";
+    ui.installError = package.note;
+    ui.packages = {package};
 }
 
 struct Scene {
@@ -148,10 +168,64 @@ const std::vector<Scene>& scenes()
              ui.sources = { { "Base game (v1.00)", "" }, { "Update (v1.05)", "" }, { "DLC pack", "" } };
          } },
         { "downloads", showQueue },
+        { "downloads-worker-update", [](StoreState& ui) {
+             showQueue(ui);
+             ui.queueState = DownloadQueueState::WorkerUpdate;
+         } },
+        { "downloads-saved", [](StoreState& ui) {
+             showQueue(ui);
+             ui.queueState = DownloadQueueState::Saved;
+             ui.jobs.front() = sampleJob(1, "Generated sample / sample.torrent", DownloadState::Paused, 34000000, 100000000);
+         } },
+        { "downloads-loading", [](StoreState& ui) {
+             ui.tab = TAB_DOWNLOADS;
+             ui.queueState = DownloadQueueState::Loading;
+         } },
+        { "downloads-unavailable", [](StoreState& ui) {
+             ui.tab = TAB_DOWNLOADS;
+             ui.queueState = DownloadQueueState::Unavailable;
+         } },
+        { "install-error", showInstallError },
+        { "install-retry", [](StoreState& ui) {
+             showInstallError(ui);
+             ui.action(SEARCH);
+         } },
         { "background-service", [](StoreState& ui) {
              showQueue(ui);
              ui.action(MANAGE);
              ui.updateWorkerOptions(WorkerInstallState::Current, true);
+         } },
+        { "bg-worker-14-02", [](StoreState& ui) {
+             showQueue(ui);
+             ui.showWorkerWarning = isFirmware1402(0, "14.020.000");
+             ui.action(MANAGE);
+             ui.updateWorkerOptions(WorkerInstallState::Current, true);
+         } },
+        { "bg-worker-install", [](StoreState& ui) {
+             showQueue(ui);
+             ui.action(MANAGE);
+             ui.updateWorkerOptions(WorkerInstallState::ReplacementAvailable, false);
+         } },
+        { "bg-worker-update", [](StoreState& ui) {
+             showQueue(ui);
+             ui.queueState = DownloadQueueState::WorkerUpdate;
+             ui.action(MANAGE);
+             ui.updateWorkerOptions(WorkerInstallState::Different, true);
+         } },
+        { "bg-worker-confirm", [](StoreState& ui) {
+             showQueue(ui);
+             ui.queueState = DownloadQueueState::WorkerUpdate;
+             ui.workerRunning = true;
+             ui.openWorkerInstaller(true);
+             ui.installLoading = false;
+             ui.packages = {InstallPackage{}};
+             ui.packages.front().titleId = "NULL00003";
+             ui.packages.front().bytes = 6619136;
+         } },
+        { "bg-worker-start", [](StoreState& ui) {
+             showQueue(ui);
+             ui.action(MANAGE);
+             ui.updateWorkerOptions(WorkerInstallState::ReplacementReady, false);
          } },
         { "trailer-loading", [](StoreState& ui) {
              ui.action(CONFIRM);
@@ -159,6 +233,7 @@ const std::vector<Scene>& scenes()
          } },
         { "downloads-empty", [](StoreState& ui) {
              ui.tab = TAB_DOWNLOADS;
+             ui.queueState = DownloadQueueState::Ready;
              ui.serviceStatus = "In-app downloads | Keep NULL_store open.";
          } },
         { "install", [](StoreState& ui) {

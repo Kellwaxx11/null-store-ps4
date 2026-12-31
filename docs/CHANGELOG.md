@@ -5,6 +5,8 @@ All notable changes to NULL_store. The format follows [Keep a Changelog](https:/
 ## [Unreleased]
 
 ### Added
+- Download method setting: direct torrent, always through a Debrid service, or ask each time. Each download keeps the
+  method it was started with.
 - The BG worker menu can update or repair an installed worker and start it afterwards. The store waits for the old
   worker to stop before it installs the new one.
 - After the console cancels an installation (`0x80990019`), Triangle and "New installation" check the package again
@@ -24,6 +26,7 @@ All notable changes to NULL_store. The format follows [Keep a Changelog](https:/
 - An Ubuntu 24.04 toolbox/distrobox that matches CI (`make box-setup`, `box-test`, `box-package`), and `VERSION`.
 
 ### Changed
+- Downloads saved by a BG worker that is not running are shown as view only until the worker is back.
 - Packages from a Debrid download can be installed only after their files passed the hash check.
 - Version numbers have three parts, such as 1.2.0. The package checks fail when the store in the package has another
   version.

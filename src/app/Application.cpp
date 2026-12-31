@@ -14,12 +14,15 @@
 #include "core/Log.h"
 #include "data_root.h"
 #include "data_migration.h"
+#include "firmware_version.h"
 #include "service_start_ps4.h"
 #include "install_log.h"
 #include "network_ps4.h"
 #include "sources.h"
 #include "path_info.h"
 #include "startup_ps4.h"
+#include "worker_launch_attempt.h"
+#include "worker_package.h"
 #include "ui/Theme.h"
 
 namespace ns {
@@ -165,6 +168,10 @@ bool Application::init()
     }
     if (!loadSourcesIntoTable(config, error)) NS_LOG_ERROR("Source configuration: %s", error.c_str());
     ui_ = std::make_unique<StoreState>(kAssets, data_);
+    OrbisKernelSwVersion firmware{};
+    firmware.Size = sizeof(firmware);
+    const auto firmwareResult = sceKernelGetSystemSwVersion(&firmware);
+    ui_->showWorkerWarning = isFirmware1402(firmwareResult, firmware.VersionString);
     downloads_ = std::make_unique<DownloadController>(data_, portalNetworkFetch);
 
 
@@ -292,7 +299,7 @@ void Application::handleInput()
     // everywhere else.
     if (pad_.pressed(BtnCross)) {
         if (ui.tab == TAB_DOWNLOADS && !ui.dialogOpen()) {
-            downloads_->toggle(ui.selectedJob());
+            if (ui.canEditQueue() && ui.selectedJob()) downloads_->toggle(ui.selectedJob());
         } else {
             ui.action(CONFIRM);
         }
@@ -373,10 +380,13 @@ void Application::handleRequests()
     }
     if (ui.startWorker) {
         ui.startWorker = false;
-        if (downloadsReady_) {
-            downloads_->setup();
+        const bool replacement = ui.startReplacementWorker;
+        ui.startReplacementWorker = false;
+        const auto guard = workerLaunchHistory(data_, bundledWorkerBuildId()).guard;
+        if (downloadsReady_ && canLaunchWorker(guard, replacement, ui.notice)) {
+            downloads_->setup(replacement);
             ui.workerStarting = true;
-        } else {
+        } else if (!downloadsReady_) {
             ui.notice = "Could not start the download controller. Reopen NULL_store to retry.";
         }
     }
@@ -384,11 +394,10 @@ void Application::handleRequests()
         ui.uninstallWorker = false;
         if (!installerReady_) installerReady_ = installer_->start();
         if (!installerReady_ || !downloadsReady_) ui.notice = "Download or installer thread unavailable. Reopen the store.";
-        else if (installer_->canRemoveWorker(ui.notice) && downloads_->stopForRemoval(ui.notice)) {
-            reinstallAfterRemoval_ = ui.reinstallWorker;
+        else if (installer_->canRemoveWorker(ui.notice) && downloads_->stopForMaintenance(ui.notice)) {
             ui.workerRemovalBusy = true;
             workerStopDeadline_ = sceKernelGetProcessTime() + 30000000;
-            ui.notice = "Stopping the worker and returning downloads to the store…";
+            ui.notice = "Stopping BG worker…";
         }
     }
     if (ui.stopWorker) { ui.stopWorker = false; downloads_->stopService(); }
@@ -402,7 +411,7 @@ void Application::handleRequests()
     }
     if (ui.cancelRequest) {
         ui.cancelRequest = false;
-        downloads_->remove(ui.cancelJob, ui.removeFiles); // stops the transfer, then deletes its files
+        downloads_->remove(ui.cancelJob, ui.removeFiles);
     }
 
     if (ui.refreshRequest) {
@@ -439,17 +448,24 @@ void Application::handleRequests()
             installer_->scan(ui.installJob, ui.installPath);
         } else {
             ui.installLoading = false;
-            ui.installError = "Installer worker could not start. Restart NULL_store.";
+            ui.installError = "Could not start the installer. Restart NULL_store.";
         }
     }
     if (ui.installSubmitRequest) {
         ui.installSubmitRequest = false;
         if (ui.installSelected >= 0 && ui.installSelected < int(ui.packages.size())) {
-            if (ui.installJob == 0 && portalWorkerRunning())
-                ui.installError = "The worker is running. Finish its downloads and stop it before updating.";
+            if (ui.installJob == 0 && ui.startAfterWorkerUpdate && portalWorkerRunning()) {
+                ui.installError.clear();
+                if (installer_->canRemoveWorker(ui.installError) && downloads_->stopForMaintenance(ui.installError)) {
+                    ui.updateWorkerPath = ui.packages[ui.installSelected].path;
+                    ui.updateStopDeadline = sceKernelGetProcessTime() + 30000000;
+                }
+            } else if (ui.installJob == 0 && (downloads_->startingWorker() || portalWorkerRunning()))
+                ui.installError = "Stop the BG worker before updating it.";
             else
-                installer_->submit(ui.packages[ui.installSelected].path);
+                installer_->submit(ui.packages[ui.installSelected].path, ui.installAsNew);
         }
+        ui.installAsNew = false;
     }
 
     if (ui.downloadRequest) {
@@ -516,6 +532,7 @@ void Application::syncWorkers()
         bool running = false, verified = false;
         downloads_->workerStatus(running, verified);
         if (verified && running) installed = WorkerInstallState::Current;
+        else if (running && installed == WorkerInstallState::Current) installed = WorkerInstallState::Different;
         if (ui.workerInstall != installed || ui.workerRunning != running ||
             ui.workerRemovalBusy != workerMenuWasBusy_) {
             ui.updateWorkerOptions(installed, running);
@@ -528,26 +545,41 @@ void Application::syncWorkers()
     if (connection != ui.serviceStatus) {
         ui.serviceStatus = connection;
     }
-    downloads_->takeNotice(ui.notice);
+    std::string downloadNotice;
+    if (downloads_->takeNotice(downloadNotice)) ui.setDownloadNotice(downloadNotice);
     if (ui.workerRemovalBusy) {
         std::string error;
         bool running = false, verified = false;
         downloads_->workerStatus(running, verified);
         if (workerStopDeadline_ && !running && downloads_->ownsQueue()) {
             workerStopDeadline_ = 0;
-            ui.notice = "Uninstalling download worker…";
+            ui.notice = "Uninstalling BG worker…";
             installer_->removeWorker();
         } else if (workerStopDeadline_ && sceKernelGetProcessTime() >= workerStopDeadline_) {
             workerStopDeadline_ = 0;
             ui.workerRemovalBusy = false;
-            ui.notice = "Could not return downloads to the store. Worker removal cancelled.";
+            ui.notice = "Could not resume downloads in NULL_store. BG worker removal cancelled.";
         } else if (installer_->takeWorkerRemoval(error)) {
             ui.workerRemovalBusy = false;
-            if (error.empty() && reinstallAfterRemoval_) ui.openWorkerInstaller();
-            ui.notice = error.empty() ? "Download worker removed. Downloads continue while the store is open." : error;
+            ui.notice = error.empty() ? "BG worker removed. Your downloads are saved." : error;
         }
     }
     if (installerReady_) installer_->snapshot(installVersion_, ui.packages, ui.installLoading, ui.installError);
+    if (ui.updateStopDeadline) {
+        bool running = false, verified = false;
+        downloads_->workerStatus(running, verified);
+        if (ui.workerUpdateReady(running, downloads_->ownsQueue(), sceKernelGetProcessTime()))
+            installer_->submit(ui.updateWorkerPath);
+    }
+    if (ui.confirmInstallTask >= 0 && (!ui.canRestartInstallation() ||
+        ui.packages[ui.installSelected].taskId != ui.confirmInstallTask))
+        ui.confirmInstallTask = -1;
+    if (ui.installPicker && ui.installJob == 0 && ui.startAfterWorkerUpdate && !ui.installLoading &&
+        !ui.packages.empty() && ui.packages.front().state == InstallState::Complete) {
+        ui.startAfterWorkerUpdate = false;
+        ui.installPicker = false;
+        ui.startWorker = true;
+    }
 
     std::vector<TorrentLink> found;
     std::string sourceTitle, sourceError;
@@ -556,18 +588,23 @@ void Application::syncWorkers()
         ui.sourceLoading = false;
         ui.sourceError = sourceError;
         if (found.size() == 1 && sourceError.empty()) {
-            ui.enqueueRequest = true; // nothing to choose from
+            ui.chooseDownloadMethod();
         }
     }
     if (ui.enqueueRequest) {
         ui.enqueueRequest = false;
         if (ui.sourceSelected >= 0 && ui.sourceSelected < int(ui.sources.size())) {
-            downloads_->enqueue(ui.downloadGame, ui.sources[ui.sourceSelected], ui.notice);
+            downloads_->enqueue(ui.downloadGame, ui.sources[ui.sourceSelected], ui.notice, ui.enqueueProvider);
             ui.sourcePicker = false;
         }
     }
-    if (downloads_->snapshot(downloadVersion_, ui.jobs)) {
-        ui.hideDeletedJobs();
+    const auto previousQueueState = ui.queueState;
+    const bool newSnapshot = downloads_->snapshot(downloadVersion_, ui.jobs, &ui.queueState);
+    if (!downloadsReady_ && resumeAttempted_) ui.queueState = DownloadQueueState::Unavailable;
+    if (newSnapshot || ui.queueState != previousQueueState) {
+        ui.clampSelections();
+        if (ui.queueState != previousQueueState)
+            portalNetworkTrace("queue view: state=%d visible=%zu", int(ui.queueState), ui.jobs.size());
     }
 
     // Title IDs the cover cache read from the sources' game pages, passed on

@@ -28,16 +28,57 @@ int main()
     assert(trMessage("TorBox is downloading the torrent: 45% (downloading)") ==
            "TorBox está baixando o torrent: 45% (downloading)");
     assert(trMessage("Connecting to peers: 3 connected, 40 known") == "Conectando a peers: 3 conectados, 40 conhecidos");
+    assert(trMessage("Waiting for peers. Will retry automatically.") == "Aguardando peers. Nova tentativa automática.");
     assert(trMessage("3 updated / 0 cached / 0 unavailable") == "3 atualizados / 0 em cache / 0 indisponíveis");
     assert(trMessage("3 updated / 0 cached / 0 unavailable | Saved catalogues retained") ==
            "3 atualizados / 0 em cache / 0 indisponíveis | Catálogos salvos mantidos");
     assert(trMessage("Something new") == "Something new");
 
+    setLanguage(Language::Spanish);
+    assert(trMessage("Could not delete downloaded files: USB") == "No se pudieron borrar los archivos (USB).");
+    assert(trMessage("Queue could not be saved to disk") == "No se pudo guardar la cola de descargas.");
     setLanguage(Language::Turkish);
     assert(trMessage("TorBox refused the API key. Check it in Settings.") ==
            "TorBox API anahtarını reddetti. Ayarlar'dan kontrol et.");
     setLanguage(Language::French);
     assert(trMessage("Verifying saved pieces: 50%") == "Vérification des parties enregistrées : 50 %");
+    assert(trMessage("Installing  73%") == "Installation  73 %");
+
+    for (const auto language : {Language::Portuguese, Language::Spanish, Language::Turkish, Language::French, Language::Italian}) {
+        setLanguage(language);
+        for (const auto* label : {"BG worker", "Install BG worker", "Start BG worker", "Stop BG worker",
+                                  "Checking the download queue…", "BG worker update available",
+                                  "Waiting for peers. Will retry automatically.",
+                                  "Press L3 to update.", "Saved download history",
+                                  "Confirm to stop, update and restart the BG worker.",
+                                  "Could not stop the BG worker. Update cancelled.",
+                                  "PS4 declined the BG worker update (0x8099008B). Restart the PS4 and try again.",
+                                  "PS4 declined removal (0x8099008B). Restart the PS4 before trying again.",
+                                  "The BG worker changed. Check Downloads and try again.",
+                                  "To use this download method, open Downloads and press L3 to update the BG worker.",
+                                  "Reconnecting… Progress may have changed.", "Download queue unavailable",
+                                  "Check the download drive and try again.", "View only",
+                                  "Repair and start BG worker", "Update and start BG worker", "Update BG worker",
+                                  "Reinstall BG worker", "Uninstall BG worker", "Uninstall BG worker?",
+                                  "Test torrent connection", "BG worker started. You can close NULL_store.",
+                                  "New installation", "Start a new installation?", "Retry",
+                                  "Users reported crashes on PS4 14.02 in earlier versions. Use in-app downloads.",
+                                  "Not installed.", "Running.", "BG worker started.",
+                                  "BG worker is starting. Try again shortly.", "BG worker removed. Your downloads are saved."}) {
+            const auto translated = trMessage(label);
+            assert(!translated.empty() && translated != label);
+        }
+    }
+    setLanguage(Language::Spanish);
+    assert(trMessage("System installation needs attention (0x80990019). See installer.log for details.") ==
+           "Revisa la instalación en PS4 (0x80990019). Consulta installer.log para más detalles.");
+    assert(std::string(tr("Install BG worker")) == "Instalar servicio en segundo plano");
+    assert(std::string(tr("Start BG worker")) == "Iniciar servicio en segundo plano");
+    assert(std::string(tr("Press L3 to update.")) ==
+           "Pulsa L3 para actualizar.");
+    assert(std::string(tr("View only")) == "Solo lectura");
+    assert(trMessage("Users reported crashes on PS4 14.02 in earlier versions. Use in-app downloads.") ==
+           "Se notificaron fallos en PS4 14.02 con versiones anteriores. Descarga desde la app.");
 
     std::cout << "Translations: rows, filled rows and engine messages passed.\n";
 }
