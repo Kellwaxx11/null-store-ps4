@@ -25,3 +25,12 @@ inline bool seedingRefused(const DownloadRow& job) {
         job.phase=="Uploads are off in the torrent client settings." || job.phase=="This download cannot be seeded.");
 }
 inline std::string bytesText(uint64_t n){const char*u[]={"B","KB","MB","GB","TB"};double value=n;int i=0;while(value>=1024&&i<4){value/=1024;++i;}char s[48];snprintf(s,sizeof s,i?"%.1f %s":"%.0f %s",value,u[i]);return s;}
+
+// Keep tenths of a megabyte visible while the transfer is running, even on multi-GB packages.
+inline std::string downloadSizeText(uint64_t bytes) {
+    constexpr uint64_t mb = 1024 * 1024;
+    if (bytes < mb) return bytesText(bytes);
+    char text[48];
+    snprintf(text, sizeof text, "%.1f MB", double(bytes) / mb);
+    return text;
+}

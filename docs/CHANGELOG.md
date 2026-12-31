@@ -38,6 +38,8 @@ All notable changes to NULL_store. The format follows [Keep a Changelog](https:/
 - Downloads saved by a BG worker that is not running are shown as view only until the worker is back.
 - Transfers continue while downloaded data is written to the disk, and the downloaded size updates more often. This
   applies to direct torrents and Debrid downloads, in the store and in the BG worker.
+- An active download shows its size in tenths of a megabyte, also past the first gigabyte, where it could stand still for
+  minutes on a slow connection.
 - Packages from a Debrid download can be installed only when the download has finished.
 - Version numbers have three parts, such as 1.2.0. The package checks fail when the store in the package has another
   version.

@@ -766,7 +766,8 @@ void StoreView::drawJob(const DownloadRow& job, const std::string& title, const 
     for (int service = 1; service < kDebridCount; service++) {
         viaDebrid = viaDebrid || job.phase.find(debridName(service)) != std::string::npos;
     }
-    std::string stats = bytesText(job.done) + " / " + (job.total ? bytesText(job.total) : tr("size pending")) +
+    const auto sizeText = job.state == DownloadState::Active ? downloadSizeText : bytesText;
+    std::string stats = sizeText(job.done) + " / " + (job.total ? sizeText(job.total) : tr("size pending")) +
                         kDot + std::to_string(int(fraction * 100)) + "%";
     // A finished download only transfers while it is seeded, and its status text counts those peers.
     if (queueState != DownloadQueueState::Saved && (!finished || seeding)) {

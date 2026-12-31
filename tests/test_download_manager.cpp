@@ -229,7 +229,16 @@ static void checkQuitDuringFetch(){
     fs::remove_all(root);
 }
 
-int main(){checkSettingsReadWithoutLock();checkQuitDuringFetch();replaceSources({});registerTestSource("one","https://example.org");registerTestSource("two","https://games2.example.org");auto links=parseDownloadLinks(fixedPage(),1);assert(links.size()==1);assert(links[0].url=="https://example.org/files/fixed.torrent");assert(links[0].title=="Sugar Rush Rescue.torrent");assert(parseDownloadLinks("<a class='dl__btn' href='https://evil.example/file.torrent'>No</a>",1).empty());
+static void checkDownloadSize() {
+    // At 800 KiB/s the counters in two consecutive half-second snapshots should differ.
+    constexpr uint64_t base = 1250ull * 1024 * 1024;
+    const auto first = downloadSizeText(base);
+    const auto next = downloadSizeText(base + 400 * 1024);
+    assert(first == "1250.0 MB" && next == "1250.4 MB");
+    assert(downloadSizeText(512) == bytesText(512));
+}
+
+int main(){checkDownloadSize();checkSettingsReadWithoutLock();checkQuitDuringFetch();replaceSources({});registerTestSource("one","https://example.org");registerTestSource("two","https://games2.example.org");auto links=parseDownloadLinks(fixedPage(),1);assert(links.size()==1);assert(links[0].url=="https://example.org/files/fixed.torrent");assert(links[0].title=="Sugar Rush Rescue.torrent");assert(parseDownloadLinks("<a class='dl__btn' href='https://evil.example/file.torrent'>No</a>",1).empty());
     auto several=parseDownloadLinks("<div class='dl__title'>One</div><a class='dl__btn' href='/index.php?do=download&amp;id=1'>Get</a><div class='dl__title'>Two</div><a href='/uploads/two.torrent'>Get</a>",1);assert(several.size()==2&&several[0].url.find("&id=1")!=std::string::npos&&several[1].url.find("two.torrent")!=std::string::npos);
     char dir[]="/tmp/portal-download-tests-XXXXXX";assert(mkdtemp(dir));std::string root=dir;Game g;g.id=773;g.title="Generated catalog fixture";g.url="https://example.org/773-sugar-rush-rescue.html";uint64_t stamp=0;std::vector<DownloadRow>jobs;std::string why;
     {DownloadManager m(root,fetch);assert(m.enqueue(g,links[0],why));assert(!m.enqueue(g,links[0],why));assert(m.snapshot(stamp,jobs)&&jobs.size()==1);m.remove(jobs[0].id);assert(m.snapshot(stamp,jobs)&&jobs.empty());assert(m.enqueue(g,links[0],why));assert(m.snapshot(stamp,jobs)&&jobs.size()==1&&jobs[0].id==1);m.toggle(jobs[0].id);assert(m.snapshot(stamp,jobs)&&jobs[0].state==DownloadState::Paused);}
