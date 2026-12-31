@@ -151,7 +151,21 @@ The app saves downloads on your PS4 and may upload pieces of those files to othe
 
 ## Source and building
 
-The source code and host tests are available in this repository. See [BUILDING.md](BUILDING.md) for build requirements, [ROADMAP.md](ROADMAP.md) for planned improvements, and [CONTRIBUTING.md](CONTRIBUTING.md) to get involved. NULL_store is released under [GPL-3.0](LICENSE). Third-party components retain their respective licenses.
+The source code and host tests are available in this repository. See [BUILDING.md](BUILDING.md) for build requirements and [ROADMAP.md](ROADMAP.md) for planned improvements. NULL_store is released under [GPL-3.0](LICENSE). Third-party components retain their respective licenses.
+
+## Contribute a change
+
+Fixes, features, translations and console test reports are welcome. **Open pull requests against the `dev` branch.** `main` holds releases.
+
+1. Fork the repository and create a branch from `dev`.
+2. Make one focused change, with a test when it changes behaviour.
+3. Run `make test`.
+4. Push the branch to your fork and open a pull request with **`dev`** as the base. GitHub preselects `main`, so change it.
+5. Describe what changes, how you tested it and what you could not check.
+
+[CONTRIBUTING.md](CONTRIBUTING.md) has the exact commands and the rules for commit messages and pull request descriptions.
+
+**Working with Claude or Codex?** [AGENTS.md](AGENTS.md) gives coding agents the project map, compatibility rules, checks and pull request steps. Claude Code and Codex load it automatically when you open this folder. Review the result yourself before you submit it.
 
 ## Thanks
 
