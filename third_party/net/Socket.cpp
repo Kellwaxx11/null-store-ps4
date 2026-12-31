@@ -13,6 +13,14 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#if defined(DUSK_PLATFORM_PS4)
+#include "net_compat.h"
+#include <sys/ioctl.h>
+#ifndef FIONBIO
+#define FIONBIO _IOW('f', 126, int)
+#endif
+#endif
+
 #include "core/Platform.h"
 
 namespace dusk::net {
@@ -21,8 +29,8 @@ namespace {
 
 constexpr int kSliceMs = 200;
 
-// SIGPIPE is ignored process-wide (net::init); Linux can also be told per call.
-#if defined(__linux__)
+// PS4 uses the native MSG_NOSIGNAL value from net_compat.h.
+#if defined(__linux__) || (defined(DUSK_PLATFORM_PS4) && !defined(PORTAL_HOST))
 constexpr int kSendFlags = MSG_NOSIGNAL;
 #else
 constexpr int kSendFlags = 0;
@@ -35,17 +43,34 @@ std::string errnoText(const char* what, int err)
     return buffer;
 }
 
-bool setNonBlocking(int fd)
+bool setNonBlocking(int fd, std::string& error)
 {
+#if defined(DUSK_PLATFORM_PS4)
+    // The packaged worker can use SO_NBIO even when fcntl returns EACCES.
+    // Match the torrent engine's order for both HTTPS and DNS sockets.
+    int enabled = 1;
+    if (setsockopt(fd, SOL_SOCKET, PORTAL_SO_NBIO, &enabled, sizeof(enabled)) == 0) return true;
+    const int nativeError = errno;
+#endif
     const int flags = fcntl(fd, F_GETFL, 0);
-    return flags >= 0 && fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0;
+    if (flags >= 0 && fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0) return true;
+    const int flagsError = errno;
+#if defined(DUSK_PLATFORM_PS4)
+    if (ioctl(fd, FIONBIO, &enabled) == 0) return true;
+    const int ioctlError = errno;
+    error = errnoText("SO_NBIO", nativeError) + ", " + errnoText("fcntl(O_NONBLOCK)", flagsError) +
+            ", " + errnoText("FIONBIO", ioctlError);
+#else
+    error = errnoText("fcntl(O_NONBLOCK)", flagsError);
+#endif
+    return false;
 }
 
 sockaddr_in makeAddress(uint32_t addressBe, uint16_t port)
 {
     sockaddr_in address;
     memset(&address, 0, sizeof(address));
-#if defined(__FreeBSD__)
+#if defined(__FreeBSD__) || defined(__APPLE__)
     address.sin_len = sizeof(address);
 #endif
     address.sin_family = AF_INET;
@@ -117,12 +142,15 @@ bool TcpSocket::connect(uint32_t addressBe, uint16_t port, int timeoutMs, const 
         error = errnoText("socket", errno);
         return false;
     }
-#ifdef SO_NOSIGPIPE
+#if defined(SO_NOSIGPIPE) && !defined(DUSK_PLATFORM_PS4)
     int suppressSignal = 1;
-    if (setsockopt(fd_, SOL_SOCKET, SO_NOSIGPIPE, &suppressSignal, sizeof(suppressSignal)) != 0) { close(); return false; }
+    if (setsockopt(fd_, SOL_SOCKET, SO_NOSIGPIPE, &suppressSignal, sizeof(suppressSignal)) != 0) {
+        error = errnoText("SO_NOSIGPIPE", errno);
+        close();
+        return false;
+    }
 #endif
-    if (!setNonBlocking(fd_)) {
-        error = errnoText("fcntl(O_NONBLOCK)", errno);
+    if (!setNonBlocking(fd_, error)) {
         close();
         return false;
     }
@@ -145,7 +173,12 @@ bool TcpSocket::connect(uint32_t addressBe, uint16_t port, int timeoutMs, const 
     }
     int soError = 0;
     socklen_t length = sizeof(soError);
-    if (getsockopt(fd_, SOL_SOCKET, SO_ERROR, &soError, &length) != 0 || soError != 0) {
+    if (getsockopt(fd_, SOL_SOCKET, SO_ERROR, &soError, &length) != 0) {
+        error = errnoText("getsockopt(SO_ERROR)", errno);
+        close();
+        return false;
+    }
+    if (soError != 0) {
         error = errnoText(("connect to " + target).c_str(), soError);
         close();
         return false;
@@ -222,9 +255,11 @@ bool udpExchange(uint32_t addressBe, uint16_t port, const std::vector<uint8_t>& 
     }
     bool ok = false;
     const sockaddr_in address = makeAddress(addressBe, port);
-    if (!setNonBlocking(fd)) {
-        error = errnoText("fcntl(O_NONBLOCK)", errno);
-    } else if (::connect(fd, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) != 0) {
+    if (!setNonBlocking(fd, error)) {
+        ::close(fd);
+        return false;
+    }
+    if (::connect(fd, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) != 0) {
         error = errnoText("connect(udp)", errno);
     } else if (send(fd, request.data(), request.size(), kSendFlags) != static_cast<ssize_t>(request.size())) {
         error = errnoText("send(udp)", errno);

@@ -25,6 +25,8 @@ All notable changes to NULL_store. The format follows [Keep a Changelog](https:/
 ### Fixed
 - Setup guides and advertisements from the default catalogue were listed as games. They are now left out, also when a
   page of the source holds nothing else.
+- The packaged BG worker could not open network connections because the console refuses `fcntl` there. DNS and HTTPS
+  sockets now use the socket option for PS4, and an error names the step that failed.
 
 ## [1.1.0] - 2026-11-25
 

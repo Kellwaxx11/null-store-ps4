@@ -11,10 +11,14 @@ test-worker-entry: build/test_worker_entry
 
 build/test_network_ps4: tests/test_network_ps4.cpp src/network_ps4.cpp src/network_ps4.h build/trusted_roots.h
 	$(HOST_CXX) -std=c++17 -O1 -g -fsanitize=address,undefined -idirafter $(TOOLCHAIN)/include $< -lpthread -o $@
+build/test_debrid_socket: tests/test_debrid_socket.cpp src/net_compat.h third_party/net/Socket.cpp third_party/net/Socket.h third_party/net/SocketErrors.h third_party/net/core/Platform.h
+	@mkdir -p build
+	$(HOST_CXX) -std=c++17 -O1 -g -fsanitize=address,undefined -DPORTAL_HOST -DDUSK_PLATFORM_PS4 -Isrc -Ithird_party -idirafter $(TOOLCHAIN)/include $< -lpthread -o $@
 .PHONY: test-network
 test: test-network
-test-network: build/test_network_ps4
+test-network: build/test_network_ps4 build/test_debrid_socket
 	./build/test_network_ps4
+	./build/test_debrid_socket
 build/test_sony_art: tests/test_sony_art.cpp src/sony_art.h src/json_lite.h
 	@mkdir -p build
 	$(HOST_CXX) -std=c++17 -O1 -g -fsanitize=address,undefined -Isrc $< -o $@
