@@ -65,5 +65,10 @@ int debridVerify(const std::string& metainfo, const std::string& destination, co
 // Every file is on the drive at its full size, so only its hashes are left to check.
 bool debridFilesPresent(const std::string& metainfo, const std::string& destination);
 
+// A torrent keeps its folders, a Debrid download puts all files side by side. Renames the files that are
+// already there for the other method; what is in them has to be hashed afterwards. After an interruption or
+// an error (false, see errno) the next call goes on with the rest.
+bool changeDownloadLayout(const std::string& metainfo, const std::string& destination, bool debrid);
+
 // For tests: the magnet link of a torrent (its info hash, name and trackers).
 std::string debridMagnet(const std::string& metainfo);

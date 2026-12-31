@@ -303,7 +303,7 @@ void Application::handleInput()
     // everywhere else.
     if (pad_.pressed(BtnCross)) {
         if (ui.tab == TAB_DOWNLOADS && !ui.dialogOpen()) {
-            if (ui.canEditQueue() && ui.selectedJob()) {
+            if (ui.canEditQueue() && ui.selectedJob() && !ui.askDownloadMethod()) {
                 ui.seedRequested(sceKernelGetProcessTime());
                 downloads_->toggle(ui.selectedJob());
             }
@@ -311,9 +311,9 @@ void Application::handleInput()
             ui.action(CONFIRM);
         }
     }
-    // R3 checks a finished download piece by piece and repairs what is damaged.
-    if (pad_.pressed(BtnR3) && ui.tab == TAB_DOWNLOADS && !ui.dialogOpen() && ui.canEditQueue() && ui.finishedJob()) {
-        downloads_->verify(ui.finishedJob());
+    // R3 opens the options of the download under the cursor.
+    if (pad_.pressed(BtnR3) && ui.tab == TAB_DOWNLOADS && !ui.dialogOpen()) {
+        ui.action(JOB_OPTIONS);
     }
     if (pad_.pressed(BtnOptions)) {
         ui.action(SETTINGS); // Settings on the catalogue, the torrent client on the Downloads tab
@@ -423,6 +423,18 @@ void Application::handleRequests()
     if (ui.cancelRequest) {
         ui.cancelRequest = false;
         downloads_->remove(ui.cancelJob, ui.removeFiles);
+    }
+    if (ui.verifyRequest) {
+        ui.verifyRequest = false;
+        downloads_->verify(ui.optionsJob);
+    }
+    if (ui.methodRequest) {
+        ui.methodRequest = false;
+        downloads_->setMethod(ui.optionsJob, ui.methodProvider);
+    }
+    if (ui.retryRequest) {
+        ui.retryRequest = false;
+        downloads_->toggle(ui.optionsJob);
     }
 
     if (ui.refreshRequest) {

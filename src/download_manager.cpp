@@ -43,10 +43,8 @@ static int savedDebridService(const std::string& path)
 static DebridConfig jobDebridConfig(const std::string& root, const std::string& path, const DownloadRow& job)
 {
     if (isDiagnosticTorrent(job.url)) return {};
-    const auto pinned = readFile(path + ".transport");
-    if (pinned.size() == 2 && pinned[1] == '\n' && pinned[0] >= '0' && pinned[0] <= '5')
-        return debridConfig(root, pinned[0] - '0');
-    if (const int saved = savedDebridService(path)) return debridConfig(root, saved);
+    const int method = savedDownloadMethod(path);
+    if (method >= 0) return debridConfig(root, method);
     if (job.done > 0 || downloadQueue::localTorrent(job)) return {};
     return debridConfig(root);
 }
@@ -55,6 +53,29 @@ static std::string metadataPath(const std::string& root, int id) { return root +
 // the affected bytes away again, so nothing else has to be asked: no service, no check of the files.
 static bool downloaded(const DownloadRow& job) {
     return job.total && job.done == job.total && !job.infoHash.empty() && !isDiagnosticTorrent(job.url);
+}
+// The files of a direct torrent and of a Debrid download lie in different places. The record of the old
+// method stays until runJob() has moved them, so a switch survives a restart.
+static bool writeMethod(const std::string& path, int provider) {
+    const bool debrid = savedDebridDownload(path), direct = !debrid && readFile(path + ".transport") == "0\n";
+    struct stat info{};
+    if (!provider && debrid && !savedDebridService(path)) {
+        const auto old = readFile(path + ".transport");
+        if (!durableReplace(path + ".debrid", old + "\n", 0644)) return false;
+    }
+    if (provider && direct && !savedDebridService(path) && portalPathInfo((path + ".resume").c_str(), &info) != 0 &&
+        !durableReplace(path + ".resume", "moved\n", 0644)) return false;
+    return durableReplace(path + ".transport", std::to_string(provider) + "\n", 0644);
+}
+static bool finishMethodChange(const std::string& path, const std::string& meta, const std::string& dest, bool debrid) {
+    struct stat info{};
+    if (portalPathInfo((path + (debrid ? ".resume" : ".debrid")).c_str(), &info) != 0) return errno == ENOENT;
+    if (portalPathInfo(dest.c_str(), &info) == 0 && !changeDownloadLayout(meta, dest, debrid)) return false;
+    // The index and the receipt describe the old files. The marker goes last.
+    const char* suffixes[] = {".verified", debrid ? "" : ".resume", debrid ? ".resume" : ".debrid"};
+    for (const char* suffix : suffixes)
+        if (*suffix && unlink((path + suffix).c_str()) && errno != ENOENT) return false;
+    return true;
 }
 enum { SEED_AUTO = 1, SEED_MANUAL = 2 };
 static const double kSeedRetrySeconds = 60;
@@ -260,7 +281,7 @@ bool DownloadManager::enqueue(const Game& game, const TorrentLink& link, std::st
         if (!row.removed) ++visible;
         if (row.url == link.url && !existing) existing = &row;
     }
-    const bool retry = existing && existing->state == DownloadState::Failed && !metadata.empty();
+    const bool retry = existing && existing->state == DownloadState::Failed && (!metadata.empty() || provider >= 0);
     bool ok = false;
     if (!loadError.empty()) why = loadError;
     else if (!sourceURL(link.url) && !isDiagnosticTorrent(link.url))
@@ -294,23 +315,27 @@ bool DownloadManager::enqueue(const Game& game, const TorrentLink& link, std::st
         }
         const int id = existing ? existing->id : nextId;
         const auto path = root + "/torrents/" + std::to_string(id) + ".torrent";
-        const bool chooseMethod = provider >= 0 && (!existing ||
-            (existing->removed && existing->done == 0 && existing->infoHash.empty() &&
-             readFile(path + ".transport").empty() && !savedDebridService(path)));
+        const bool running = existing && transferringLocked(id);
+        const bool chooseMethod = provider >= 0 && (!existing || existing->state != DownloadState::Complete);
         if (!metadata.empty() && !durableReplace(path, metadata, 0644)) {
             why = "Could not save cached torrent data for the background service.";
-        } else if (chooseMethod && !durableReplace(path + ".transport", std::to_string(provider) + "\n", 0644)) {
+        } else if (chooseMethod && !running && !writeMethod(path, provider)) {
             if (!existing && !metadata.empty()) unlink(path.c_str());
             why = "Could not save the download method. Check storage and retry.";
         } else {
             if (existing) {
                 existing->removed = false;
-                if (existing->state != DownloadState::Complete) {
+                if (chooseMethod && running) {
+                    existing->nextMethod = provider;
+                    existing->state = DownloadState::Pausing;
+                    existing->phase = "Changing the download method";
+                } else if (existing->state != DownloadState::Complete) {
                     existing->state = DownloadState::Queued;
                     existing->phase = "Queued for resume";
                 } else existing->phase = stateName(existing->state);
                 existing->error.clear();
-                why = "Restored the existing download with its saved method and progress.";
+                why = chooseMethod ? "Restored the existing download with the chosen method." :
+                      "Restored the existing download with its saved method and progress.";
             } else {
                 DownloadRow row;
                 row.id = nextId++;
@@ -344,7 +369,7 @@ DownloadRow* DownloadManager::nextQueuedLocked() {
     // Give fresh jobs a turn first, then retry idle torrents in the order they yielded.
     DownloadRow* next=nullptr;
     for (auto& job : jobs) {
-        if (job.removed || job.deleteFiles || job.state!=DownloadState::Queued || job.verify || transferringLocked(job.id)) continue;
+        if (job.removed || job.deleteFiles || job.state!=DownloadState::Queued || job.verify || job.nextMethod>=0 || transferringLocked(job.id)) continue;
         if (!job.retryOrder) return &job;
         if (!next || job.retryOrder<next->retryOrder) next=&job;
     }
@@ -521,6 +546,64 @@ void DownloadManager::verify(int id) {
     ++version;
     saveLocked();
     pthread_cond_broadcast(&changed);
+}
+// Go on with an unfinished download as a direct torrent (0) or through a Debrid service.
+bool DownloadManager::setMethod(int id,int provider,std::string& why) {
+    {
+        MutexLock lock(mutex);
+        auto* job=findLocked(id);
+        if (!job || job->removed || job->deleteFiles || provider<0 || provider>5 || isDiagnosticTorrent(job->url)) {
+            why="This download cannot use another method.";
+            return false;
+        }
+        if (job->state==DownloadState::Complete || job->verify) {
+            why="This download is already finished.";
+            return false;
+        }
+        why=provider ? "The download goes on through the Debrid service." : "The download goes on as a direct torrent.";
+        const bool changing=job->nextMethod>=0;
+        job->nextMethod=provider;
+        job->error.clear();
+        ++version;
+        if (transferringLocked(id)) {
+            // Its thread applies the choice as soon as the transfer has let go of the files.
+            job->state=DownloadState::Pausing;
+            job->phase="Changing the download method";
+            pthread_cond_broadcast(&changed);
+            return true;
+        }
+        if (changing) return true;
+        job->state=DownloadState::Paused;
+    }
+    applyMethod(id);
+    return true;
+}
+// nextMethod keeps every other thread away from the download until its files are written.
+void DownloadManager::applyMethod(int id) {
+    MutexLock lock(mutex);
+    auto* job=findLocked(id);
+    while (job && job->nextMethod>=0) {
+        const int provider=job->nextMethod;
+        const bool deleting=job->deleteFiles;
+        pthread_mutex_unlock(&mutex);
+        bool ok=false;
+        try {
+            ok=deleting || writeMethod(metadataPath(root,id),provider);
+        } catch (const std::exception&) {
+        }
+        pthread_mutex_lock(&mutex);
+        job=findLocked(id);
+        if (!job || job->nextMethod!=provider) continue; // chosen again meanwhile
+        job->nextMethod=-1;
+        if (!job->removed && !job->deleteFiles && job->state!=DownloadState::Complete && job->state!=DownloadState::Cancelled) {
+            job->state=ok ? DownloadState::Queued : DownloadState::Failed;
+            job->phase=ok ? "Queued for resume" : stateName(job->state);
+            job->error=ok ? "" : "Could not save the download method. Check storage and retry.";
+        }
+        ++version;
+        saveLocked();
+        pthread_cond_broadcast(&changed);
+    }
 }
 bool DownloadManager::spawnWorkerLocked() {
     if (quitting || workerCount >= MAX_PARALLEL_DOWNLOADS)
@@ -748,7 +831,7 @@ void DownloadManager::cleanupLoop() {
         int id=0;
         std::string dir;
         for (const auto& job : jobs) {
-            if (!job.deleteFiles || unsavedDeletes.count(job.id) || transferringLocked(job.id)) continue;
+            if (!job.deleteFiles || job.nextMethod>=0 || unsavedDeletes.count(job.id) || transferringLocked(job.id)) continue;
             id=job.id;
             dir=job.outputDir;
             break;
@@ -910,8 +993,14 @@ void DownloadManager::loop(WorkerContext*worker){for(;;){
         }
         j->rate=0;
         j->peers=0;
+        if (j->state==DownloadState::Complete) j->nextMethod=-1;
         saveLocked();
         ++version;
+        if (j->nextMethod>=0) {
+            pthread_mutex_unlock(&mutex);
+            applyMethod(id);
+            pthread_mutex_lock(&mutex);
+        }
     }
     worker->jobId=0;
     worker->yielding=false;
@@ -1037,6 +1126,10 @@ int DownloadManager::runJob(WorkerContext* worker,const DownloadRow& job) {
         const DebridNet* net=debridNet;
         if (!durableReplace(path+".transport",std::to_string(debrid.service)+"\n",0644)) {
             error(worker,"Could not save the download method. Check storage and retry.");
+            return -1;
+        }
+        if (!finishMethodChange(path,meta,dest,debrid.service!=0)) {
+            error(worker,"Could not move the files for the other download method. Check the download drive and retry.");
             return -1;
         }
         if (debrid.service && (job.verify || debridFilesPresent(meta,dest))) {

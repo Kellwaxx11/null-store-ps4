@@ -144,6 +144,16 @@ int runPortalService(const std::string&root,DownloadFetch fetch,int port,const D
                             break;
                         }
                         case PAUSE:case RESUME:case CANCEL:case REMOVE:case REMOVE_DELETE:case VERIFY:{int id=r.u32();r.end();uint64_t stamp=0;std::vector<DownloadRow>jobs;manager.snapshot(stamp,jobs);bool exists=false;for(auto&j:jobs)if(j.id==id)exists=true;if(!exists)throw std::runtime_error("Download no longer exists");if(cmd==REMOVE||cmd==REMOVE_DELETE)manager.remove(id,cmd==REMOVE_DELETE);else if(cmd==CANCEL)manager.cancel(id);else if(cmd==VERIFY)manager.verify(id);else manager.setPaused(id,cmd==PAUSE);break;}
+                        case SET_METHOD: {
+                            const int id = r.u32();
+                            const uint32_t provider = r.u32();
+                            r.end();
+                            std::string why;
+                            if (provider > 5 || !manager.setMethod(id, static_cast<int>(provider), why))
+                                throw std::runtime_error(why.empty() ? "Invalid download method." : why);
+                            data.string(why);
+                            break;
+                        }
                         case STOP:r.end();SERVICE_LOG("server: STOP command received");serviceQuit=1;break;
                         default:throw std::runtime_error("Unsupported service command");
                     }

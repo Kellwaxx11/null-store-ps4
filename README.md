@@ -61,7 +61,7 @@ Select **Play trailer** and press **X**, or press **L3** on the game page. On se
 | --- | --- |
 | Pause or resume the highlighted transfer | **X** |
 | Seed a finished torrent, or stop seeding | **X** |
-| Verify the files of a finished download | **R3** |
+| Verify the files, or change between direct torrent and Debrid | **R3** |
 | Remove a transfer and choose whether to keep its files | **Square** |
 | Install a package from a completed transfer | **Triangle**, select a compatible `.pkg`, then **X** |
 | Open the **BG worker** menu | **L3** |
@@ -74,7 +74,9 @@ Select **Play trailer** and press **X**, or press **L3** on the game page. On se
 
 **A finished download stays ready to install.** Once every piece has been checked, pausing, resuming or seeding does not change that. This also applies to a Debrid download that has all its data, even if the service is no longer available.
 
-**To verify a finished download**, highlight it and press **R3**. Use this if an installation keeps failing. The store reads every file again, which can take a while for a large game, and downloads only missing or damaged parts. Nothing is verified unless you ask for it. Press **X** to stop. If no damage was found by then, the download is still ready to install.
+**To verify a finished download**, highlight it, press **R3** and choose **Verify files**. Use this if an installation keeps failing. The store reads every file again, which can take a while for a large game, and downloads only missing or damaged parts. Nothing is verified unless you ask for it. Press **X** to stop. If no damage was found by then, the download is still ready to install.
+
+**To change how a download is transferred**, highlight it, press **R3** and choose direct torrent or your Debrid service. The data already on the console is kept. If a Debrid service is turned off or its key has expired, **X** on the download also asks which method to use. To do this while the BG worker is running, update it from **Downloads → L3**.
 
 **To seed a finished torrent**, highlight it and press **X**. Other people can then download it from you until you press **X** again. To share every torrent after it finishes, use **Settings → Torrent client**. Uploading must be turned on there. Downloads made through a Debrid service are not seeded. The row shows **Seeding** with the number of peers and the data uploaded, or the reason why it is not shared. To verify or seed in the background, update the BG worker from **Downloads → L3**.
 
@@ -119,7 +121,7 @@ These steps keep your queue and downloaded files. Leave the startup records in p
 
 PS4 Torrent, GameTorrent and Love Games are ready on first launch. The store opens a bundled catalogue and refreshes listings from those sites in the background. **Options → Refresh catalogue** starts a manual refresh. **Options → Catalog source** lets you filter by site, press **Square** to switch between grouped and separate listings, or scan a QR code to add a source from your phone. You can also import [sources.json from USB](SOURCES.md).
 
-In **Settings → Download method**, choose **Direct torrent**, **Always use Debrid**, or **Ask each time**. Direct torrents download from reachable peers. To use Real-Debrid, AllDebrid, Premiumize, TorBox or Debrid-Link, choose a service in Settings and enter its API key. With **Ask each time**, the store offers direct torrent and your configured provider before adding a transfer. Each queued transfer keeps its chosen method when it resumes.
+In **Settings → Download method**, choose **Direct torrent**, **Always use Debrid**, or **Ask each time**. Direct torrents download from reachable peers. To use Real-Debrid, AllDebrid, Premiumize, TorBox or Debrid-Link, choose a service in Settings and enter its API key. With **Ask each time**, the store offers direct torrent and your configured provider before adding a transfer. Each queued transfer keeps its chosen method when it resumes, until you change it in **Downloads → R3**.
 
 The interface supports English, Brazilian Portuguese, Spanish, Turkish, French and Italian. [PS4 test guide](TESTING.md)
 

@@ -16,6 +16,7 @@
 #include <memory>
 #include <map>
 #include <mutex>
+#include <set>
 #include <vector>
 #ifdef _WIN32
 #include <io.h>
@@ -1303,6 +1304,48 @@ bool debridFilesPresent(const std::string& metainfo, const std::string& destinat
         const std::string path = destination + "/" + file.first;
         uint64_t have = 0;
         if (!outputSize(path, have) || have != file.second || exists(path + ".parts")) return false;
+    }
+    return true;
+}
+
+bool changeDownloadLayout(const std::string& metainfo, const std::string& destination, bool debrid)
+{
+    struct Files {
+        std::vector<std::string> paths;
+        std::set<std::string> names;
+    } files;
+    const auto record = [](void* opaque, const char* relative, uint64_t) -> int {
+        auto& list = *static_cast<Files*>(opaque);
+        list.paths.push_back(relative);
+        return list.names.insert(safeName(relative)).second ? 0 : 1;
+    };
+    // Without a name of its own for every file a service cannot be used, so there is nothing to move either.
+    const int listed = torrent_list_files(reinterpret_cast<const unsigned char*>(metainfo.data()), metainfo.size(), record, &files);
+    if (listed) return listed > 0;
+    const auto present = [](const std::string& path) {
+        struct stat info{};
+        return portalPathInfo(path.c_str(), &info) == 0 && S_ISREG(info.st_mode);
+    };
+    // A file can have the name of the torrent's folder, so everything moves aside first.
+    const auto aside = [&](size_t index) { return destination + "/.moving-" + std::to_string(index); };
+    for (size_t i = 0; i < files.paths.size(); ++i) {
+        const std::string nested = destination + "/" + files.paths[i], flat = destination + "/" + safeName(files.paths[i]);
+        if (unlink((flat + ".parts").c_str()) && errno != ENOENT) return false;
+        const std::string& from = debrid ? nested : flat;
+        if (nested != flat && present(from) && !present(aside(i)) && rename(from.c_str(), aside(i).c_str())) return false;
+    }
+    if (debrid) {
+        for (const auto& path : files.paths)
+            for (size_t slash = path.rfind('/'); slash != std::string::npos && slash; slash = path.rfind('/', slash - 1))
+                if (rmdir((destination + "/" + path.substr(0, slash)).c_str())) break; // still in use
+    }
+    for (size_t i = 0; i < files.paths.size(); ++i) {
+        if (!present(aside(i))) continue;
+        const std::string path = debrid ? safeName(files.paths[i]) : files.paths[i], to = destination + "/" + path;
+        for (size_t slash = path.find('/'); slash != std::string::npos; slash = path.find('/', slash + 1))
+            if (mkdir((destination + "/" + path.substr(0, slash)).c_str(), 0777) && errno != EEXIST) return false;
+        if (unlink(to.c_str()) && errno != ENOENT) return false;
+        if (rename(aside(i).c_str(), to.c_str())) return false;
     }
     return true;
 }

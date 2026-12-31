@@ -149,7 +149,8 @@ void StoreView::draw(StoreState& s, float dt, const Texture* trailerFrame, Trail
                           (s.settings ? 8u : 0u) | (s.downloadLocationPicker ? 16u : 0u) |
                           (s.sourceFilterPicker ? 32u : 0u) | (s.sortPicker ? 64u : 0u) | (s.debridPicker ? 128u : 0u) |
                           (s.trailerOpen ? 2048u : 0u) | (s.screenshotOpen ? 4096u : 0u) | (s.versionPicker ? 8192u : 0u) |
-                          (s.downloadPolicyPicker ? 16384u : 0u) | (s.downloadMethodPrompt ? 32768u : 0u) | (s.torrentSettings ? 65536u : 0u);
+                          (s.downloadPolicyPicker ? 16384u : 0u) | (s.downloadMethodPrompt ? 32768u : 0u) | (s.torrentSettings ? 65536u : 0u) |
+                          (s.downloadMenu ? 131072u : 0u);
     if (open != openDialogs_) {
         openDialogs_ = open;
         dialog_.snap(0.0f);
@@ -191,7 +192,8 @@ void StoreView::draw(StoreState& s, float dt, const Texture* trailerFrame, Trail
                        tr(s.workerMenu ? workerActionLabel(s.workerActions[i]) : remove[i]), kFontBody, i == s.menuChoice);
             dialogHints(frame, {{{Key::Cross}, tr("Select")}, {{Key::Circle}, tr("Back")}});
         }
-        if (s.downloadMethodPrompt) drawDownloadMethod(s);
+        if (s.downloadMenu) drawDownloadOptions(s);
+        else if (s.downloadMethodPrompt) drawDownloadMethod(s);
         else if (s.sourcePicker) drawSourcePicker(s);
         if (s.keyboard) drawKeyboard(s);
         if (s.installPicker) drawInstallPicker(s);
@@ -718,8 +720,8 @@ void StoreView::drawDownloads(StoreState& s)
         } else {
             hints.push_back({ { Key::Triangle }, tr("Install") });
             hints.push_back({ { Key::Cross }, seedingDownload(job) ? tr("Stop seeding") : tr("Seed") });
-            hints.push_back({ { Key::R3 }, tr("Verify files") });
         }
+        if (s.hasOptions(job)) hints.push_back({ { Key::R3 }, tr("Download options") });
         hints.push_back({ { Key::Square }, finished ? tr("Delete") : tr("Cancel") });
     }
     hints.push_back({ { Key::Options }, tr("Torrent client") });
@@ -893,7 +895,7 @@ void StoreView::drawInstallPicker(const StoreState& s)
     }
     const bool failedInstall = !worker && s.installSelected < int(s.packages.size()) &&
                                s.packages[s.installSelected].state == InstallState::Error;
-    const char* instruction = failedInstall ? tr("If this keeps failing, close this window and press R3 to verify the files.") :
+    const char* instruction = failedInstall ? tr("If this keeps failing, close this window, press R3 and verify the files.") :
                               !worker ? tr("Choose a package. Install the base game before updates or DLC.") :
                               s.showWorkerWarning ? tr("Users reported crashes on PS4 14.02 in earlier versions. Use in-app downloads.") :
                               installed ? tr("Close this window, then press L3 to start the BG worker.") :
@@ -1129,13 +1131,22 @@ void StoreView::drawDebridPicker(const StoreState& s)
     dialogHints(frame, { { { Key::Cross }, tr("Choose service") }, { { Key::Circle }, tr("Back") } });
 }
 
+// The dialogs keep the cursor on the download they belong to.
+std::string StoreView::jobTitle(const StoreState& s)
+{
+    if (s.jobs.empty()) return {};
+    const DownloadRow& job = s.jobs[std::clamp(s.jobSelected, 0, int(s.jobs.size()) - 1)];
+    const auto name = textOf(s, s.downloadListing(job)).title;
+    return name.empty() ? std::string(tr("Download")) : name;
+}
+
 void StoreView::drawDownloadMethod(const StoreState& s)
 {
     const bool prompt = s.downloadMethodPrompt;
     const Rect frame = dialog(1100, prompt ? 460 : 540, tr(prompt ? "How do you want to download?" : "Download method"));
     const float x = frame.x + 56.0f;
     const float width = frame.w - 112.0f;
-    r_.textFit(prompt ? s.downloadGame.title : tr("Applies to new downloads."), x,
+    r_.textFit(prompt ? (s.methodForJob ? jobTitle(s) : s.downloadGame.title) : tr("Applies to new downloads."), x,
                frame.y + 120.0f, kFontSmall, kMuted, width);
     if (prompt) {
         settingRow(box(x, frame.y + 150.0f, width, 62.0f), tr("Direct torrent"),
@@ -1149,6 +1160,30 @@ void StoreView::drawDownloadMethod(const StoreState& s)
         for (int i = DOWNLOAD_DIRECT; i <= DOWNLOAD_ASK; ++i)
             settingRow(box(x, frame.y + 150.0f + i * 76.0f, width, 62.0f), tr(downloadPolicyName(i)),
                        tr(descriptions[i]), i == s.downloadPolicyChoice);
+    }
+    dialogHints(frame, {{{Key::Cross}, tr("Select")}, {{Key::Circle}, tr("Back")}});
+}
+
+void StoreView::drawDownloadOptions(const StoreState& s)
+{
+    const int count = static_cast<int>(s.downloadOptions.size());
+    const Rect frame = dialog(1100, 232.0f + count * 76.0f, tr("Download options"));
+    const float x = frame.x + 56.0f;
+    const float width = frame.w - 112.0f;
+    r_.textFit(jobTitle(s), x, frame.y + 120.0f, kFontSmall, kMuted, width);
+    for (int i = 0; i < count; ++i) {
+        const Rect row = box(x, frame.y + 150.0f + i * 76.0f, width, 62.0f);
+        switch (s.downloadOptions[i]) {
+            case DownloadOption::Verify:
+                settingRow(row, tr("Verify files"), tr("Find and repair damage"), i == s.menuChoice);
+                break;
+            case DownloadOption::Direct:
+                settingRow(row, tr("Switch to direct torrent"), tr("Download from peers"), i == s.menuChoice);
+                break;
+            case DownloadOption::Debrid:
+                settingRow(row, trf("Switch to {0}", debridName(s.debrid)), tr("Download through Debrid"), i == s.menuChoice);
+                break;
+        }
     }
     dialogHints(frame, {{{Key::Cross}, tr("Select")}, {{Key::Circle}, tr("Back")}});
 }

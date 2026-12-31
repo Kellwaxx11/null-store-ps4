@@ -70,7 +70,7 @@ int main()
                                   "Finished seeding. Thank you for sharing.", "Debrid downloads are not seeded.",
                                   "Uploads are off in the torrent client settings.",
                                   "Could not start seeding. Check the network and try again.",
-                                  "If this keeps failing, close this window and press R3 to verify the files.",
+                                  "If this keeps failing, close this window, press R3 and verify the files.",
                                   "Waiting to verify files", "Preparing the file check", "Stopping the file check",
                                   "Files verified. No damage found.", "Files repaired and verified.",
                                   "Damaged files found. Downloading the affected parts again.", TORRENT_SEED_DAMAGED,
@@ -79,7 +79,16 @@ int main()
                                   "Could not read the downloaded files. Check the download drive and try again.",
                                   "Could not prepare the damaged files for repair. Check the download drive and retry.",
                                   "Not enough memory for this transfer. Lower the active downloads in Settings and retry.",
-                                  "To verify files, open Downloads and press L3 to update the BG worker."}) {
+                                  "To verify files, open Downloads and press L3 to update the BG worker.",
+                                  "Download options", "Find and repair damage", "Switch to direct torrent",
+                                  "Changing the download method", "The download goes on as a direct torrent.",
+                                  "The download goes on through the Debrid service.",
+                                  "This download cannot use another method.", "This download is already finished.",
+                                  "Could not save the download method. Check storage and retry.",
+                                  "Could not move the files for the other download method. Check the download drive and retry.",
+                                  "Restored the existing download with the chosen method.",
+                                  "Restored the existing download with its saved method and progress.",
+                                  "To change the download method, open Downloads and press L3 to update the BG worker."}) {
             const auto translated = trMessage(label);
             assert(!translated.empty() && translated != label);
         }

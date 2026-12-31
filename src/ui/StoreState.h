@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "debrid_receipt.h"
 #include "download_model.h"
 #include "download_paths.h"
 #include "download_queue_state.h"
@@ -46,13 +47,15 @@ enum Action {
     PAGE_PREV,
     PAGE_NEXT,
     MANAGE,
-    SETTINGS  // OPTIONS on the catalogue
+    SETTINGS, // OPTIONS on the catalogue
+    JOB_OPTIONS // R3: what can be done with the selected download
 };
 
 enum class WorkerAction {
     Start, UpdateAndStart, RepairAndStart, Stop, Install, Replace, Reinstall, Uninstall, Test,
     InstallReplacement, StartReplacement
 };
+enum class DownloadOption { Verify, Direct, Debrid };
 enum class DetailFocus { Version, Download, Media };
 
 inline const char* workerActionLabel(WorkerAction action) {
@@ -292,6 +295,11 @@ struct StoreState {
     int downloadPolicy = DOWNLOAD_DIRECT, downloadPolicyChoice = DOWNLOAD_DIRECT;
     bool downloadPolicyPicker = false, downloadMethodPrompt = false;
     int downloadMethodChoice = 0, enqueueProvider = 0;
+    // The menu and the method prompt of a download that is already in the queue.
+    bool downloadMenu = false, methodForJob = false;
+    std::vector<DownloadOption> downloadOptions;
+    int optionsJob = 0, methodProvider = 0;
+    bool verifyRequest = false, methodRequest = false, retryRequest = false;
     bool noticeStays = false;                // the notice stays until it is cleared
     bool officialArt = true; // game tiles from orbispatches.com when it has the title
     bool refreshRequest = false, artworkChanged = false;
@@ -536,8 +544,80 @@ struct StoreState {
             enqueueRequest = true;
         } else {
             downloadMethodPrompt = true;
+            methodForJob = false;
             downloadMethodChoice = downloadPolicy == DOWNLOAD_DEBRID ? 1 : 0;
         }
+    }
+
+    // How a queued download gets its data: 0 from peers, otherwise the Debrid service.
+    int downloadMethod(const DownloadRow& job) const
+    {
+        const int saved = savedDownloadMethod(data + "/torrents/" + std::to_string(job.id) + ".torrent");
+        return saved >= 0 ? saved : job.done > 0 || !debridConfigured() ? 0 : debrid;
+    }
+
+    static bool stopped(const DownloadRow& job)
+    {
+        return job.state == DownloadState::Failed || job.state == DownloadState::Paused || job.state == DownloadState::Cancelled;
+    }
+
+    static bool canChangeMethod(const DownloadRow& job)
+    {
+        return job.state != DownloadState::Complete && !(job.total && job.done == job.total && !job.infoHash.empty());
+    }
+
+    std::vector<DownloadOption> optionsFor(const DownloadRow& job, int method) const
+    {
+        std::vector<DownloadOption> options;
+        if (job.state == DownloadState::Complete) options.push_back(DownloadOption::Verify);
+        if (!canChangeMethod(job)) return options;
+        if (method > 0) options.push_back(DownloadOption::Direct);
+        if (debridConfigured() && method != debrid) options.push_back(DownloadOption::Debrid);
+        return options;
+    }
+
+    // For the hint below the list, which is drawn all the time. Reading a file can wait for a transfer
+    // that is writing, so the method is read again only when the download changes its state.
+    std::map<int, std::pair<DownloadState, int>> knownMethods;
+    bool hasOptions(const DownloadRow& job)
+    {
+        if (!canChangeMethod(job)) return job.state == DownloadState::Complete;
+        auto known = knownMethods.find(job.id);
+        if (known == knownMethods.end() || known->second.first != job.state)
+            known = knownMethods.insert_or_assign(job.id, std::make_pair(job.state, downloadMethod(job))).first;
+        return !optionsFor(job, known->second.second).empty();
+    }
+
+    // Cross on a stopped Debrid download. When its service failed, is switched off or has no key, the user
+    // chooses how to go on. False: resume it as before.
+    bool askDownloadMethod()
+    {
+        if (jobs.empty() || !canEditQueue()) return false;
+        const DownloadRow& job = jobs[std::min(jobSelected, int(jobs.size()) - 1)];
+        const bool failed = job.state == DownloadState::Failed;
+        if (!stopped(job) || !canChangeMethod(job)) return false;
+        const int method = downloadMethod(job);
+        if (method <= 0) return false;
+        const auto key = debridKeys.find(method);
+        const bool usable = debrid > 0 && key != debridKeys.end() && !key->second.empty();
+        if (usable && !failed) return false;
+        optionsJob = job.id;
+        methodForJob = downloadMethodPrompt = true;
+        downloadMethodChoice = usable && debridConfigured() ? 1 : 0;
+        dirty = true;
+        return true;
+    }
+
+    // A download that keeps its method is only resumed, which every BG worker can do.
+    void requestMethod(int provider)
+    {
+        const auto job = std::find_if(jobs.begin(), jobs.end(),
+                                      [this](const DownloadRow& row) { return row.id == optionsJob; });
+        if (job == jobs.end()) return;
+        methodProvider = provider;
+        methodRequest = downloadMethod(*job) != provider;
+        retryRequest = !methodRequest && stopped(*job);
+        knownMethods[job->id] = {job->state, provider};
     }
 
     // The key typed for the chosen service: spaces and line breaks around it go.
@@ -578,7 +658,7 @@ struct StoreState {
     bool dialogOpen() const
     {
         return workerStarting || confirmWorkerRemoval || removeMenu || workerMenu || settings || torrentSettings || sourceFilterPicker || sortPicker || debridPicker || downloadLocationPicker || installPicker || trailerOpen || screenshotOpen || versionPicker ||
-               sourcePicker || keyboard || downloadPolicyPicker || downloadMethodPrompt;
+               sourcePicker || keyboard || downloadPolicyPicker || downloadMethodPrompt || downloadMenu;
     }
 
     std::string downloadLocationName() const {
@@ -822,6 +902,8 @@ struct StoreState {
     void dismissQueueEdits()
     {
         removeMenu = cancelRequest = false;
+        downloadMenu = verifyRequest = methodRequest = retryRequest = false;
+        if (methodForJob) downloadMethodPrompt = false;
         if (installJob > 0) {
             installPicker = installScanRequest = installSubmitRequest = installAsNew = false;
             confirmInstallTask = -1;
@@ -832,12 +914,15 @@ struct StoreState {
     void clampSelections()
     {
         if (!canEditQueue()) dismissQueueEdits();
-        if (removeMenu) {
+        const bool jobMethod = downloadMethodPrompt && methodForJob;
+        if (removeMenu || downloadMenu || jobMethod) {
             // A previous removal can finish while this dialog is open.
-            const auto target = std::find_if(jobs.begin(), jobs.end(),
-                                              [this](const DownloadRow& row) { return row.id == cancelJob; });
-            if (target == jobs.end()) removeMenu = false;
-            else jobSelected = static_cast<int>(target - jobs.begin());
+            const int id = removeMenu ? cancelJob : optionsJob;
+            const auto target = std::find_if(jobs.begin(), jobs.end(), [id](const DownloadRow& row) { return row.id == id; });
+            if (target == jobs.end()) {
+                removeMenu = downloadMenu = false;
+                if (jobMethod) downloadMethodPrompt = false;
+            } else jobSelected = static_cast<int>(target - jobs.begin());
         }
         jobSelected = std::max(0, std::min(jobSelected, int(jobs.size()) - 1));
         installSelected = std::max(0, std::min(installSelected, int(packages.size()) - 1));
@@ -933,6 +1018,19 @@ struct StoreState {
                 workerMenu = !uninstallWorker;
                 const auto found = std::find(workerActions.begin(), workerActions.end(), confirmedWorkerAction);
                 menuChoice = found == workerActions.end() ? 0 : static_cast<int>(found - workerActions.begin());
+            }
+            return;
+        }
+        if (downloadMenu) {
+            if (a == UP) menuChoice = std::max(0, menuChoice - 1);
+            if (a == DOWN) menuChoice = std::min(static_cast<int>(downloadOptions.size()) - 1, menuChoice + 1);
+            if (a == BACK || a == CONFIRM) downloadMenu = false;
+            if (a == CONFIRM) {
+                switch (downloadOptions[menuChoice]) {
+                    case DownloadOption::Verify: verifyRequest = true; break;
+                    case DownloadOption::Direct: requestMethod(0); break;
+                    case DownloadOption::Debrid: requestMethod(debrid); break;
+                }
             }
             return;
         }
@@ -1164,13 +1262,15 @@ struct StoreState {
         if (downloadMethodPrompt) {
             if (a == BACK) {
                 downloadMethodPrompt = false;
-                if (sources.size() == 1) sourcePicker = false;
+                if (!methodForJob && sources.size() == 1) sourcePicker = false;
             }
             if (a == UP) downloadMethodChoice = 0;
             if (a == DOWN) downloadMethodChoice = 1;
             if (a == CONFIRM) {
                 downloadMethodPrompt = false;
-                if (downloadMethodChoice == 0 || debridConfigured()) {
+                if (methodForJob && (downloadMethodChoice == 0 || debridConfigured())) {
+                    requestMethod(downloadMethodChoice == 0 ? 0 : debrid);
+                } else if (downloadMethodChoice == 0 || debridConfigured()) {
                     enqueueProvider = downloadMethodChoice == 0 ? 0 : debrid;
                     enqueueRequest = true;
                 } else {
@@ -1196,8 +1296,18 @@ struct StoreState {
         if (tab == TAB_DOWNLOADS) {
             if (a == MANAGE) { workerMenu = true; menuChoice = 0; return; }
             if (a == SETTINGS) { torrentSettings = true; torrentSelected = 0; return; } // OPTIONS: the torrent client
-            if (!canEditQueue() && (a == FAVORITE || a == SEARCH)) return;
+            if (!canEditQueue() && (a == FAVORITE || a == SEARCH || a == JOB_OPTIONS)) return;
             const DownloadRow* job = jobs.empty() ? nullptr : &jobs[std::min(jobSelected, int(jobs.size()) - 1)];
+            if (a == JOB_OPTIONS) {
+                if (!job) return;
+                const int method = canChangeMethod(*job) ? downloadMethod(*job) : 0;
+                knownMethods[job->id] = {job->state, method};
+                downloadOptions = optionsFor(*job, method);
+                downloadMenu = !downloadOptions.empty();
+                optionsJob = job->id;
+                menuChoice = 0;
+                return;
+            }
             if (a == SEARCH) { // Triangle installs the packages of a finished download
                 if (!job || job->state != DownloadState::Complete) {
                     return;

@@ -9,6 +9,8 @@ struct DownloadRow {int id=0,gameId=0;std::string title,url,page,phase,error,inf
     uint64_t retryOrder=0;
     // Check of a finished download. It is saved as Complete until damage is found.
     bool verify=false;
+    // Chosen while the download was still running; written down once that has stopped. -1 for none.
+    int nextMethod=-1;
     // Sharing a finished download never changes its state, so it can always be installed.
     int seed=0; // 0 no, 1 until the limit in Settings, 2 until stopped by hand
     uint64_t seedUploaded=0,seedElapsed=0;double seedRetryAt=0;

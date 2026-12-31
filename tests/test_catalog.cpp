@@ -342,6 +342,157 @@ int main(){
     ui.jobs.clear();ui.action(BACK);
     // Download queue: Settings stays closed, only finished downloads install, Square cancels and deletes.
     ui.action(TAB_PREV);assert(ui.tab==TAB_DOWNLOADS);ui.action(SETTINGS);assert(!ui.settings&&ui.torrentSettings&&ui.dialogOpen()&&ui.tab==TAB_DOWNLOADS&&ui.torrentSelected==0);ui.action(CONFIRM);assert(ui.torrent.activeDownloads()==3);ui.action(SETTINGS);assert(!ui.torrentSettings&&!ui.settings&&ui.tab==TAB_DOWNLOADS);ui.torrent=TorrentSettings();saveTorrentSettings("build/test-data",ui.torrent);ui.action(SEARCH);assert(!ui.installPicker);
+    // The menu of one download, and the choice Cross offers when its Debrid service is of no use.
+    {
+        assert(system("rm -rf build/test-data/torrents && mkdir -p build/test-data/torrents") == 0);
+        const std::string files = "build/test-data/torrents/";
+        StoreState menu("assets", "build/test-data");
+        DownloadRow done, direct, pinned;
+        done.id = 1;
+        direct.id = 2;
+        pinned.id = 3;
+        done.state = DownloadState::Complete;
+        direct.state = DownloadState::Paused;
+        pinned.state = DownloadState::Failed;
+        done.done = done.total = direct.total = pinned.total = 100;
+        direct.done = pinned.done = 40;
+        writeFile(files + "2.torrent.transport", "0\n");
+        writeFile(files + "3.torrent.transport", "4\n");
+        menu.tab = TAB_DOWNLOADS;
+        menu.jobs = {done, direct, pinned};
+        menu.queueState = DownloadQueueState::Ready;
+        using Options = std::vector<DownloadOption>;
+
+        // A finished download is checked only on request.
+        menu.action(JOB_OPTIONS);
+        assert(menu.downloadMenu && menu.dialogOpen() && menu.downloadOptions == Options{DownloadOption::Verify});
+        menu.action(BACK);
+        assert(!menu.downloadMenu && !menu.verifyRequest);
+        menu.action(JOB_OPTIONS);
+        menu.action(CONFIRM);
+        assert(!menu.downloadMenu && menu.verifyRequest && menu.optionsJob == 1);
+        menu.verifyRequest = false;
+        assert(!menu.askDownloadMethod());
+
+        // Without a service there is nothing to offer for a direct torrent.
+        menu.debrid = 0;
+        menu.debridKeys.clear();
+        menu.action(DOWN);
+        menu.action(JOB_OPTIONS);
+        assert(!menu.downloadMenu);
+        menu.debrid = 4;
+        menu.debridKeys[4] = "expired";
+        menu.action(JOB_OPTIONS);
+        assert(menu.downloadMenu && menu.downloadOptions == Options{DownloadOption::Debrid});
+        menu.action(CONFIRM);
+        assert(menu.methodRequest && menu.optionsJob == 2 && menu.methodProvider == 4);
+        menu.methodRequest = false;
+        assert(!menu.askDownloadMethod());
+
+        // A Debrid download can always go on as a direct torrent, or move to the service now set up.
+        menu.action(DOWN);
+        menu.action(JOB_OPTIONS);
+        assert(menu.downloadOptions == Options{DownloadOption::Direct});
+        menu.action(CONFIRM);
+        assert(menu.methodRequest && menu.optionsJob == 3 && menu.methodProvider == 0);
+        menu.methodRequest = false;
+        menu.debrid = 1;
+        menu.debridKeys[1] = "key";
+        menu.action(JOB_OPTIONS);
+        assert((menu.downloadOptions == Options{DownloadOption::Direct, DownloadOption::Debrid}));
+        menu.action(UP);
+        assert(menu.menuChoice == 0);
+        menu.action(DOWN);
+        menu.action(DOWN);
+        assert(menu.menuChoice == 1);
+        menu.action(CONFIRM);
+        assert(menu.methodRequest && menu.methodProvider == 1);
+        menu.methodRequest = false;
+
+        // Service switched off, or its key removed: Cross asks, with the direct torrent selected.
+        for (bool off : {true, false}) {
+            menu.debrid = off ? 0 : 4;
+            if (off) menu.debridKeys[4] = "expired";
+            else menu.debridKeys.erase(4);
+            for (auto state : {DownloadState::Failed, DownloadState::Paused, DownloadState::Cancelled}) {
+                menu.jobs[2].state = state;
+                assert(menu.askDownloadMethod());
+                assert(menu.downloadMethodPrompt && menu.dialogOpen() && menu.downloadMethodChoice == 0);
+                menu.action(BACK);
+                assert(!menu.downloadMethodPrompt && !menu.methodRequest && !menu.enqueueRequest && !menu.sourcePicker);
+            }
+            // Pausing never needs the service.
+            for (auto state : {DownloadState::Active, DownloadState::Queued, DownloadState::Pausing}) {
+                menu.jobs[2].state = state;
+                assert(!menu.askDownloadMethod());
+            }
+            menu.jobs[2].state = DownloadState::Failed;
+            assert(menu.askDownloadMethod());
+            menu.action(CONFIRM);
+            assert(!menu.downloadMethodPrompt && menu.methodRequest && menu.methodProvider == 0 && !menu.enqueueRequest);
+            menu.methodRequest = false;
+            assert(menu.askDownloadMethod());
+            menu.action(DOWN);
+            menu.action(CONFIRM);
+            assert(!menu.methodRequest && menu.settings);
+            menu.settings = false;
+        }
+
+        // A download that failed with a working service keeps it unless the user changes it.
+        menu.debrid = 4;
+        menu.debridKeys[4] = "key";
+        assert(menu.askDownloadMethod() && menu.downloadMethodChoice == 1);
+        menu.action(CONFIRM);
+        assert(!menu.methodRequest && menu.retryRequest && menu.optionsJob == 3);
+        menu.retryRequest = false;
+        assert(menu.askDownloadMethod());
+        menu.action(UP);
+        menu.action(CONFIRM);
+        assert(menu.methodRequest && menu.methodProvider == 0 && !menu.retryRequest);
+        menu.methodRequest = false;
+        menu.jobs[2].state = DownloadState::Paused;
+        assert(!menu.askDownloadMethod());
+
+        // The hint below the list reads the saved method once for each state of a download.
+        assert(menu.hasOptions(menu.jobs[0]) && menu.hasOptions(menu.jobs[2]));
+        menu.jobs[1].state = DownloadState::Active;
+        menu.debrid = 0;
+        assert(!menu.hasOptions(menu.jobs[1]));
+        writeFile(files + "2.torrent.transport", "4\n");
+        assert(!menu.hasOptions(menu.jobs[1]));
+        menu.jobs[1].state = DownloadState::Queued;
+        assert(menu.hasOptions(menu.jobs[1]));
+
+        // Every byte is there: nothing is left to choose.
+        menu.jobs[2].done = 100;
+        menu.jobs[2].infoHash = std::string(40, 'a');
+        assert(!menu.askDownloadMethod());
+        menu.action(JOB_OPTIONS);
+        assert(!menu.downloadMenu && !menu.hasOptions(menu.jobs[2]));
+        menu.jobs[2].done = 40;
+
+        // Another owner of the queue, or a download that is gone, closes both dialogs.
+        for (bool prompt : {true, false}) {
+            for (bool gone : {true, false}) {
+                menu.jobs = {done, direct, pinned};
+                menu.jobSelected = 2;
+                menu.queueState = DownloadQueueState::Ready;
+                if (prompt) assert(menu.askDownloadMethod());
+                else menu.action(JOB_OPTIONS);
+                assert(menu.dialogOpen());
+                menu.jobs = {done, pinned};
+                menu.clampSelections();
+                assert(menu.dialogOpen() && menu.selectedJob() == 3);
+                if (gone) menu.jobs = {done};
+                else menu.queueState = DownloadQueueState::Saved;
+                menu.clampSelections();
+                assert(!menu.dialogOpen() && !menu.methodRequest && !menu.retryRequest && !menu.verifyRequest);
+            }
+        }
+        menu.action(JOB_OPTIONS);
+        assert(!menu.downloadMenu);
+        assert(system("rm -rf build/test-data/torrents") == 0);
+    }
     // Cross on a finished download always gets an answer.
     {
         const auto jobs = ui.jobs;

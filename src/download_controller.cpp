@@ -96,33 +96,64 @@ bool DownloadController::enqueue(const Game&g,const TorrentLink&l,std::string&wh
     }
     bool ok=ensureLocalLocked(true)&&local->enqueue(g,l,why,"","",provider);pthread_mutex_unlock(&mutex);return ok;
 }
+// The worker cannot reach every source. When it failed to fetch the torrent file, the store fetches it.
+bool DownloadController::prepareRetryLocked(int id, int provider) {
+    if (local || !remote.isConnected()) return false;
+    const auto row = std::find_if(visibleJobs.begin(), visibleJobs.end(),
+                                  [id](const DownloadRow& job) { return job.id == id; });
+    if (row == visibleJobs.end() || row->state != DownloadState::Failed) return false;
+    const bool needsMetadata = row->error.find("Could not fetch a torrent file") == 0 ||
+        row->error.find("Could not reach the torrent source") == 0 ||
+        row->error.find("The source returned an invalid torrent") == 0;
+    if (!needsMetadata || (!sourceURL(row->url) && !isDiagnosticTorrent(row->url))) return false;
+    const auto waiting = std::find_if(pendingEnqueues.begin(), pendingEnqueues.end(),
+                                      [&](const PendingEnqueue& item) { return item.link.url == row->url; });
+    if (waiting != pendingEnqueues.end()) {
+        if (provider >= 0) waiting->provider = provider;
+        return true;
+    }
+    if (activeRetryId == id && provider < 0) return true;
+    Game game;
+    game.id = row->gameId;
+    game.url = row->page;
+    game.title = row->title;
+    pendingEnqueues.push_back({game, {row->title, row->url}, provider, id});
+    return true;
+}
 void DownloadController::toggle(int id) {
+    MutexLock lock(mutex);
+    if (prepareRetryLocked(id, -1)) return;
+    if (local) local->toggle(id);
+    else remote.toggle(id);
+}
+// The choice is written to disk, so the monitor thread does it and not the one that draws.
+void DownloadController::setMethod(int id, int provider) {
+    MutexLock lock(mutex);
+    if (prepareRetryLocked(id, provider)) return;
+    for (auto& item : pendingMethods) {
+        if (item.id != id) continue;
+        item.provider = provider;
+        return;
+    }
+    pendingMethods.push_back({id, provider});
+}
+void DownloadController::changeMethod() {
     pthread_mutex_lock(&mutex);
-    bool prepare = false;
-    if (!local && remote.isConnected()) {
-        for (const auto& row : visibleJobs) {
-            if (row.id != id || row.state != DownloadState::Failed) continue;
-            const bool needsMetadata = row.error.find("Could not fetch a torrent file") == 0 ||
-                row.error.find("Could not reach the torrent source") == 0 ||
-                row.error.find("The source returned an invalid torrent") == 0;
-            if (!needsMetadata || (!sourceURL(row.url) && !isDiagnosticTorrent(row.url))) break;
-            Game game;
-            game.id = row.gameId;
-            game.url = row.page;
-            game.title = row.title;
-            if (activeRetryId != id &&
-                std::none_of(pendingEnqueues.begin(), pendingEnqueues.end(),
-                             [&](const PendingEnqueue& item) { return item.link.url == row.url; }))
-                pendingEnqueues.push_back({game, {row.title, row.url}, -1, id});
-            prepare = true;
-            break;
-        }
+    if (pendingMethods.empty()) {
+        pthread_mutex_unlock(&mutex);
+        return;
     }
-    if (!prepare) {
-        if (local) local->toggle(id);
-        else remote.toggle(id);
-    }
+    const PendingMethod item = pendingMethods.front();
+    pendingMethods.erase(pendingMethods.begin());
+    // Only this thread replaces the local manager, so it stays valid without the lock.
+    DownloadManager* manager = local.get();
+    if (!manager) remote.setMethod(item.id, item.provider);
     pthread_mutex_unlock(&mutex);
+    if (!manager) return;
+    std::string why;
+    manager->setMethod(item.id, item.provider, why);
+    MutexLock lock(mutex);
+    notice = why;
 }
 void DownloadController::verify(int id){MutexLock lock(mutex);if(local)local->verify(id);else remote.verify(id);}
 void DownloadController::cancel(int id){pthread_mutex_lock(&mutex);if(local)local->cancel(id);else remote.cancel(id);pthread_mutex_unlock(&mutex);}
@@ -208,6 +239,7 @@ void DownloadController::stopService(){remote.stopService();}
 void DownloadController::loop(){
     time_t start=time(0),setupAt=0,nextHistoryCheck=0;
     for(;;){
+        changeMethod();
         pthread_mutex_lock(&mutex);
         if(quitting){pthread_mutex_unlock(&mutex);return;}
         bool doSetup=setupPending;setupPending=false;

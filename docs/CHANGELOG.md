@@ -5,8 +5,12 @@ All notable changes to NULL_store. The format follows [Keep a Changelog](https:/
 ## [Unreleased]
 
 ### Added
-- Verify files: R3 on a finished download reads its files again and downloads only missing or damaged parts. It runs
-  only when asked. Stopping it before damage is found leaves the download ready to install.
+- Download options: R3 in Downloads opens a menu for the highlighted download. It can verify the files or change
+  between direct torrent and a Debrid service, and keeps the data that is already on the console.
+- Verify files reads the files of a finished download again and downloads only missing or damaged parts. It runs only
+  when asked. Stopping it before damage is found leaves the download ready to install.
+- When the Debrid service of a download is turned off, has no key or fails, Cross asks whether to continue as a direct
+  torrent.
 - Seeding by hand: Cross on a finished torrent starts or stops sharing it, in the store or in the BG worker. It
   continues after a restart until stopped. A damaged piece is never sent to other people.
 - Download method setting: direct torrent, always through a Debrid service, or ask each time. Each download keeps the

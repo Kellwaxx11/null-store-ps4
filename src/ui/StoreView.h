@@ -74,6 +74,8 @@ private:
     void drawNotice(StoreState& s);
     void drawDebridPicker(const StoreState& s);
     void drawDownloadMethod(const StoreState& s);
+    void drawDownloadOptions(const StoreState& s);
+    std::string jobTitle(const StoreState& s);
 
     float textFitRight(const std::string& text, float right, float baseline, int size, const Color& color,
                        float maxWidth);

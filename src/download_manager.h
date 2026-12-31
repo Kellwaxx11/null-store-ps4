@@ -34,6 +34,7 @@ class DownloadManager {
     void setPausedLocked(DownloadRow&,bool);
     DownloadRow* nextVerifyLocked();
     bool queueCheckLocked(DownloadRow&);
+    void applyMethod(int);
     DownloadRow* nextSeedLocked();
     WorkerContext verifyContext;
     pthread_t verifyWorker;
@@ -65,5 +66,5 @@ public:
    
     const std::string& startupError()const{return loadError;}
     bool start();void discover(const Game&);bool takeSources(std::vector<TorrentLink>&,std::string&,std::string&);
-    bool enqueue(const Game&,const TorrentLink&,std::string&,const std::string& metadata="",const std::string& destination="",int provider=-1);void toggle(int);void setPaused(int,bool);void cancel(int);void verify(int);void remove(int,bool deleteFiles=false);bool snapshot(uint64_t&,std::vector<DownloadRow>&);
+    bool enqueue(const Game&,const TorrentLink&,std::string&,const std::string& metadata="",const std::string& destination="",int provider=-1);void toggle(int);void setPaused(int,bool);void cancel(int);void verify(int);bool setMethod(int,int provider,std::string& why);void remove(int,bool deleteFiles=false);bool snapshot(uint64_t&,std::vector<DownloadRow>&);
 };

@@ -2,13 +2,21 @@
 
 #include "catalog.h"
 
-inline bool savedDebridDownload(const std::string& metadataPath)
+// The method a download was started with: 0 direct torrent, 1 to 5 a Debrid service, -1 not recorded.
+inline int savedDownloadMethod(const std::string& metadataPath)
 {
     const auto method = readFile(metadataPath + ".transport");
     if (method.size() == 2 && method[1] == '\n' && method[0] >= '0' && method[0] <= '5')
-        return method[0] != '0';
+        return method[0] - '0';
     const auto transfer = readFile(metadataPath + ".debrid");
-    return transfer.size() >= 3 && transfer[0] >= '1' && transfer[0] <= '5' && transfer[1] == '\n';
+    if (transfer.size() >= 3 && transfer[0] >= '1' && transfer[0] <= '5' && transfer[1] == '\n')
+        return transfer[0] - '0';
+    return -1;
+}
+
+inline bool savedDebridDownload(const std::string& metadataPath)
+{
+    return savedDownloadMethod(metadataPath) > 0;
 }
 
 inline bool readDebridReceipt(const std::string& metadataPath, std::string& hash,

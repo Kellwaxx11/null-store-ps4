@@ -81,6 +81,19 @@ void showSeeding(StoreState& ui)
     ui.jobs.push_back(job);
 }
 
+// A download that was started through one service while another one is set up now.
+void showDebridDownload(StoreState& ui)
+{
+    showQueue(ui);
+    std::filesystem::create_directories(std::string(kData) + "/torrents");
+    writeFile(std::string(kData) + "/torrents/9.torrent.transport", "4\n");
+    DownloadRow job = sampleJob(9, "Sample through a Debrid service", DownloadState::Failed, 34000000, 100000000);
+    job.error = "The TorBox API key was refused. Check it in Settings.";
+    ui.jobs.insert(ui.jobs.begin(), job);
+    ui.debrid = 1;
+    ui.debridKeys[1] = "sample";
+}
+
 void showInstallError(StoreState& ui)
 {
     showQueue(ui);
@@ -206,6 +219,20 @@ const std::vector<Scene>& scenes()
         { "downloads-unavailable", [](StoreState& ui) {
              ui.tab = TAB_DOWNLOADS;
              ui.queueState = DownloadQueueState::Unavailable;
+         } },
+        { "download-options", [](StoreState& ui) {
+             showDebridDownload(ui);
+             ui.action(JOB_OPTIONS);
+         } },
+        { "download-options-finished", [](StoreState& ui) {
+             showQueue(ui);
+             ui.jobSelected = 2;
+             ui.action(JOB_OPTIONS);
+         } },
+        { "download-method-retry", [](StoreState& ui) {
+             showDebridDownload(ui);
+             ui.debrid = 0;
+             ui.askDownloadMethod();
          } },
         { "install-error", showInstallError },
         { "install-retry", [](StoreState& ui) {

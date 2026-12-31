@@ -77,6 +77,17 @@ void ServiceClient::verify(int id) {
     } else notice = "Open Downloads and press L3 to set up the BG worker.";
     pthread_mutex_unlock(&mutex);
 }
+void ServiceClient::setMethod(int id, int provider) {
+    pthread_mutex_lock(&mutex);
+    if (queueReady) {
+        Writer w;
+        w.u32(SET_METHOD);
+        w.u32(id);
+        w.u32(provider);
+        push(w);
+    } else notice = "Open Downloads and press L3 to set up the BG worker.";
+    pthread_mutex_unlock(&mutex);
+}
 bool ServiceClient::hasQueue() {
     pthread_mutex_lock(&mutex);
     const bool ready = queueReady;
@@ -125,7 +136,8 @@ void ServiceClient::dispatch(std::string packet) {
     Writer request{std::move(packet)};
     Reader command(request.bytes);
     const auto op = command.u32();
-    if (op == PAUSE || op == RESUME || op == CANCEL || op == REMOVE || op == REMOVE_DELETE || op == VERIFY) {
+    if (op == PAUSE || op == RESUME || op == CANCEL || op == REMOVE || op == REMOVE_DELETE || op == VERIFY ||
+        op == SET_METHOD) {
         // A second button press can be queued before the previous removal
         // reaches the UI. Older workers still accept edits during deletion.
         const int id = static_cast<int>(command.u32());
@@ -149,13 +161,15 @@ void ServiceClient::dispatch(std::string packet) {
             why = "To use this folder, open Downloads and press L3 to update the BG worker.";
         else if (why == "Unsupported service command" && op == VERIFY)
             why = "To verify files, open Downloads and press L3 to update the BG worker.";
+        else if (why == "Unsupported service command" && op == SET_METHOD)
+            why = "To change the download method, open Downloads and press L3 to update the BG worker.";
         notice = why;
         if (op == DISCOVER && pendingGame.id == discoveryId) {
             sourceError = why;
             sourcesReady = true;
             discovering = false;
         }
-    } else if (op == ENQUEUE || op == ENQUEUE_FOLDER || op == ENQUEUE_METHOD) {
+    } else if (op == ENQUEUE || op == ENQUEUE_FOLDER || op == ENQUEUE_METHOD || op == SET_METHOD) {
         try {
             Reader result(reply);
             notice = result.string();

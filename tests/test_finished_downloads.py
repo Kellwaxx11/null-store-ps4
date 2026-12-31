@@ -9,7 +9,7 @@ from test_service import queue, rpc, string, u32
 
 ROOT = Path(__file__).resolve().parents[1]
 QUEUED, ACTIVE, PAUSING, PAUSED, COMPLETE, FAILED, CANCELLED = range(7)
-SHUTDOWN, PAUSE, RESUME, VERIFY = 9, 6, 7, 15
+SHUTDOWN, PAUSE, RESUME, VERIFY, SET_METHOD = 9, 6, 7, 15, 16
 SOURCES = ('{"version":1,"sources":[{"id":"test","label":"Test","base":"https://example.org","listing":"/","shape":'
            '{"item":".card","title":".title","linkClasses":["dl__btn"],"linkMarkers":[".torrent"]}}]}\n')
 
@@ -144,6 +144,39 @@ class FinishedDownloads(unittest.TestCase):
             self.assert_installable()
             self.stop()
         self.assertEqual(self.peer.requested, [])
+
+    def test_a_stuck_debrid_download_goes_on_as_a_torrent_and_keeps_its_data(self):
+        self.finish()
+        self.stop()
+        saved = self.app / 'downloads.tsv'
+        row = saved.read_text().split('\n', 1)[1].split('\t')
+        for state in (PAUSED, FAILED):
+            # Half of the file came from a service that is switched off now.
+            row[4] = str(state)
+            row[10] = str(len(self.payload) // 2)
+            saved.write_text(with_checksum('\t'.join(row)))
+            half = len(self.payload) // 2 // 32768 * 32768
+            self.file.write_bytes(self.payload[:half] + bytes(len(self.payload) - half))
+            Path(f'{self.file}.parts').write_text('0')
+            (self.app / 'torrents/1.torrent.transport').write_text('4\n')
+            for suffix in ('resume', 'verified'):
+                (self.app / f'torrents/1.torrent.{suffix}').unlink(missing_ok=True)
+            self.start()
+            self.command(RESUME)
+            self.assertIn('Debrid', self.wait_for(lambda job: job['state'] == FAILED)['error'])
+            with self.assertRaises(RuntimeError):
+                rpc(self.port, u32(SET_METHOD) + u32(1) + u32(6))
+            self.assertIn('direct torrent', rpc(self.port, u32(SET_METHOD) + u32(1) + u32(0)).s())
+            self.wait_for(lambda job: job['state'] == COMPLETE)
+            self.assert_installable()
+            self.assertEqual(self.file.read_bytes(), self.payload)
+            self.assertFalse(Path(f'{self.file}.parts').exists())
+            self.assertTrue(self.peer.requested)
+            self.assertGreaterEqual(min(self.peer.requested) * self.peer.plen, half, 'data that is here is kept')
+            self.peer.requested.clear()
+            with self.assertRaises(RuntimeError):
+                rpc(self.port, u32(SET_METHOD) + u32(1) + u32(4))
+            self.stop()
 
     def test_pausing_around_the_last_piece_ends_paused_or_complete(self):
         self.peer.block_delay = .05

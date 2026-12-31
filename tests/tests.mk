@@ -176,9 +176,23 @@ test: test-controller-retry
 test-controller-retry: build/test_controller_retry
 	./build/test_controller_retry
 
+build/test_controller_method: tests/test_controller_method.cpp src/download_controller.cpp src/download_controller.h src/service_client.cpp src/service_client.h src/download_manager.cpp src/download_manager.h src/download_queue.h src/download_queue_state.h src/queue_store.h src/service_protocol.h src/debrid.cpp $(DOWNLOAD_HEADERS) build/libtorrent_host.a
+	$(HOST_CXX) -DPORTAL_HOST -std=c++17 -O1 -g -fsanitize=address,undefined $< src/download_controller.cpp src/service_client.cpp src/download_manager.cpp src/debrid.cpp build/libtorrent_host.a -lpthread -o $@
+.PHONY: test-controller-method
+test: test-controller-method
+test-controller-method: build/test_controller_method
+	./build/test_controller_method
+
 build/test_finished_pause: tests/test_finished_pause.cpp tests/test_source_setup.h src/download_manager.cpp src/debrid.cpp $(DOWNLOAD_HEADERS) build/libtorrent_host.a
 	$(HOST_CXX) -DPORTAL_HOST -std=c++17 -O1 -g -fsanitize=address,undefined tests/test_finished_pause.cpp src/debrid.cpp build/libtorrent_host.a -lpthread -o $@
 .PHONY: test-finished-pause
 test: test-finished-pause
 test-finished-pause: build/test_finished_pause
 	./build/test_finished_pause
+
+build/test_download_method: tests/test_download_method.cpp tests/test_source_setup.h src/download_manager.cpp src/debrid.cpp $(DOWNLOAD_HEADERS) build/libtorrent_host.a
+	$(HOST_CXX) -DPORTAL_HOST -std=c++17 -O1 -g -fsanitize=address,undefined tests/test_download_method.cpp src/debrid.cpp build/libtorrent_host.a -lpthread -o $@
+.PHONY: test-download-method
+test: test-download-method
+test-download-method: build/test_download_method
+	./build/test_download_method

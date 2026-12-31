@@ -245,8 +245,8 @@ int main(){checkSettingsReadWithoutLock();checkQuitDuringFetch();replaceSources(
         assert(manager.enqueue(g,direct,why,"","",0));
         assert(readFile(root+"/torrents/2.torrent.transport")=="0\n");
         manager.remove(2);
-        assert(manager.enqueue(g,direct,why,"","",1));
-        assert(readFile(root+"/torrents/2.torrent.transport")=="0\n");
+        assert(manager.enqueue(g,direct,why,"","",1)); // added again: the method chosen now counts
+        assert(readFile(root+"/torrents/2.torrent.transport")=="1\n");
         assert(unlink((root+"/torrents/2.torrent.transport").c_str())==0);
         assert(unlink((root+"/settings.txt").c_str())==0);
     }
