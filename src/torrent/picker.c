@@ -22,6 +22,25 @@ void tr_req_drop(conn_t *c, int i, int cancel) {
         tr_msg3(c, 8, 3, r.piece, r.off, r.len);
     c->rq[i] = c->rq[--c->nrq];
 }
+// The peer had long enough for this request. It may be unable to read that one piece, so its next request goes to
+// another piece. One that has no data yet also gives up its buffer, which the next piece may need.
+void tr_req_expire(conn_t *c, int i) {
+    uint32_t idx = c->rq[i].piece;
+    tr_req_drop(c, i, 1);
+    c->unserved[idx >> 3] |= 0x80 >> (idx & 7);
+    c->has_unserved = 1;
+    int a = tr_act_find(idx);
+    if (a < 0 || act[a].ngot || act[a].verifying)
+        return;
+    for (uint32_t b = 0; b < act[a].nblocks; b++)
+        if (act[a].rq[b])
+            return;
+    tr_act_free(a);
+}
+// Whether to ask this peer for the piece: it has it, and did not leave an earlier request for it unanswered.
+static int serves(const conn_t *c, uint32_t idx) {
+    return bit(c->bf, idx) && !bit(c->unserved, idx);
+}
 int tr_act_new(torrent_t *t, uint32_t idx) {
     if (nact >= act_cap)
         return -1;
@@ -94,7 +113,7 @@ static int pick_late(conn_t *c, int64_t now, uint32_t *idx, uint32_t *off, uint3
         int wait = quiet ? QUIET_PEER_MS : LATE_REQUEST_MS;
         for (int i = 0; i < o->nrq; i++) {
             const preq_t *r = &o->rq[i];
-            if (now - r->sent < wait || (late && r->sent >= late->sent) || !bit(c->bf, r->piece))
+            if (now - r->sent < wait || (late && r->sent >= late->sent) || !serves(c, r->piece))
                 continue;
             int a = tr_act_find(r->piece);
             if (a < 0 || act[a].got[r->off / BLOCK] || act[a].rq[r->off / BLOCK] > 1)
@@ -119,7 +138,7 @@ static int pick_late(conn_t *c, int64_t now, uint32_t *idx, uint32_t *off, uint3
 static int pick(torrent_t *t, conn_t *c, int64_t now, uint32_t *idx, uint32_t *off, uint32_t *len) {
     for (int a = 0; a < nact; a++) {
         active_t *p = &act[a];
-        if (!bit(c->bf, p->idx))
+        if (!serves(c, p->idx))
             continue;
         for (uint32_t b = 0; b < p->nblocks; b++)
             if (!p->got[b] && !p->rq[b]) {
@@ -133,7 +152,7 @@ static int pick(torrent_t *t, conn_t *c, int64_t now, uint32_t *idx, uint32_t *o
     if (nact < act_cap) {
         int64_t best = -1;
         for (uint32_t i = 0; i < t->npieces; i++)
-            if (!t->have[i] && !act_flag[i] && bit(c->bf, i) && (best < 0 || avail[i] < avail[best]))
+            if (!t->have[i] && !act_flag[i] && serves(c, i) && (best < 0 || avail[i] < avail[best]))
                 best = i;
         if (best >= 0) {
             int a = tr_act_new(t, (uint32_t)best);
@@ -150,7 +169,7 @@ static int pick(torrent_t *t, conn_t *c, int64_t now, uint32_t *idx, uint32_t *o
     if ((uint32_t)nact == t->npieces - g_nhave)
         for (int a = 0; a < nact; a++) {
             active_t *p = &act[a];
-            if (!bit(c->bf, p->idx))
+            if (!serves(c, p->idx))
                 continue;
             for (uint32_t b = 0; b < p->nblocks; b++)
                 if (!p->got[b] && p->rq[b] < 3 && !conn_has_req(c, p->idx, b * BLOCK)) {
@@ -188,6 +207,11 @@ void tr_fill_requests(torrent_t *t, conn_t *c, int64_t now) {
         if (opts.down_limit && down_tokens <= 0)
             break; /* the speed limit: asking again once the budget has refilled */
         if (!pick(t, c, now, &i, &o, &l)) {
+            if (!c->nrq && c->has_unserved) { // nothing else to ask this peer for: give those pieces another chance
+                memset(c->unserved, 0, (t->npieces + 7) / 8);
+                c->has_unserved = 0;
+                continue;
+            }
             c->pick_retry = now + 1000;
             break;
         }

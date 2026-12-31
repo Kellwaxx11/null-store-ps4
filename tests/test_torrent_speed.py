@@ -140,6 +140,10 @@ class SteadyPeer(socketserver.BaseRequestHandler):
                 if server.mute:
                     continue
                 piece, offset, length = struct.unpack('>III', msg[1:13])
+                if piece == server.withheld and len(server.served) < server.count - 1:
+                    server.ignored += 1
+                    continue
+                server.served.add(piece)
                 start = piece * server.plen + offset
                 time.sleep(server.delay)
                 s.sendall(struct.pack('>IBII', length + 9, 7, piece, offset) + server.payload[start:start + length])
@@ -163,6 +167,7 @@ class Waiting(unittest.TestCase):
             server.info_hash, server.peer_id = hashlib.sha1(enc(info)).digest(), b'-STEAD%d-123456789012' % number
             server.payload, server.plen, server.count = payload, plen, (len(payload) + plen - 1) // plen
             server.delay, server.mute, server.arrivals = delay, mute, []
+            server.withheld, server.ignored, server.served = None, 0, set()
             threading.Thread(target=server.serve_forever, daemon=True).start()
             self.addCleanup(server.server_close)
             self.addCleanup(server.shutdown)
@@ -229,6 +234,20 @@ class Waiting(unittest.TestCase):
             self.assertLess(longest_gap(fast), 3.5, (longest_gap(fast), len(mute.arrivals)))
             self.assertLess(len(mute.arrivals), 32)
             self.assertRegex(result.stderr, r'Swarm end: .* [1-9]\d* late requests')
+
+    def test_a_piece_the_only_peer_withholds_does_not_stop_the_others(self):
+        with tempfile.TemporaryDirectory() as folder:
+            p = Path(folder).resolve()
+            payload = PAYLOAD * 12
+            # A piece holds as many blocks as the largest queue, so every request waits for the withheld one.
+            meta, tracker, (peer,) = self.fixture(p, payload, 2 * MB, [(0, False)])
+            peer.withheld = 2
+            result = self.run_driver(p, meta, tracker, 40, PORTAL_TEST_FAST_TIMEOUT='1')
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual((p / 'out/steady.bin').read_bytes(), payload)
+            self.assertGreater(peer.ignored, 0)
+            # The peer has the piece after all; it is asked for again once nothing else is missing.
+            self.assertEqual(re.findall(r'Piece (\d+) ok', result.stderr)[-1], '2', result.stderr)
 
     def test_the_size_grows_inside_a_piece_and_is_whole_only_at_the_end(self):
         with tempfile.TemporaryDirectory() as folder:

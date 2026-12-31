@@ -336,7 +336,8 @@ static void conn_handshake(torrent_t *t, conn_t *c, int64_t now) {
     }
     c->ext = (h[25] & 0x10) != 0;
     c->bf = calloc((t->npieces + 7) / 8, 1);
-    if (!c->bf) {
+    c->unserved = calloc((t->npieces + 7) / 8, 1);
+    if (!c->bf || !c->unserved) {
         tr_conn_kill(c, K_FAIL, "out of memory");
         return;
     }
@@ -515,6 +516,7 @@ void tr_conn_close(torrent_t *t, conn_t *c, int64_t now) {
                 avail[i]--;
         free(c->bf);
     }
+    free(c->unserved);
     tr_mse_free(c);
     free(c->rbuf);
     free(c->wbuf);

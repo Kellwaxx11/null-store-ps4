@@ -268,6 +268,8 @@ typedef struct {
     size_t wlen, wcap;
     uint64_t pending_upload; // Payload awaiting a complete socket flush.
     uint8_t *bf;
+    uint8_t *unserved; // pieces whose requests ran out of time here; asked for again when nothing else is left
+    int has_unserved;
     uint32_t wanted, npeer;
     int peer_choking, am_interested, peer_interested, am_choking, optimistic, request_window;
     int64_t t_open, last_recv, last_send, since_choked, last_interest, last_block, pick_retry;
@@ -394,6 +396,7 @@ int tr_prove_piece(torrent_t *t, uint32_t i);
 void tr_report(torrent_t *t, const char *phase, unsigned peers);
 void tr_report_now(const char *phase, unsigned peers);
 void tr_req_drop(conn_t *c, int i, int cancel);
+void tr_req_expire(conn_t *c, int i);
 int tr_resolve(const char *host, uint32_t *ip, int rid);
 void tr_resume_free(resume_state *r);
 void tr_resume_init(torrent_t *t, const char *metainfo);

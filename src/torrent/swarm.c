@@ -142,6 +142,10 @@ static int64_t request_timeout_ms(const conn_t *c) {
         timeout = REQUEST_TIMEOUT_MIN_MS;
     if (timeout > REQUEST_TIMEOUT_MAX_MS)
         timeout = REQUEST_TIMEOUT_MAX_MS;
+#ifdef PORTAL_HOST
+    if (getenv("PORTAL_TEST_FAST_TIMEOUT"))
+        timeout = 1000;
+#endif
     return timeout;
 }
 
@@ -340,7 +344,7 @@ int tr_swarm(torrent_t *t) {
                         PLOG("Peer %s: request timed out after %ds; reducing its queue", c->addr,
                              (int)(timeout / 1000));
                     c->snubbed = 1;
-                    tr_req_drop(c, i, 1);
+                    tr_req_expire(c, i);
                 }
             if (now - c->last_send > 90000) {
                 uint8_t z[4] = {0, 0, 0, 0};
