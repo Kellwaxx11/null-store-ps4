@@ -67,6 +67,12 @@ void tr_conn_flush(conn_t *c, int64_t now) {
         if (k > 0) {
             memmove(c->wbuf, c->wbuf + k, c->wlen - k);
             c->wlen -= k;
+            // Do not end ratio-based seeding with unsent blocks in the write queue.
+            if (!c->wlen) {
+                c->sent += c->pending_upload;
+                g_up_bytes += c->pending_upload;
+                c->pending_upload = 0;
+            }
             c->last_send = now;
             continue;
         }
@@ -330,7 +336,8 @@ static void conn_handshake(torrent_t *t, conn_t *c, int64_t now) {
     }
     c->ext = (h[25] & 0x10) != 0;
     c->bf = calloc((t->npieces + 7) / 8, 1);
-    if (!c->bf) {
+    c->unserved = calloc((t->npieces + 7) / 8, 1);
+    if (!c->bf || !c->unserved) {
         tr_conn_kill(c, K_FAIL, "out of memory");
         return;
     }
@@ -377,10 +384,17 @@ static void conn_handshake(torrent_t *t, conn_t *c, int64_t now) {
         PLOG("Peer %s: handshake ok after %dms%s%s", c->addr, (int)(now - c->t_open), c->ext ? ", extensions" : "",
              c->incoming ? ", incoming" : "");
 }
+// Whether the bytes received so far can still be a plain handshake. An encrypted one starts with a random key, whose
+// first byte can also be 19, so the whole protocol name counts.
+static int plain_handshake(const conn_t *c) {
+    static const char name[] = "\x13" "BitTorrent protocol";
+    size_t n = c->rlen < sizeof name - 1 ? c->rlen : sizeof name - 1;
+    return !memcmp(c->rbuf, name, n);
+}
 static void conn_process(torrent_t *t, conn_t *c, int64_t now) {
     size_t o = 0;
     if (c->state == PS_HANDSHAKE) {
-        if (!c->mse && !c->encrypted_session && c->incoming && c->rlen && c->rbuf[0] != 19) {
+        if (!c->mse && !c->encrypted_session && c->incoming && !plain_handshake(c)) {
             if (opts.encryption == 3) {
                 tr_conn_kill(c, K_FAIL, "encrypted connections are turned off");
                 return;
@@ -397,7 +411,7 @@ static void conn_process(torrent_t *t, conn_t *c, int64_t now) {
                 return;
         }
         if (c->rlen < 68) {
-            if (c->rlen && c->rbuf[0] != 19) {
+            if (!plain_handshake(c)) {
                 stats.hs_fail++;
                 if (!c->incoming && !c->use_mse)
                     c->mse_hint = 1;
@@ -469,8 +483,12 @@ void tr_conn_read(torrent_t *t, conn_t *c, int64_t now) {
             conn_process(t, c, now);
             if (c->dead || g_halt)
                 break;
-            if (c->state == PS_HANDSHAKE)
+            if (c->state == PS_HANDSHAKE) {
                 stats.hs_fail++;
+                // Closing with unread handshake bytes can surface as a reset instead of EOF.
+                if (e == ECONNRESET && !c->incoming && !c->use_mse && !c->rlen)
+                    c->mse_hint = 1;
+            }
             tr_conn_kill(c, K_FAIL, "recv: " EFMT, EARG(e));
             break;
         }
@@ -498,6 +516,7 @@ void tr_conn_close(torrent_t *t, conn_t *c, int64_t now) {
                 avail[i]--;
         free(c->bf);
     }
+    free(c->unserved);
     tr_mse_free(c);
     free(c->rbuf);
     free(c->wbuf);

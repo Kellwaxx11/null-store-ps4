@@ -69,7 +69,7 @@ typedef struct {
     struct {
         unsigned attempts, ok, refused, timeout, unreach, other, hs_fail;
         unsigned handshakes, choked_out, idle_out, incoming, hashfail, self, banned;
-        uint64_t blocks, payload_bytes;
+        uint64_t blocks, payload_bytes, late_requests;
     } stats;
 } torrent_session;
 
@@ -128,6 +128,10 @@ typedef struct {
 #define BLOCK 16384
 #define PIPE 8
 #define MAX_META (8u * 1024 * 1024)
+/* Shared by every torrent running in this process. Each one gets an equal part, so a high "Active downloads" setting
+   does not multiply the sockets and piece buffers until the console runs out of kernel or process memory. */
+#define PROCESS_CONN 120
+#define PROCESS_PIECE_BYTES (48u * 1024 * 1024)
 
 #ifdef PORTAL_HOST
 #define LOG_HINT ""
@@ -158,7 +162,7 @@ typedef struct {
 
 typedef struct {
     char path[1024];
-    uint64_t len, off;
+    uint64_t len, off, on_disk; /* on_disk: size when it was opened */
     int fd, dirty;
 } tfile_t;
 typedef struct resume_state resume_state;
@@ -171,6 +175,7 @@ typedef struct {
     tfile_t *files;
     size_t nfiles;
     uint8_t *have;
+    uint8_t *unproven; /* seed_only: pieces not hashed yet in this run */
     uint32_t nhave;
     char **trackers;
     size_t ntrackers;
@@ -261,7 +266,10 @@ typedef struct {
     size_t rlen, rcap;
     uint8_t *wbuf;
     size_t wlen, wcap;
+    uint64_t pending_upload; // Payload awaiting a complete socket flush.
     uint8_t *bf;
+    uint8_t *unserved; // pieces whose requests ran out of time here; asked for again when nothing else is left
+    int has_unserved;
     uint32_t wanted, npeer;
     int peer_choking, am_interested, peer_interested, am_choking, optimistic, request_window;
     int64_t t_open, last_recv, last_send, since_choked, last_interest, last_block, pick_retry;
@@ -275,6 +283,7 @@ typedef struct {
 typedef struct {
     uint32_t idx, len, nblocks, ngot;
     uint8_t *buf, *got, *rq, *saved;
+    uint8_t (*sum)[20]; // hash of each saved block, so a checkpoint does not read it again
     int *from;
     uint8_t verifying; // handed to the hasher thread; its buffer is read-only until the result is collected
 } active_t;
@@ -313,8 +322,11 @@ struct resume_state {
     uint32_t nblocks, npeers;
     resume_peer peers[RESUME_PEERS];
     int valid, first_piece_saved, warned;
-    int64_t save_at;
+    int64_t save_at, saved_at;
+    uint64_t saved_blocks; // stats.blocks and g_nhave at the last good save: nothing new arrived while they are the same
+    uint32_t saved_have;
 };
+typedef struct checkpoint checkpoint_t;
 
 #define LOG tr_log
 
@@ -333,7 +345,12 @@ void tr_bfree(B *b);
 B *tr_bget(B *d, const char *key);
 B *tr_bparse(const uint8_t **p, const uint8_t *end, int depth);
 int tr_checkpoint_restore(torrent_t *t);
-int tr_checkpoint_save(torrent_t *t, int force);
+// checkpoint.c: take() and apply() belong to the network thread, store() does all the disk work on any thread.
+void tr_checkpoint_save(torrent_t *t);
+void tr_checkpoint_request(torrent_t *t, int64_t now);
+checkpoint_t *tr_checkpoint_take(torrent_t *t);
+void tr_checkpoint_store(torrent_t *t, checkpoint_t *cp);
+void tr_checkpoint_apply(torrent_t *t, checkpoint_t *cp, int stored);
 int tr_ci_eq(const char *a, const char *b, size_t n);
 int tr_component(char *out, size_t cap, B *b);
 void tr_conn_close(torrent_t *t, conn_t *c, int64_t now);
@@ -374,19 +391,33 @@ void tr_piece_done(torrent_t *t, int a, int64_t now);
 uint32_t tr_piece_len(torrent_t *t, uint32_t i);
 int tr_quitting(void);
 int tr_recheck(torrent_t *t);
+int tr_assume_complete(torrent_t *t);
+int tr_prove_piece(torrent_t *t, uint32_t i);
 void tr_report(torrent_t *t, const char *phase, unsigned peers);
 void tr_report_now(const char *phase, unsigned peers);
 void tr_req_drop(conn_t *c, int i, int cancel);
+void tr_req_expire(conn_t *c, int i);
 int tr_resolve(const char *host, uint32_t *ip, int rid);
 void tr_resume_free(resume_state *r);
 void tr_resume_init(torrent_t *t, const char *metainfo);
-int tr_resume_publish(torrent_t *t, const resume_block *blocks, uint32_t nb, const resume_peer *peers, uint32_t np);
+int tr_resume_publish(torrent_t *t, const uint8_t *have, const resume_block *blocks, uint32_t nb,
+                      const resume_peer *peers, uint32_t np);
 void tr_send_handshake(conn_t *c);
 int tr_send_wait(int fd, const void *b, size_t n, int timeout_ms);
 void tr_session_bind(torrent_session *s);
 torrent_session *tr_session_current(void);
 unsigned tr_session_random(void);
 int tr_setup_trackers(torrent_t *t, int priv);
+typedef struct {
+    uint32_t h[5];
+    uint64_t len;
+    uint8_t buf[64];
+    size_t n;
+} sha1_t;
+
+void sha1_init(sha1_t *c);
+void sha1_update(sha1_t *c, const uint8_t *d, size_t l);
+void sha1_final(sha1_t *c, uint8_t out[20]);
 void tr_sha1(const uint8_t *d, size_t l, uint8_t out[20]);
 void tr_sleep_ms(int ms);
 ssize_t tr_sock_send(int fd, const void *b, size_t n);
@@ -411,6 +442,8 @@ void tr_piece_result(torrent_t *t, int a, int status, int err, int64_t now);
 int tr_hasher_start(torrent_t *t);
 int tr_hasher_submit(torrent_t *t, int a);
 int tr_hasher_pending(void);
+int tr_hasher_save(checkpoint_t *cp);
+int tr_hasher_saving(void);
 void tr_hasher_collect(torrent_t *t, int64_t now);
 void tr_hasher_stop(torrent_t *t, int64_t now);
 

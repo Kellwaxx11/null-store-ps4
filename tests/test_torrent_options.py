@@ -127,7 +127,7 @@ class Limits(unittest.TestCase):
     HAVE = 3 * 32768
 
     def setUp(self):
-        self.dir = Path(tempfile.mkdtemp())
+        self.dir = Path(tempfile.mkdtemp()).resolve()
         self.addCleanup(lambda: __import__('shutil').rmtree(self.dir, ignore_errors=True))
 
     def engine_with_partial_file(self, options):
@@ -213,7 +213,7 @@ class Seeding(unittest.TestCase):
     """Seed when finished: the engine downloads the sample from a plain seed, then serves a second peer."""
 
     def start(self, options, stop_ms='0'):
-        self.dir = Path(tempfile.mkdtemp())
+        self.dir = Path(tempfile.mkdtemp()).resolve()
         self.addCleanup(lambda: __import__('shutil').rmtree(self.dir, ignore_errors=True))
         meta, tracker, server, self.payload = base.Transfers.setup_transfer(self, self.dir)
         self.ihash = server.ihash
@@ -321,10 +321,10 @@ class GivingUp(unittest.TestCase):
     """No peer is ever found: after the configured wait the engine reports 2 (retry later), not a failure."""
 
     def test_no_peers_found_returns_two_after_the_configured_wait(self):
-        meta, tracker, server, _payload = base.Transfers.setup_transfer(self, Path(tempfile.mkdtemp()))
+        meta, tracker, server, _payload = base.Transfers.setup_transfer(self, Path(tempfile.mkdtemp()).resolve())
         self.addCleanup(server.shutdown)
         tracker.write_bytes(base.enc({'interval': 60, 'peers': b''}))
-        folder = Path(tempfile.mkdtemp())
+        folder = Path(tempfile.mkdtemp()).resolve()
         self.addCleanup(lambda: __import__('shutil').rmtree(folder, ignore_errors=True))
         env = dict(os.environ, PORTAL_TORRENT_OPTIONS='dht=0,no_peers=1')
         started = time.time()

@@ -15,7 +15,7 @@ inline bool loadStartupModules(){
         {ORBIS_SYSMODULE_INTERNAL_NET,"Net"},
         {ORBIS_SYSMODULE_INTERNAL_NETCTL,"NetCtl"}
     };
-    installLog("NULL_store 1.1.1 recovery startup: loading application dependencies");
+    installLog("NULL_store " NS_VERSION " startup: loading application dependencies");
     for(const auto& module:modules){
         int result=(int)sceSysmoduleLoadModuleInternal(module.id);
         installLog("Startup module %s id=0x%08X result=0x%08X",

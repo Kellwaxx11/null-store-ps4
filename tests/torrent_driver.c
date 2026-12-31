@@ -1,15 +1,16 @@
-#define _POSIX_C_SOURCE 200809L
 #include "../src/torrent.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
 #include <sys/time.h>
+#include <time.h>
+#include <unistd.h>
 typedef struct {const char*tracker;uint64_t done,stop;char error[256];uint64_t started_ms,stop_ms;} State;
 static uint64_t clock_ms(void){struct timeval tv;gettimeofday(&tv,NULL);return (uint64_t)tv.tv_sec*1000+tv.tv_usec/1000;}
 static unsigned char* http(void*p,const char*url,size_t*n){State*s=p;*n=0;if(!strstr(url,"info_hash=")||!strstr(url,"compact=1"))return NULL;FILE*f=fopen(s->tracker,"rb");if(!f)return NULL;fseek(f,0,SEEK_END);long size=ftell(f);rewind(f);unsigned char*b=malloc(size);*n=fread(b,1,size,f);fclose(f);return b;}
 static int stopped(void*p){State*s=p;return (s->stop&&s->done>=s->stop)||(s->stop_ms&&clock_ms()-s->started_ms>=s->stop_ms);}
-static void progress(void*p,const char*phase,uint64_t done,uint64_t total,unsigned peers){State*s=p;s->done=done;if(getenv("PORTAL_TORRENT_PHASE_LOG"))fprintf(stderr,"phase=%s\n",phase);(void)total;(void)peers;}
+static void progress(void*p,const char*phase,uint64_t done,uint64_t total,unsigned peers){State*s=p;s->done=done;if(getenv("PORTAL_TORRENT_PHASE_LOG"))fprintf(stderr,"phase=%s\n",phase);if(getenv("PORTAL_TORRENT_SIZE_LOG"))fprintf(stderr,"size=%llu/%llu\n",(unsigned long long)done,(unsigned long long)total);(void)peers;}
 static void error(void*p,const char*why){State*s=p;snprintf(s->error,sizeof s->error,"%s",why);}
 /* PORTAL_TORRENT_OPTIONS="upload=0,up_limit=65536,max_conn=5,dht=0,port_forward=0,encryption=2,seed_mode=1,seed_value=100" */
 static void options_from_env(torrent_options*o){const char*e=getenv("PORTAL_TORRENT_OPTIONS");if(!e)return;char*copy=strdup(e);for(char*item=strtok(copy,",");item;item=strtok(NULL,",")){char*eq=strchr(item,'=');if(!eq)continue;*eq=0;long v=strtol(eq+1,0,10);

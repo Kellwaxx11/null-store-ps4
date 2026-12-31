@@ -6,18 +6,23 @@
 #include <string>
 #include <vector>
 
+#include "source_retry.h"
+
 // HTTP/HTTPS over the console's own sockets (src/network_bypass.cpp): follows
 // up to five redirects, reads Content-Length, chunked and read-until-close
 // bodies. Never uses libSceHttp.
 
-// GET; true for a 200 answer of at most `cap` bytes.
-bool portalSocketFetch(const std::string& url, std::string& out, size_t cap, const std::string& referer);
+// GET; true for a 200 answer of at most `cap` bytes. `answer` tells whether
+// asking again can help. stopped() is asked while waiting on the network.
+bool portalSocketFetch(const std::string& url, std::string& out, size_t cap, const std::string& referer,
+                       FetchAnswer& answer, const std::function<bool()>& stopped);
 
 struct PortalRequest {
     std::string method = "GET";       // GET, POST, PUT, DELETE
     std::vector<std::string> headers; // "Name: value"
     std::string body;                 // sent with POST and PUT
     std::string referer;
+    std::function<bool()> stopped;
 };
 
 // Any method. True when an answer arrived, whatever its status (an API
@@ -38,5 +43,5 @@ struct PortalStream {
     std::function<bool(const unsigned char*, size_t)> write;
     std::function<bool()> stopped;
 };
-// True when the file arrived (or was already complete: a 416 answer to the range).
+// True when the response body arrived. A rejected range is reported as an error.
 bool portalSocketDownload(const std::string& url, PortalStream& stream, std::string& why);

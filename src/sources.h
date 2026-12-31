@@ -156,7 +156,8 @@ inline int builtInLastPage(const std::string& html, SourceKind kind) {
     return last;
 }
 
-inline std::vector<Game> parseBuiltInListing(const SourceTable& table, const std::string& html, int index) {
+inline std::vector<Game> parseBuiltInListing(const SourceTable& table, const std::string& html, int index,
+                                            std::set<int>* excluded = nullptr) {
     const auto& source = *table.at(index);
     const bool ps4 = source.kind == SourceKind::PS4Torrent;
     const bool love = source.kind == SourceKind::LoveGames;
@@ -212,16 +213,23 @@ inline std::vector<Game> parseBuiltInListing(const SourceTable& table, const std
         } else {
             game.year = elementText(block, ".year").substr(0, 4);
         }
+        if (ps4 && (nonGameListing(game, source.kind) || hasClass(tag, "item--ad") ||
+                    hasClass(tag, "sponsored") ||
+                    (" " + lower(attr(tag, "rel")) + " ").find(" sponsored ") != std::string::npos)) {
+            if (excluded) excluded->insert(game.id);
+            continue;
+        }
         games.push_back(std::move(game));
     }
     return games;
 }
 
-inline std::vector<Game> parseListingWith(const SourceTable& table, const std::string& html, int source) {
+inline std::vector<Game> parseListingWith(const SourceTable& table, const std::string& html, int source,
+                                         std::set<int>* excluded = nullptr) {
     std::vector<Game> games;
     const Source* source_ = table.at(source);
     if (!source_ || !source_->enabled || html.empty()) return games;
-    if (source_->kind != SourceKind::Custom) return parseBuiltInListing(table, html, source);
+    if (source_->kind != SourceKind::Custom) return parseBuiltInListing(table, html, source, excluded);
     if (source_->shape.item.empty()) return games;
     size_t p = 0;
     while ((p = html.find('<', p)) != std::string::npos) {
