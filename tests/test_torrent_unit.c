@@ -55,6 +55,8 @@ int main(int argc,char**argv){
         CHECK_HEX(s1,"994aac6c359990cf4f678a1742b587eb1a5248ec7fcc0d0bcfcb12d2461bc1fe25417b70869697d9ca884832f1c5f2a2fd3318c22a5a6ba170d36aac91405457c1e8137b1534a776865ed353f12422ff6afc58435f8bd443f61dd051a37bcdeb");
         CHECK_HEX(s2,"994aac6c359990cf4f678a1742b587eb1a5248ec7fcc0d0bcfcb12d2461bc1fe25417b70869697d9ca884832f1c5f2a2fd3318c22a5a6ba170d36aac91405457c1e8137b1534a776865ed353f12422ff6afc58435f8bd443f61dd051a37bcdeb");
     }
+    /* Some peers take a first byte of 19 for the plain handshake, so an opening key must never start with it. */
+    for(int i=0;i<4000;i++){conn_t c={0};assert(tr_mse_begin(&c)==0&&c.wlen>=96);assert(c.wbuf[0]!=19);tr_mse_free(&c);free(c.wbuf);}
     uint8_t h[20];tr_sha1((const uint8_t*)"abc",3,h);const uint8_t expected[]={0xa9,0x99,0x3e,0x36,0x47,0x06,0x81,0x6a,0xba,0x3e,0x25,0x71,0x78,0x50,0xc2,0x6c,0x9c,0xd0,0xd8,0x9d};assert(!memcmp(h,expected,20));
     uint8_t bytes[256];srand(27);for(int i=0;i<20000;i++){size_t n=rand()%sizeof bytes;for(size_t j=0;j<n;j++)bytes[j]=rand()%256;const uint8_t*p=bytes;B*b=tr_bparse(&p,bytes+n,0);tr_bfree(b);}
     B name={0};name.t='s';name.s=(const uint8_t*)"..";name.n=2;char out[256];assert(tr_component(out,sizeof out,&name)<0);name.s=(const uint8_t*)"valid.pkg";name.n=9;assert(tr_component(out,sizeof out,&name)==0);

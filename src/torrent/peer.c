@@ -383,10 +383,17 @@ static void conn_handshake(torrent_t *t, conn_t *c, int64_t now) {
         PLOG("Peer %s: handshake ok after %dms%s%s", c->addr, (int)(now - c->t_open), c->ext ? ", extensions" : "",
              c->incoming ? ", incoming" : "");
 }
+// Whether the bytes received so far can still be a plain handshake. An encrypted one starts with a random key, whose
+// first byte can also be 19, so the whole protocol name counts.
+static int plain_handshake(const conn_t *c) {
+    static const char name[] = "\x13" "BitTorrent protocol";
+    size_t n = c->rlen < sizeof name - 1 ? c->rlen : sizeof name - 1;
+    return !memcmp(c->rbuf, name, n);
+}
 static void conn_process(torrent_t *t, conn_t *c, int64_t now) {
     size_t o = 0;
     if (c->state == PS_HANDSHAKE) {
-        if (!c->mse && !c->encrypted_session && c->incoming && c->rlen && c->rbuf[0] != 19) {
+        if (!c->mse && !c->encrypted_session && c->incoming && !plain_handshake(c)) {
             if (opts.encryption == 3) {
                 tr_conn_kill(c, K_FAIL, "encrypted connections are turned off");
                 return;
@@ -403,7 +410,7 @@ static void conn_process(torrent_t *t, conn_t *c, int64_t now) {
                 return;
         }
         if (c->rlen < 68) {
-            if (c->rlen && c->rbuf[0] != 19) {
+            if (!plain_handshake(c)) {
                 stats.hs_fail++;
                 if (!c->incoming && !c->use_mse)
                     c->mse_hint = 1;

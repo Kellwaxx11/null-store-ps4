@@ -231,6 +231,11 @@ static void derive_keys(struct mse *m, const uint8_t *skey) {
 static void send_public(conn_t *c, struct mse *m) {
     uint8_t pub[96], pad[128], r;
     tr_dh_public(m->priv, pub);
+    // Peers that look only at the first byte take 19 for a plain handshake and hang up, so open with another key.
+    for (int i = 0; m->initiator && pub[0] == 19 && i < 8; i++) {
+        random_bytes(m->priv, sizeof m->priv);
+        tr_dh_public(m->priv, pub);
+    }
     tr_wq_raw(c, pub, sizeof pub);
     random_bytes(&r, 1);
     size_t len = r % (sizeof pad + 1); // random padding hides the length of the key exchange
