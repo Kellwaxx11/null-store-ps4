@@ -2,6 +2,7 @@
 #include "data_root.h"
 #include "catalog.h"
 #include "service_log.h"
+#include "source_retry.h"
 #if !defined(PORTAL_HOST)
 #include "network_bypass.h"
 #endif
@@ -14,6 +15,8 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <sys/stat.h>
+#include <atomic>
+#include <chrono>
 #include <cstdarg>
 #include <cstdio>
 #include <ctime>
@@ -33,6 +36,18 @@ void portalNetworkTrace(const char*format,...){char message[768];va_list args;va
 bool portalNetworkInit(){
  int lock=pthread_mutex_lock(&initMutex);if(lock){portalNetworkTrace("initialization mutex failed=%d",lock);return false;}
  if(http>=0){pthread_mutex_unlock(&initMutex);return true;}
+#ifdef PORTAL_SERVICE_DAEMON
+ // The worker only uses plain sockets and its own TLS (src/network_bypass.cpp). It neither needs
+ // SceSsl and SceHttp nor should it refuse to start when a background title cannot have them.
+ static bool ready=false;(void)pool;(void)ssl;
+ if(!ready){
+  uint32_t module=sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_NET);
+  int netOnly=sceNetInit(),ctlOnly=sceNetCtlInit();
+  portalNetworkTrace("worker init module net=0x%08X netInit=0x%08X ctlInit=0x%08X",module,(unsigned)netOnly,(unsigned)ctlOnly);
+  ready=true;
+ }
+ pthread_mutex_unlock(&initMutex);return true;
+#else
  uint32_t netModule=sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_NET);
  uint32_t sslModule=sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_SSL);
  uint32_t httpModule=sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_HTTP);
@@ -52,12 +67,15 @@ bool portalNetworkInit(){
  portalNetworkTrace("init complete=%d pool=%d pool_errno=%d ssl=%d http=%d",ok?1:0,pool,poolError,ssl,http);
  if(!ok){if(http>=0)sceHttpTerm(http);if(ssl>=0)sslTerminate(ssl);if(pool>=0)sceNetPoolDestroy(pool);http=ssl=pool=-1;}
  pthread_mutex_unlock(&initMutex);return ok;
+#endif
 }
 static bool networkURL(const std::string&url){if(url.size()>2300||url.find_first_of(" \t\r\n")!=std::string::npos)return false;size_t p=url.compare(0,8,"https://")==0?8:url.compare(0,7,"http://")==0?7:0;if(!p)return false;auto end=url.find_first_of("/?#",p);auto host=url.substr(p,end-p);return !host.empty()&&host.find('@')==std::string::npos;}
 static std::string networkHost(const std::string&url){size_t p=url.compare(0,8,"https://")==0?8:url.compare(0,7,"http://")==0?7:0;if(!p)return "invalid";auto end=url.find_first_of("/?#",p);return url.substr(p,end-p);}
 static std::string redirectURL(const std::string&base,std::string path){while(!path.empty()&&(path.back()=='\r'||path.back()==' '))path.pop_back();if(path.compare(0,2,"//")==0)return base.substr(0,base.find(':'))+":"+path;if(path.find("://")!=std::string::npos)return path;auto scheme=base.find("://");auto end=base.find('/',scheme+3);auto origin=base.substr(0,end);if(!path.empty()&&path[0]=='/')return origin+path;return base.substr(0,base.find_last_of('/')+1)+path;}
-bool portalNetworkFetch(const std::string&initial,std::string&out,size_t cap,const std::string&referer){
- out.clear();
+static std::atomic<bool> interrupted{false};
+void portalNetworkInterrupt(){interrupted.store(true);}
+static bool fetchOnce(const std::string&initial,std::string&out,size_t cap,const std::string&referer,FetchAnswer&answer){
+ out.clear();answer={};answer.final=true;
  if(!portalNetworkInit()){portalNetworkTrace("GET failed host=%s reason=network_init",networkHost(initial).c_str());return false;}
 #if !defined(PORTAL_HOST)
  // Every download goes over the application's own sockets: an interrupted
@@ -66,7 +84,7 @@ bool portalNetworkFetch(const std::string&initial,std::string&out,size_t cap,con
  {
   std::string ref=referer;
   if(sourceURL(initial))ref=sourceForURL(referer)==sourceForURL(initial)?referer:sourceOrigin(sourceForURL(initial))+"/";
-  return portalSocketFetch(initial,out,cap,ref);
+  return portalSocketFetch(initial,out,cap,ref,answer,[]{return interrupted.load();});
  }
 #endif
  std::string url=initial;
@@ -115,7 +133,26 @@ bool portalNetworkFetch(const std::string&initial,std::string&out,size_t cap,con
   if(r>=0)sceHttpDeleteRequest(r);if(co>=0)sceHttpDeleteConnection(co);sceHttpDeleteTemplate(t);
   if(ok){portalNetworkTrace("GET ok host=%s hop=%d status=%d bytes=%zu",networkHost(url).c_str(),hop,code,out.size());return true;}
   out.clear();if(!location.empty()){portalNetworkTrace("GET redirect host=%s hop=%d status=%d",networkHost(url).c_str(),hop,code);url=redirectURL(url,location);continue;}
+  if(failure=="http_status"){answer.status=code;answer.final=false;}
   portalNetworkTrace("GET failed host=%s hop=%d reason=%s status=%d send=%d read=%d",networkHost(url).c_str(),hop,failure.c_str(),code,sendResult,readFailure);return false;
  }
  portalNetworkTrace("GET failed host=%s reason=redirect_limit",networkHost(url).c_str());return false;
+}
+bool portalNetworkFetchOnce(const std::string&url,std::string&out,size_t cap,const std::string&referer){
+ FetchAnswer answer;return fetchOnce(url,out,cap,referer,answer);
+}
+bool portalNetworkFetch(const std::string&url,std::string&out,size_t cap,const std::string&referer){
+ using Clock=std::chrono::steady_clock;
+ const auto passed=[](Clock::time_point since){return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now()-since).count();};
+ const auto start=Clock::now();
+ for(int failures=1;;++failures){
+  FetchAnswer answer;
+  if(fetchOnce(url,out,cap,referer,answer))return true;
+  const int delay=sourceURL(url)?sourceRetryDelay(answer,failures,passed(start)):-1;
+  if(delay<0||interrupted)return false;
+  portalNetworkTrace("GET again host=%s in=%d ms failures=%d",networkHost(url).c_str(),delay,failures);
+  const auto waiting=Clock::now();
+  while(!interrupted&&passed(waiting)<delay){struct timespec pause={0,50000000};nanosleep(&pause,nullptr);}
+  if(interrupted)return false;
+ }
 }

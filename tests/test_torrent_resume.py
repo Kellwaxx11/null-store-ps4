@@ -103,8 +103,61 @@ class Resume(unittest.TestCase):
             result = self.run_engine(meta, tr, p / 'out')
             self.assert_ok(result)
             self.assertIn(f'File verification: resume index, {server.plen} bytes read', result.stderr)
+            self.assertNotIn('Verifying saved pieces', result.stdout + result.stderr)
+            self.assertEqual((p / 'out/resume.bin').read_bytes(), payload)
+
+    def saved_pieces(self, p):
+        # 40 pieces, stopped with at least 30 of them on the disk.
+        meta, tr, server, payload = self.fixture(p, plen=65536, length=40 * 65536 - 5, delay=.001)
+        self.assert_ok(self.run_engine(meta, tr, p / 'out', stop=30 * 65536), 2)
+        saved = [i for i, have in enumerate(checkpoint(meta)[2]) if have]
+        self.assertGreaterEqual(len(saved), 30)
+        self.assertLess(len(saved), 40)
+        return meta, tr, server, payload, saved
+
+    def test_resume_reads_only_a_sample_of_many_saved_pieces(self):
+        with tempfile.TemporaryDirectory() as directory:
+            p = Path(directory).resolve()
+            meta, tr, server, payload, saved = self.saved_pieces(p)
+            before = server.connections
+            result = self.run_engine(meta, tr, p / 'out')
+            self.assert_ok(result)
+            self.assertIn(f'File verification: resume index, {8 * server.plen} bytes read', result.stderr)
+            self.assertIn(f'Existing data: {len(saved)}/40 pieces', result.stderr)
+            self.assertNotIn('Verifying saved pieces', result.stdout + result.stderr)
+            again = {piece for c, piece, _ in server.requests if c > before}
+            self.assertTrue(again.isdisjoint(saved), (again, saved))
+            self.assertEqual((p / 'out/resume.bin').read_bytes(), payload)
+
+    def test_damage_in_the_sample_checks_every_saved_piece(self):
+        with tempfile.TemporaryDirectory() as directory:
+            p = Path(directory).resolve()
+            meta, tr, server, payload, saved = self.saved_pieces(p)
+            with (p / 'out/resume.bin').open('r+b') as f:
+                for piece in (saved[0], saved[1]):  # the first is always in the sample, the second is not
+                    f.seek(piece * server.plen)
+                    f.write(b'CORRUPTED')
+            result = self.run_engine(meta, tr, p / 'out')
+            self.assert_ok(result)
+            self.assertIn('2 saved pieces rejected', result.stderr)
             self.assertIn('Verifying saved pieces: 100%', result.stderr)
             self.assertEqual((p / 'out/resume.bin').read_bytes(), payload)
+
+    def test_missing_or_short_file_checks_every_saved_piece(self):
+        for size in (None, 0, 20 * 65536 + 1):
+            with self.subTest(size=size), tempfile.TemporaryDirectory() as directory:
+                p = Path(directory).resolve()
+                meta, tr, server, payload, saved = self.saved_pieces(p)
+                path = p / 'out/resume.bin'
+                if size is None:
+                    path.unlink()
+                else:
+                    os.truncate(path, size)
+                lost = sum((i + 1) * server.plen > (size or 0) for i in saved)
+                result = self.run_engine(meta, tr, p / 'out')
+                self.assert_ok(result)
+                self.assertIn(f'{lost} saved pieces rejected', result.stderr)
+                self.assertEqual(path.read_bytes(), payload)
 
     def test_modified_saved_piece_is_rejected_and_redownloaded(self):
         with tempfile.TemporaryDirectory() as directory:

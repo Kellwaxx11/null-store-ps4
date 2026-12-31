@@ -1,0 +1,14 @@
+# Formatting for the torrent engine modules. Run: clang-format -i src/torrent/*.c src/torrent/*.h
+BasedOnStyle: LLVM
+Language: C
+IndentWidth: 4
+ColumnLimit: 120
+AllowShortFunctionsOnASingleLine: None
+AllowShortIfStatementsOnASingleLine: Never
+AllowShortLoopsOnASingleLine: false
+AllowShortBlocksOnASingleLine: Never
+AllowShortCaseLabelsOnASingleLine: false
+BreakBeforeBraces: Attach
+PointerAlignment: Right
+SortIncludes: Never
+ReflowComments: false

@@ -20,21 +20,38 @@
 
 static pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
 static bool busy = false;
-static std::string result = "Press X to install the worker or start an installed worker.";
+static std::string result = "Press X to install or start the BG worker.";
+static WorkerInstallState pendingConfirmation = WorkerInstallState::Unchecked;
 
 static void* install(void*)
 {
     std::string error;
     bool installed = false, started = false;
     const auto backend = ps4InstallBackend();
-    if (!portalWorkerRunning() && backend.checkWorker() == WorkerInstallState::Missing) {
+    const bool running = portalWorkerRunning();
+    const auto state = running ? WorkerInstallState::Current : backend.checkWorker();
+    const bool update = state == WorkerInstallState::ReplacementAvailable ||
+                        state == WorkerInstallState::Installed || state == WorkerInstallState::Different ||
+                        state == WorkerInstallState::RepairRequired;
+    const bool replacement = state == WorkerInstallState::ReplacementReady;
+    const bool confirmed = pendingConfirmation == state;
+    pendingConfirmation = WorkerInstallState::Unchecked;
+    if (update && !confirmed) {
+        pendingConfirmation = state;
+        error = "Press X again to update the BG worker. Your downloads and queue are saved.";
+    } else if (replacement && !confirmed) {
+        pendingConfirmation = state;
+        error = "The replacement is verified. Press X again to start it.";
+    } else if (state == WorkerInstallState::Installing) {
+        error = "Wait for the BG worker to finish installing, then press X.";
+    } else if (state == WorkerInstallState::Missing || update) {
         PackageInstaller installer(nullStoreDataRoot(), backend);
-        error = "Could not open the worker installer.";
+        error = "Could not open the BG worker installer.";
         if (installer.start()) {
             installer.scan(0, "");
             uint64_t version = 0;
             bool submitted = false;
-            error = "Check PS4 Notifications for the worker installation.";
+            error = "Check PS4 Notifications for the BG worker installation.";
             for (int i = 0; i < 600; ++i) {
                 bool loading = false;
                 std::vector<InstallPackage> files;
@@ -54,12 +71,15 @@ static void* install(void*)
                 sceKernelUsleep(100000);
             }
         }
+        if (installed && backend.checkWorker() == WorkerInstallState::ReplacementReady)
+            pendingConfirmation = WorkerInstallState::ReplacementReady;
     } else {
-        started = portalStartPackagedWorker(error);
+        started = portalStartPackagedWorker(error, replacement);
     }
     pthread_mutex_lock(&mutex);
-    result = installed ? "Worker installed. Press X again to start it." :
-        started ? "Service connected. You can close this setup app and use NULL_store." : error;
+    result = installed ? "BG worker installed. Press X again to start it." :
+        started && portalWorkerProbeMode() ? "Heartbeat probe started. It will exit in four minutes." :
+        started ? "BG worker started. You can close this app and open NULL_store." : error;
     busy = false;
     pthread_mutex_unlock(&mutex);
     return nullptr;
@@ -76,8 +96,8 @@ static void draw(ns::Renderer& renderer, const ns::Texture& logo, const std::str
     }
     renderer.text("NULL_store", kSafeX + 80, ui::baseline(renderer, 104, 36), 36, kText);
 
-    renderer.text("Background service setup", kSafeX, 300, 64, kText);
-    renderer.textLines("Install the optional worker to continue downloads after closing NULL_store.",
+    renderer.text("BG worker setup", kSafeX, 300, 64, kText);
+    renderer.textLines("Install the BG worker to keep downloading after you close NULL_store.",
                        kSafeX, 380, 32, kMuted, 1500, 3);
 
     const Rect status(kSafeX, 560, kContentW, 190);
@@ -89,7 +109,7 @@ static void draw(ns::Renderer& renderer, const ns::Texture& logo, const std::str
                       kFontLabel, kMuted);
     } else {
         ui::hintsUntil(renderer, kContentRight, kHintTop,
-                       { { { ui::Key::Cross }, "Install / Start service" }, { { ui::Key::Circle }, "Close" } }, kKeySize);
+                       { { { ui::Key::Cross }, "Install or start BG worker" }, { { ui::Key::Circle }, "Close" } }, kKeySize);
     }
     renderer.endFrame();
 }
@@ -129,7 +149,7 @@ int main()
             if (!working && (edge & ORBIS_PAD_BUTTON_CROSS)) {
                 pthread_mutex_lock(&mutex);
                 busy = true;
-                result = "Installing background service...";
+                result = "Setting up BG worker…";
                 pthread_mutex_unlock(&mutex);
                 pthread_t thread;
                 if (pthread_create(&thread, nullptr, install, nullptr) == 0) {
@@ -137,7 +157,7 @@ int main()
                 } else {
                     pthread_mutex_lock(&mutex);
                     busy = false;
-                    result = "Could not start setup worker. Restart this app.";
+                    result = "Could not start setup. Restart this app.";
                     pthread_mutex_unlock(&mutex);
                 }
             } else if (!working && (edge & ORBIS_PAD_BUTTON_CIRCLE)) {

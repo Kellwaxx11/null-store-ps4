@@ -64,7 +64,7 @@ private:
     std::shared_ptr<const SourceTable> displayedSources_;
     bool resumeAttempted_ = false;
     uint64_t workerStopDeadline_ = 0, nextWorkerCheck_ = 0;
-    bool reinstallAfterRemoval_ = false, workerMenuWasBusy_ = false;
+    bool workerMenuWasBusy_ = false;
     bool installerReady_ = false;
     bool keyboardFallback_ = false;
     bool keyboardForKey_ = false; // the open keyboard types the Debrid key

@@ -143,10 +143,10 @@ class Swarm(unittest.TestCase):
             p = Path(d).resolve(); stats = {'served': 0, 'unchoked_at': None}
             def seed_to(port):
                 try:
-                    s = socket.create_connection(('127.0.0.1', port), timeout=40)
-                    s.sendall(b'\x13BitTorrent protocol' + b'\x00' * 8 + IHASH + os.urandom(20))
-                    hs = exact(s, 68)
-                    if hs[28:48] == IHASH: serve_pieces(s, {}, stats)
+                    with socket.create_connection(('127.0.0.1', port), timeout=40) as s:
+                        s.sendall(b'\x13BitTorrent protocol' + b'\x00' * 8 + IHASH + os.urandom(20))
+                        hs = exact(s, 68)
+                        if hs[28:48] == IHASH: serve_pieces(s, {}, stats)
                 except (EOFError, OSError): pass
             def announce(q):
                 if not stats.get('started'):
