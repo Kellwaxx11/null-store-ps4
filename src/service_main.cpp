@@ -26,20 +26,6 @@ static void serviceAtExit(){serviceLog("C runtime exit handler reached");}
 #ifdef NULLSTORE_PACKAGED_WORKER
 extern "C" uint32_t sceKernelLoadStartModule(const char*,size_t,const void*,uint32_t,void*,void*);
 extern "C" int32_t sceKernelDlsym(int32_t,const char*,void**);
-// Unregisters the worker as a daemon before it returns after STOP. The system may keep a registered daemon
-// until it is unregistered, which could be why uninstall is refused. The symbol is looked up at run time, so a
-// missing symbol cannot break the build or the start. Every step is logged to service.log.
-static void unregisterWorkerDaemon(){
-    const int module=(int)sceKernelLoadStartModule("/system/common/lib/libSceLncUtil.sprx",0,0,0,0,0);
-    serviceLog("load LncUtil => 0x%08X",(unsigned)module);
-    if(module<0)return;
-    void*symbol=nullptr;
-    const int found=sceKernelDlsym(module,"sceLncUtilUnregisterDaemon",&symbol);
-    serviceLog("sceLncUtilUnregisterDaemon lookup => 0x%08X symbol=%p",(unsigned)found,symbol);
-    if(found!=0||!symbol)return;
-    const int result=reinterpret_cast<int(*)()>(symbol)();
-    serviceLog("sceLncUtilUnregisterDaemon => 0x%08X",(unsigned)result);
-}
 int runPackagedWorker(){
     serviceLogReopen();
     serviceLogInstallCrashHandlers();
@@ -81,9 +67,6 @@ int main(){
     serviceLog("service server begin; root=%s port=17941",root);
     int result=runPortalService(root,portalNetworkFetch);
     serviceLog("service server returned=%d errno=%d",result,errno);
-#ifdef NULLSTORE_PACKAGED_WORKER
-    unregisterWorkerDaemon();
-#endif
     return result;
 }
 #endif

@@ -8,6 +8,9 @@
 #include <orbis/UserService.h>
 #include <orbis/libkernel.h>
 
+// The system's application id for the worker, used to refuse a start while an old instance is still listed.
+extern "C" int workerAppId(const char*) __asm__("sceLncUtilGetAppId");
+
 bool portalWorkerRunning() {
     PortalIPC::Writer w;
     w.u32(PortalIPC::PING);
@@ -55,6 +58,14 @@ bool portalStartPackagedWorker(std::string& error) {
     serviceSetupLog(false, "Packaged worker startup: NULL00003 build=%s", expected.c_str());
     std::string attempt;
     if (!portalWorkerRunning()) {
+        // A previous instance that the system still lists would collide with this start, so it is refused.
+        // The worker's own id is NULL00003; PRTS00001 is the rooted service and is not checked here.
+        const uint32_t listed = static_cast<uint32_t>(workerAppId("NULL00003"));
+        if ((listed & 0xff000000u) == 0x60000000u) {
+            error = "The previous worker is still listed by the PS4. Wait a moment, then try again.";
+            serviceSetupLog(false, "Worker launch blocked: instance 0x%08X still listed", static_cast<unsigned>(listed));
+            return false;
+        }
         int32_t user = -1;
         const int userResult = sceUserServiceGetForegroundUser(&user);
         if (userResult != 0 || user <= 0) {
@@ -117,7 +128,6 @@ bool portalStartPackagedWorker(std::string& error) {
 }
 
 // The system's application ids are used the same way for the rooted service (service_start_ps4.cpp).
-extern "C" int workerAppId(const char*) __asm__("sceLncUtilGetAppId");
 extern "C" int workerKillApp(uint32_t) __asm__("sceLncUtilKillApp");
 
 // After a worker STOP, the system can still list the worker's application instance as running, and it then
