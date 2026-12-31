@@ -15,6 +15,21 @@ static void put64(std::string&s,int pos,uint64_t n){for(int i=7;i>=0;i--){s[pos+
 static void put32(std::string&s,int pos,uint32_t n){for(int i=3;i>=0;i--){s[pos+i]=n&255;n>>=8;}}
 static std::string package(){std::string s(0x1000,0);s[0]=0x7f;s[1]='C';s[2]='N';s[3]='T';s[0x77]=0x1a;s.replace(0x40,36,"IV0000-TEST00001_00-TESTPACKAGE00001");put64(s,0x430,s.size());return s;}
 int main(){char dir[]="/tmp/portal-installer-tests-XXXXXX";assert(mkdtemp(dir));root=dir;mkdir((root+"/downloads").c_str(),0700);mkdir((root+"/downloads/5").c_str(),0700);auto path=root+"/downloads/5/base.pkg";assert(durableReplace(path,package()));InstallPackage pkg;std::string error;assert(inspectPackage(path,pkg,error)&&pkg.bytes==4096&&pkg.titleId=="TEST00001");auto bad=package();put64(bad,0x430,9000);assert(durableReplace(root+"/bad.pkg",bad));assert(!inspectPackage(root+"/bad.pkg",pkg,error));assert(symlink(path.c_str(),(root+"/downloads/5/link.pkg").c_str())==0);assert(!inspectPackage(root+"/downloads/5/link.pkg",pkg,error));error.clear();auto files=scanPackages(root,5,error);assert(files.size()==1&&files[0].path==path);assert(storageInstallPath("/data/portal-store/a.pkg")=="/user/data/portal-store/a.pkg");
+    // A verified Debrid job can have unrelated old files in its output folder.
+    assert(mkdir((root+"/torrents").c_str(),0700)==0);
+    const auto transfer=root+"/torrents/5.torrent";
+    const auto stale=root+"/downloads/5/stale.pkg";
+    assert(durableReplace(transfer+".debrid","1\nremote-id\n"));
+    assert(durableReplace(stale,package()));
+    error.clear();
+    assert(scanPackages(root,5,error).empty() && error.find("verify")!=std::string::npos);
+    assert(durableReplace(transfer+".verified",std::string(40,'a')+"\nbase.pkg\t4096\n"));
+    error.clear();
+    const auto verified=scanPackages(root,5,error);
+    assert(verified.size()==1 && verified.front().path==path);
+    assert(unlink(stale.c_str())==0);
+    assert(unlink((transfer+".debrid").c_str())==0 && unlink((transfer+".verified").c_str())==0);
+    assert(rmdir((root+"/torrents").c_str())==0);
     // Real console game sizes: sparse fixtures exercise 64-bit file metadata
     // without writing gigabytes of payload or bypassing declared-size checks.
     for(uint64_t length:{3608805376ULL,2321219584ULL,12ULL*1024*1024*1024}){auto header=package();put64(header,0x430,length);auto large=root+"/large.pkg";int fd=open(large.c_str(),O_WRONLY|O_CREAT|O_TRUNC,0600);assert(fd>=0&&write(fd,header.data(),header.size())==(ssize_t)header.size()&&ftruncate(fd,(off_t)length)==0);close(fd);assert(inspectPackage(large,pkg,error)&&pkg.bytes==length);unlink(large.c_str());}

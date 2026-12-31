@@ -5,6 +5,8 @@ All notable changes to NULL_store. The format follows [Keep a Changelog](https:/
 ## [Unreleased]
 
 ### Added
+- After the console cancels an installation (`0x80990019`), Triangle and "New installation" check the package again
+  and register it as a new installation.
 - A damaged download queue is recovered from its last good copy or from the readable entries. Recovered downloads
   start paused, and the original files are kept in a `queue-recovery-` folder.
 - The number of active downloads is a setting from 1 to 99 (default 2) in Settings > Torrent client: Cross jumps
@@ -20,6 +22,7 @@ All notable changes to NULL_store. The format follows [Keep a Changelog](https:/
 - An Ubuntu 24.04 toolbox/distrobox that matches CI (`make box-setup`, `box-test`, `box-package`), and `VERSION`.
 
 ### Changed
+- Packages from a Debrid download can be installed only after their files passed the hash check.
 - Version numbers have three parts, such as 1.2.0. The package checks fail when the store in the package has another
   version.
 - Debrid downloads continue after an expired link or a temporary error of the service, can be cancelled at any point,

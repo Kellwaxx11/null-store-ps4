@@ -3,6 +3,7 @@
 #include "queue_store.h"
 #include "worker_package.h"
 #include "download_paths.h"
+#include "debrid_receipt.h"
 #include "install_log.h"
 #include "bgft_abi.h"
 #include <dirent.h>
@@ -57,7 +58,64 @@ static std::vector<InstallPackage> prepareWorker(const std::string& root, std::s
     return {pkg};
 }
 static void scanDir(const std::string&path,int job,std::vector<InstallPackage>&v,std::string&error,int depth,int&entries){if(depth>16||entries>8192||v.size()>=128)return;struct stat root;if(portalPathInfo(path.c_str(),&root)||!S_ISDIR(root.st_mode))return;DIR*d=opendir(path.c_str());if(!d){error="Cannot read downloaded files";return;}while(auto*e=readdir(d)){std::string name=e->d_name;if(name=="."||name=="..")continue;if(++entries>8192)break;std::string p=path+"/"+name;struct stat st;if(portalPathInfo(p.c_str(),&st))continue;if(S_ISDIR(st.st_mode))scanDir(p,job,v,error,depth+1,entries);else if(S_ISREG(st.st_mode)&&name.size()>4&&lower(name.substr(name.size()-4))==".pkg"){InstallPackage pkg;std::string why;if(inspectPackage(p,pkg,why)){pkg.jobId=job;v.push_back(pkg);}else error=name+": "+why;}}closedir(d);}
-std::vector<InstallPackage> scanPackages(const std::string&root,int job,const std::string&downloadDir,std::string&error){std::vector<InstallPackage>v;int entries=0;if(job<=0||!validDownloadDir(root,job,downloadDir)||!downloadDirectoryChain(downloadDir)){error="Select a valid completed download first";installLog("scan packages rejected: job=%d path=%s",job,downloadDir.c_str());return v;}std::string path=downloadDir;installLog("scan packages begin: job=%d path=%s",job,path.c_str());scanDir(path,job,v,error,0,entries);std::sort(v.begin(),v.end(),[](const InstallPackage&a,const InstallPackage&b){return lower(a.name)<lower(b.name);});if(v.empty()&&error.empty())error="No complete .pkg files found. Archives must be extracted first.";installLog("scan packages complete: job=%d entries=%d packages=%zu error=%s",job,entries,v.size(),error.c_str());return v;}
+static std::string metadataPath(const std::string& root, int job)
+{
+    return root + "/torrents/" + std::to_string(job) + ".torrent";
+}
+
+static bool verifiedForInstall(const std::string& root, int job, const InstallPackage& pkg)
+{
+    if (job <= 0 || !savedDebridDownload(metadataPath(root, job))) return true;
+    const auto dir = downloadJobDirFromFile(root, job, pkg.path);
+    std::string hash;
+    std::map<std::string,uint64_t> verified;
+    if (dir.empty() || pkg.path != dir + "/" + pkg.name ||
+        !readDebridReceipt(metadataPath(root, job), hash, verified)) return false;
+    const auto file = verified.find(pkg.name);
+    return file != verified.end() && file->second == pkg.bytes;
+}
+
+std::vector<InstallPackage> scanPackages(const std::string& root, int job, const std::string& downloadDir,
+                                         std::string& error)
+{
+    std::vector<InstallPackage> packages;
+    if (job <= 0 || !validDownloadDir(root, job, downloadDir) || !downloadDirectoryChain(downloadDir)) {
+        error = "Select a valid completed download first";
+        installLog("scan packages rejected: job=%d path=%s", job, downloadDir.c_str());
+        return packages;
+    }
+    int entries = 0;
+    installLog("scan packages begin: job=%d path=%s", job, downloadDir.c_str());
+    if (savedDebridDownload(metadataPath(root, job))) {
+        std::string hash;
+        std::map<std::string,uint64_t> verified;
+        if (!readDebridReceipt(metadataPath(root, job), hash, verified)) {
+            error = "Resume this Debrid download to verify its files before installing.";
+            return packages;
+        }
+        for (const auto& file : verified) {
+            const auto& name = file.first;
+            if (packages.size() >= 128) break;
+            if (name.size() <= 4 || lower(name.substr(name.size() - 4)) != ".pkg") continue;
+            InstallPackage pkg;
+            if (!inspectPackage(downloadDir + "/" + name, pkg, error)) continue;
+            if (pkg.bytes != file.second) {
+                error = "A verified package changed size.";
+                continue;
+            }
+            pkg.jobId = job;
+            packages.push_back(std::move(pkg));
+        }
+    } else scanDir(downloadDir, job, packages, error, 0, entries);
+    std::sort(packages.begin(), packages.end(), [](const InstallPackage& a, const InstallPackage& b) {
+        return lower(a.name) < lower(b.name);
+    });
+    if (packages.empty() && error.empty())
+        error = "No complete .pkg files found. Archives must be extracted first.";
+    installLog("scan packages complete: job=%d entries=%d packages=%zu error=%s",
+               job, entries, packages.size(), error.c_str());
+    return packages;
+}
 std::vector<InstallPackage> scanPackages(const std::string&root,int job,std::string&error){return scanPackages(root,job,defaultDownloadDir(root,job),error);}
 static std::string cleanInstall(std::string s){for(char&c:s)if(c=='\t'||c=='\r'||c=='\n')c=' ';return s;}
 PackageInstaller::PackageInstaller(std::string p,InstallBackend b,bool allowWorker):root(p),backend(b),workerPackages(allowWorker){pthread_mutex_init(&mutex,0);pthread_cond_init(&changed,0);auto raw=loadQueue(root+"/installs.tsv");size_t p0=0;while(p0<raw.size()&&tasks.size()<256){auto end=raw.find('\n',p0);if(end==std::string::npos)break;auto line=raw.substr(p0,end-p0);p0=end+1;std::vector<std::string>f;size_t k=0;for(;;){auto e=line.find('\t',k);f.push_back(line.substr(k,e-k));if(e==std::string::npos)break;k=e+1;}if(f.size()!=9)continue;InstallPackage t;t.jobId=atoi(f[0].c_str());t.path=migratedDownloadPath(root,f[1]);t.name=f[2];t.contentId=f[3];t.bytes=strtoull(f[4].c_str(),0,10);t.taskId=atoi(f[5].c_str());int state=atoi(f[6].c_str());t.percent=std::max(-1,std::min(100,atoi(f[7].c_str())));t.note=f[8];bool safe=!downloadJobDirFromFile(root,t.jobId,t.path).empty();if(t.jobId<0)continue;if(t.jobId==0)safe=f[0]=="0"&&(t.path==workerPath(root)||t.path==root+"/bundled-download-worker.pkg")&&t.contentId==workerContentId;if(!safe||state<0||state>6||t.taskId<0)continue;t.titleId=t.contentId.size()==36?t.contentId.substr(7,9):"";t.state=InstallState(state);if(t.state==InstallState::Error&&t.note.find("System task registered, but its recovery record") == 0){t.state=InstallState::Installing;t.percent=-1;t.note="Installing";}tasks.push_back(t);}}
@@ -75,7 +133,31 @@ bool PackageInstaller::saveLocked(){std::string s;for(auto&t:tasks)s+=std::to_st
 void PackageInstaller::updateViewLocked(){for(auto&v:view)for(auto&t:tasks)if(v.path==t.path)v=t;++version;}
 void PackageInstaller::scan(int job){scan(job,defaultDownloadDir(root,job));}
 void PackageInstaller::scan(int job,const std::string&dir){pthread_mutex_lock(&mutex);scanJob=viewJob=job;scanDir=dir;scanPending=loading=true;view.clear();viewError.clear();++version;pthread_cond_signal(&changed);pthread_mutex_unlock(&mutex);}
-void PackageInstaller::submit(const std::string&path){pthread_mutex_lock(&mutex);for(auto&p:view)if(p.path==path){if(p.state==InstallState::Registering||(p.taskId>=0&&p.state!=InstallState::Error&&p.state!=InstallState::Unavailable)){viewError="Already handed to the system installer. Check PS4 Notifications.";++version;break;}bool duplicate=busyPath==path||std::find_if(requests.begin(),requests.end(),[&](const InstallPackage&r){return r.path==path;})!=requests.end();if(!duplicate){requests.push_back(p);p.state=InstallState::Registering;p.note="Preparing system installation";++version;pthread_cond_signal(&changed);}break;}pthread_mutex_unlock(&mutex);}
+void PackageInstaller::submit(const std::string& path, bool asNew) {
+    pthread_mutex_lock(&mutex);
+    for (auto& package : view) {
+        if (package.path != path) continue;
+        if (asNew && !canRetryInstallAsNew(package)) break;
+        if (package.state == InstallState::Registering ||
+            (package.taskId >= 0 && package.state != InstallState::Error && package.state != InstallState::Unavailable)) {
+            viewError = "Already handed to the system installer. Check PS4 Notifications.";
+            ++version;
+            break;
+        }
+        const bool duplicate = busyPath == path || std::any_of(requests.begin(), requests.end(),
+            [&](const Request& request) { return request.package.path == path; });
+        if (!duplicate) {
+            requests.push_back({package, asNew});
+            package.state = InstallState::Registering;
+            package.note = "Preparing system installation";
+            viewError.clear();
+            ++version;
+            pthread_cond_signal(&changed);
+        }
+        break;
+    }
+    pthread_mutex_unlock(&mutex);
+}
 bool PackageInstaller::snapshot(uint64_t&v,std::vector<InstallPackage>&out,bool&busy,std::string&error){pthread_mutex_lock(&mutex);bool changed=v!=version;if(changed){out=view;busy=loading;error=viewError;if(error.empty()&&journalDirty)error="Installation continues. Keep NULL_store open while its progress record is being saved.";v=version;}pthread_mutex_unlock(&mutex);return changed;}
 void PackageInstaller::checkWorker() {
     pthread_mutex_lock(&mutex);
@@ -92,7 +174,7 @@ WorkerInstallState PackageInstaller::workerInstallState() {
 bool PackageInstaller::canRemoveWorker(std::string& error) {
     pthread_mutex_lock(&mutex);
     bool busy = busyPath == workerPath(root);
-    for (const auto& pkg : requests) if (pkg.jobId == 0) busy = true;
+    for (const auto& request : requests) if (request.package.jobId == 0) busy = true;
     for (const auto& pkg : tasks)
         if (pkg.jobId == 0 && (pkg.state == InstallState::Registered || pkg.state == InstallState::Installing))
             busy = true;
@@ -160,16 +242,55 @@ void PackageInstaller::loop(){for(;;){pthread_mutex_lock(&mutex);if(quitting){pt
         }
         view=found;viewError=error;loading=false;updateViewLocked();}pthread_mutex_unlock(&mutex);continue;}
     if(!requests.empty()){
-        InstallPackage request=requests.front();requests.erase(requests.begin());std::string path=request.path;busyPath=path;int job=request.jobId;
+        const bool asNew = requests.front().asNew;
+        const InstallPackage request = std::move(requests.front().package);
+        requests.erase(requests.begin());
+        const std::string& path = request.path;
+        const int job = request.jobId;
+        // A poll already in progress when the user confirmed may have changed the task.
+        if (asNew && std::none_of(tasks.begin(), tasks.end(), [&](const InstallPackage& task) {
+                return task.taskId == request.taskId && task.jobId == job && task.path == path &&
+                       task.contentId == request.contentId && task.bytes == request.bytes && canRetryInstallAsNew(task);
+            })) {
+            updateViewLocked();
+            pthread_mutex_unlock(&mutex);
+            continue;
+        }
+        busyPath=path;
         pthread_mutex_unlock(&mutex);
         InstallPackage pkg;std::string error;bool reused=request.taskId>=0,alreadyComplete=false,ok=false;
         if(reused){
             pkg=request;int percent=pkg.percent;
             ok=backend.pollTask&&backend.pollTask(pkg.taskId,percent,alreadyComplete,error);pkg.percent=percent;
-            if(ok&&!alreadyComplete)ok=backend.resumeTask?backend.resumeTask(pkg.taskId,error):backend.startTask&&backend.startTask(pkg.taskId,error);
-            installLog("Retry owned task: path=%s task=%d complete=%d ok=%d",path.c_str(),pkg.taskId,alreadyComplete,ok);
-        }else{
-            ok=inspectPackage(path,pkg,error);
+            if (asNew) {
+                // A responding task stays under normal monitoring. Only the same
+                // failure on a fresh query allows another registration attempt.
+                pkg.note = error;
+                if (!ok && !alreadyComplete && canRetryInstallAsNew(pkg)) {
+                    reused = false;
+                    pkg = InstallPackage{};
+                    error.clear();
+                }
+            } else if (ok && !alreadyComplete) {
+                ok=backend.resumeTask?backend.resumeTask(pkg.taskId,error):backend.startTask&&backend.startTask(pkg.taskId,error);
+            }
+            installLog("Retry owned task: path=%s task=%d complete=%d ok=%d fresh=%d",path.c_str(),request.taskId,alreadyComplete,ok,!reused);
+        }
+        if(!reused){
+            if (asNew && (downloadJobDirFromFile(root, job, path).empty() ||
+                          !downloadDirectoryChain(path.substr(0, path.find_last_of('/'))))) {
+                error = "Check the download folder before trying again.";
+            } else {
+                ok=inspectPackage(path,pkg,error);
+            }
+            if (ok && asNew && (pkg.path != request.path || pkg.contentId != request.contentId || pkg.bytes != request.bytes)) {
+                ok = false;
+                error = "The package has changed. Check the download before installing.";
+            }
+            if (ok && !verifiedForInstall(root,job,pkg)) {
+                ok=false;
+                error="Resume and verify the Debrid download before installing this package.";
+            }
             if(ok && job==0){
                 std::string staged;
                 ok=path==workerPath(root)&&pkg.contentId==workerContentId&&readQueueFile(path,staged)==1&&staged==readFile(workerSource);
@@ -181,6 +302,9 @@ void PackageInstaller::loop(){for(;;){pthread_mutex_lock(&mutex);if(quitting){pt
             pkg.jobId=job;
             if(ok)ok=backend.registerTask&&backend.registerTask(pkg,pkg.taskId,error)&&pkg.taskId>=0;
         }
+        // If validation or registration failed, the original task still owns
+        // this path. Its journal entry must survive a relaunch unchanged.
+        const bool keepOriginal = asNew && !reused && !ok;
         pthread_mutex_lock(&mutex);
         if(ok&&!reused){
             pkg.state=InstallState::Registered;pkg.note="Registered with PS4 installer";
@@ -195,8 +319,11 @@ void PackageInstaller::loop(){for(;;){pthread_mutex_lock(&mutex);if(quitting){pt
             viewError.clear();for(auto&t:tasks)if(t.taskId==pkg.taskId){t.state=alreadyComplete?InstallState::Complete:InstallState::Installing;t.percent=alreadyComplete?100:std::max(-1,std::min(99,pkg.percent));t.note=alreadyComplete?"Installed":"Installing";}saveLocked();
         }else{
             viewError=error.empty()?"Could not install this package":error;
-            for(auto&v:view)if(v.path==path){v.state=InstallState::Error;v.note=viewError;}
-            for(auto&t:tasks)if(t.path==path){t.state=InstallState::Error;t.note=viewError;}saveLocked();
+            if (!keepOriginal) {
+                for(auto&v:view)if(v.path==path){v.state=InstallState::Error;v.note=viewError;}
+                for(auto&t:tasks)if(t.path==path){t.state=InstallState::Error;t.note=viewError;}
+                saveLocked();
+            }
         }
         busyPath.clear();updateViewLocked();pthread_mutex_unlock(&mutex);continue;
     }
