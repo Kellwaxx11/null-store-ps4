@@ -41,7 +41,7 @@ All notable changes to NULL_store. The format follows [Keep a Changelog](https:/
 - An active download shows its size in tenths of a megabyte, also past the first gigabyte, where it could stand still for
   minutes on a slow connection.
 - Torrents ask a new peer for more data sooner and hand the requests of a silent peer to another one after a second or
-  two.
+  two. Debrid downloads save several parts together.
 - Packages from a Debrid download can be installed only when the download has finished.
 - Version numbers have three parts, such as 1.2.0. The package checks fail when the store in the package has another
   version.
@@ -60,6 +60,7 @@ All notable changes to NULL_store. The format follows [Keep a Changelog](https:/
 - The packaged BG worker could not open network connections because the console refuses `fcntl` there. DNS and HTTPS
   sockets now use the socket option for PS4, and an error names the step that failed.
 - A Debrid part is written only when the range the service answers with is exactly the one that was asked for.
+- Pausing a Debrid download during a retry keeps the parts that have already arrived.
 - A failed request no longer writes its address to the network log, because Debrid links work without a login.
 - A download can be removed with its files while every download slot is busy.
 - A BG worker that failed to start could leave the store waiting without a reason on screen. The step that failed is

@@ -824,6 +824,7 @@ struct Transfer {
                    uint64_t done, uint64_t total, uint64_t have)
     {
         if (have == file.size) return 0;
+        uint64_t syncedThrough = have;
         std::string why;
         std::string url;
         for (int attempt = 0; attempt < kAttempts; attempt++) {
@@ -871,7 +872,12 @@ struct Transfer {
             std::string failure;
             const bool ok = net.download(url, have, 0, begin, write, stopped, failure);
             if (out) {
-                const bool synced = syncOutput(out);
+                // A server can split a sequential transfer into many short responses.
+                // Close each stream, but only force a disk flush at part boundaries or on exit.
+                const bool checkpoint = written == file.size || written - syncedThrough >= kPart ||
+                                        !ok || run.stopped();
+                const bool synced = !checkpoint || syncOutput(out);
+                if (checkpoint && synced) syncedThrough = written;
                 if (fclose(out) != 0 || !synced) diskError = true;
             }
             if (diskError) {
@@ -949,11 +955,14 @@ struct Transfer {
         std::vector<char> taken(count, 0);
         std::vector<int> failures(count, 0);
         std::vector<uint64_t> inFlight(kStreams, 0);
-        bool stop = false, refused = false, failed = false, refreshing = false, unsaved = false, saving = false;
+        bool stop = false, refused = false, failed = false, refreshing = false, saving = false;
+        unsigned unsaved = 0;
+        double lastSave = secondsNow();
         int running = 0, linkGeneration = 0;
 
         const auto stream = [&](int slot) {
-            FILE* out = openOutput(path, O_RDWR, "r+b");
+            std::unique_ptr<FILE, decltype(&fclose)> output(openOutput(path, O_RDWR, "r+b"), fclose);
+            FILE* out = output.get();
             if (out) setvbuf(out, nullptr, _IOFBF, 1 << 20);
             for (;;) {
                 size_t part = count;
@@ -1012,7 +1021,7 @@ struct Transfer {
                     };
                     std::string failure;
                     net.download(address, at, to, begin, write, stopped, failure);
-                    if (fflush(out) != 0 || (at == to && !syncOutput(out))) diskError = true;
+                    if (fflush(out) != 0) diskError = true;
                     std::unique_lock<Lock> guard(lock);
                     if (failure == "range_ignored") refused = true;
                     if (stop || failed || refused || diskError) break;
@@ -1040,7 +1049,13 @@ struct Transfer {
                     address = url;
                     generation = linkGeneration;
                     guard.unlock();
-                    if (!run.wait(retryDelay(failures[part]-1))) break;
+                    if (!run.wait(retryDelay(failures[part]-1))) {
+                        // The coordinator may still be asleep. Don't claim this range again
+                        // and exhaust the retries before it can record the pause.
+                        guard.lock();
+                        stop = true;
+                        break;
+                    }
                 }
                 std::unique_lock<Lock> guard(lock);
                 inFlight[slot] = 0;
@@ -1051,36 +1066,49 @@ struct Transfer {
                 }
                 if (at == to && !diskError) {
                     parts[part] = '1';
-                    unsaved = true;
+                    ++unsaved;
                 }
-                // Written without the lock, or the other connections would wait for the drive as well.
-                // One connection writes, and it also saves the parts that others finish meanwhile.
-                while (unsaved && !saving && !failed) {
-                    saving = true;
-                    unsaved = false;
+                // All streams flush their stdio buffers before marking a part. One file sync
+                // covers the whole snapshot. Other streams can receive the next parts meanwhile.
+                if (unsaved && !saving && !failed && (unsaved >= kStreams || secondsNow() - lastSave >= 5)) {
                     const std::string content = kRanges + parts;
+                    saving = true;
+                    unsaved = 0;
                     guard.unlock();
-                    const bool saved = durableReplace(partsPath, content, 0644);
+                    const bool saved = syncOutput(out) && durableReplace(partsPath, content, 0644);
                     guard.lock();
                     saving = false;
+                    lastSave = secondsNow();
                     if (!saved) {
                         failed = true;
                         why = "Could not save the download checkpoint.";
                     }
                 }
             }
-            if (out) fclose(out);
-            std::lock_guard<Lock> guard(lock);
-            --running;
+            if (out && fclose(output.release()) != 0) {
+                std::lock_guard<Lock> guard(lock);
+                failed = true;
+                why = "Disk write failed. Check free space.";
+            }
         };
 
         std::vector<std::unique_ptr<Worker>> workers;
+        workers.reserve(kStreams);
         {
             std::lock_guard<Lock> guard(lock);
             running = kStreams;
         }
         for (int slot = 0; slot < kStreams; slot++) {
-            workers.emplace_back(new Worker([&stream, slot] { stream(slot); }));
+            workers.emplace_back(new Worker([&, slot] {
+                try {
+                    stream(slot);
+                } catch (...) {
+                    std::lock_guard<Lock> guard(lock);
+                    failed = true;
+                }
+                std::lock_guard<Lock> guard(lock);
+                --running;
+            }));
             if (!workers.back()->started()) {
                 std::lock_guard<Lock> guard(lock);
                 --running;
@@ -1116,14 +1144,24 @@ struct Transfer {
             if (net.sleep) net.sleep(250);
         }
         workers.clear(); // joins
-        if (run.stopped()) return 1;
+        // Include the last short batch on pause too. Never publish bits ahead of the data.
+        if (unsaved && !failed) {
+            FILE* out = openOutput(path, O_RDWR, "r+b");
+            const bool synced = out && syncOutput(out);
+            if (!out || fclose(out) != 0 || !synced ||
+                (!complete && !durableReplace(partsPath, kRanges + parts, 0644))) {
+                run.fail("Could not save the download checkpoint.");
+                return -1;
+            }
+        }
         if (complete && !failed) {
             if (remove(partsPath.c_str()) != 0) {
                 run.fail("Could not finish the download checkpoint.");
                 return -1;
             }
-            return 0;
+            return run.stopped() ? 1 : 0;
         }
+        if (run.stopped()) return 1;
         if (refused && !failed) {
             // Keep the parts that arrived in a row from the start and go on in one piece.
             size_t prefix = 0;

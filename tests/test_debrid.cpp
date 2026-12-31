@@ -5,6 +5,7 @@
 #include "../src/catalog.h"
 #include "../src/json_lite.h"
 
+#include <algorithm>
 #include <thread>
 #include <cstdlib>
 #include <chrono>
@@ -16,6 +17,8 @@
 #include <map>
 #include <mutex>
 #include <sys/stat.h>
+
+extern "C" int test_data_syncs();
 
 namespace {
 
@@ -293,7 +296,12 @@ int main()
         };
         clean(dir);
         torrent_callbacks cb = callbacks();
+        setenv("PORTAL_TEST_COUNT_SYNCS", (dir + "/game.pkg").c_str(), 1);
+        const int before = test_data_syncs();
         assert(debridRun(net, debridConfig("build/debrid-test"), real, "build/debrid-test/state", dir, &cb) == 0);
+        unsetenv("PORTAL_TEST_COUNT_SYNCS");
+        const int syncs = test_data_syncs() - before;
+        assert(syncs == 1);
         assert(readFile(dir + "/game.pkg") == std::string(500, 'r') && selected);
     }
 
@@ -385,15 +393,49 @@ int main()
                 return true;
             };
             remove((dir + "/big.pkg").c_str());
+            setenv("PORTAL_TEST_COUNT_SYNCS", (dir + "/big.pkg").c_str(), 1);
+            const int startSyncs = test_data_syncs();
             setenv("PORTAL_TEST_FSYNC_MS", "700", 1);
             assert(debridRun(paced, debridConfig("build/debrid-test"), large, "build/debrid-test/state", dir, &cb) == 0);
             unsetenv("PORTAL_TEST_FSYNC_MS");
+            unsetenv("PORTAL_TEST_COUNT_SYNCS");
+            const int syncs = test_data_syncs() - startSyncs;
+            assert(syncs == 1);
             assert(readFile(dir + "/big.pkg") == big && readFile(dir + "/big.pkg.parts").empty());
             assert(longest < 350);
 
+            // Pause with just the short tail in the batch. The sparse file has its final
+            // size, but only that range may be skipped when the transfer starts again.
+            const std::string bigPath = dir + "/big.pkg";
+            assert(remove(bigPath.c_str()) == 0);
+            std::atomic<bool> pause{false};
+            auto pausing = cb;
+            pausing.user = &pause;
+            pausing.stopped = [](void* p) -> int { return static_cast<std::atomic<bool>*>(p)->load(); };
+            DebridNet partial = net;
+            // As on the console, the coordinator can still be asleep when a stream notices a pause.
+            partial.sleep = [](int ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); };
+            partial.download = [&](const auto& url, uint64_t offset, uint64_t end, const auto& begin,
+                                   const auto& write, const auto& stopped, auto& why) {
+                if (end == big.size()) {
+                    const bool ok = net.download(url, offset, end, begin, write, stopped, why);
+                    pause = true;
+                    return ok;
+                }
+                for (int i = 0; i < 500 && !pause; i++)
+                    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                return false;
+            };
+            assert(debridRun(partial, debridConfig("build/debrid-test"), large, "build/debrid-test/state", dir,
+                             &pausing) == 1);
+            assert(readFile(bigPath + ".parts") == "ranges-v1\n001");
+            s.requestedOffsets.clear();
+            assert(debridRun(net, debridConfig("build/debrid-test"), large, "build/debrid-test/state", dir, &cb) == 0);
+            std::sort(s.requestedOffsets.begin(), s.requestedOffsets.end());
+            assert((s.requestedOffsets == std::vector<uint64_t>{0, 32u * 1024 * 1024}));
+
             // Reproduce the old console's oversized file and empty legacy bitmap.
             // A correct prefix needs no CDN request, even for the final short range.
-            const std::string bigPath = dir + "/big.pkg";
             auto legacyTail = [&] {
                 FILE* appended = fopen(bigPath.c_str(), "ab");
                 assert(appended && fwrite(big.data(), 1, 8192, appended) == 8192 && fclose(appended) == 0);

@@ -164,6 +164,7 @@ test-i18n: build/test_i18n
 
 # Shared download queue loader, also used by the background worker.
 build/queue_driver build/portal-service-host build/test_queue_handoff build/controller-driver: src/download_queue.h
+build/queue_driver build/portal-service-host build/test_download_manager build/controller-driver: src/debrid.cpp
 build/test_catalog build/test_queue_handoff build/controller-driver build/test_service_ready build/service-client-driver: src/download_queue_state.h
 build/controller-driver: src/service_client.h
 
