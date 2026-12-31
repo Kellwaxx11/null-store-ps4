@@ -26,7 +26,7 @@
 static volatile sig_atomic_t serviceQuit=0;
 static void quitService(int sig){SERVICE_LOG("shutdown signal received: %d",sig);serviceQuit=1;}
 
-int runPortalService(const std::string&root,DownloadFetch fetch,int port){
+int runPortalService(const std::string&root,DownloadFetch fetch,int port,const DebridNet* debrid){
     using namespace PortalIPC;
     errno=0;int made=mkdir(root.c_str(),0777);int mkdirError=errno;
     SERVICE_LOG("server: mkdir root=%s => %d errno=%d",root.c_str(),made,mkdirError);
@@ -64,7 +64,7 @@ int runPortalService(const std::string&root,DownloadFetch fetch,int port){
         SERVICE_LOG("server: constructing download manager");
         std::string sourcesError;
         if(!loadSourcesIntoTable(root+"/sources.json",sourcesError))SERVICE_LOG("sources.json rejected: %s",sourcesError.c_str());
-        DownloadManager manager(root,fetch);
+        DownloadManager manager(root,fetch,debrid);
         SERVICE_LOG("server: download manager constructed");
         errno=0;bool started=manager.start();int startError=errno;
         SERVICE_LOG("server: download manager start => %d errno=%d",started?1:0,startError);
@@ -88,7 +88,7 @@ int runPortalService(const std::string&root,DownloadFetch fetch,int port){
             if(receiveFrame(fd,packet)){
                 try{
                     Reader r(packet);unsigned cmd=r.u32();Writer data;
-                    if (cmd == DISCOVER || cmd == ENQUEUE || cmd == ENQUEUE_FOLDER) {
+                    if (cmd == DISCOVER || cmd == ENQUEUE || cmd == ENQUEUE_FOLDER || cmd == ENQUEUE_METHOD) {
                         std::string why;
                         if (!loadSourcesIntoTable(root + "/sources.json", why))
                             SERVICE_LOG("Using current sources: %s", why.c_str());
@@ -99,7 +99,28 @@ int runPortalService(const std::string&root,DownloadFetch fetch,int port){
                         case QUEUE:{r.end();uint64_t stamp=0;std::vector<DownloadRow>jobs;manager.snapshot(stamp,jobs);data.u32(jobs.size());for(auto&j:jobs)row(data,j);break;}
                         case DISCOVER:{sourceGame=game(r);r.end();sourceLinks.clear();sourceError.clear();sourceReady=false;SERVICE_LOG("server: game-page lookup started game=%d source=%d",sourceGame.id,sourceForURL(sourceGame.url));manager.discover(sourceGame);break;}
                         case SOURCES:{int id=r.u32();r.end();if(id!=sourceGame.id){SERVICE_LOG("server: ignored stale SOURCES request game=%d current=%d",id,sourceGame.id);data.u32(0);break;}if(!sourceReady)sourceReady=manager.takeSources(sourceLinks,sourceTitle,sourceError);data.u32(sourceReady?1:0);if(sourceReady){SERVICE_LOG("server: game-page lookup finished game=%d links=%zu result=%s",id,sourceLinks.size(),sourceError.empty()?"ok":sourceError.c_str());data.string(sourceError);data.u32(sourceLinks.size());for(auto&link:sourceLinks){data.string(link.title);data.string(link.url);}}break;}
-                        case ENQUEUE:case ENQUEUE_FOLDER:{Game g=game(r);TorrentLink link;link.title=r.string();link.url=r.string();auto metadata=r.string();auto destination=cmd==ENQUEUE_FOLDER?r.string():std::string();r.end();if(cmd==ENQUEUE_FOLDER&&!validDownloadBase(root,destination))throw std::runtime_error("Invalid download folder");SERVICE_LOG("server: enqueue game=%d cached_torrent_bytes=%zu",g.id,metadata.size());std::string why;if(!manager.enqueue(g,link,why,metadata,destination))throw std::runtime_error(why);data.string(why);break;}
+                        case ENQUEUE:
+                        case ENQUEUE_FOLDER:
+                        case ENQUEUE_METHOD: {
+                            Game g = game(r);
+                            TorrentLink link{r.string(), r.string()};
+                            const auto metadata = r.string();
+                            const auto destination = cmd == ENQUEUE ? std::string() : r.string();
+                            int provider = -1;
+                            if (cmd == ENQUEUE_METHOD) {
+                                const auto selected = r.u32();
+                                if (selected > 5) throw std::runtime_error("Invalid download method");
+                                provider = static_cast<int>(selected);
+                            }
+                            r.end();
+                            if ((cmd == ENQUEUE_FOLDER || !destination.empty()) && !validDownloadBase(root,destination))
+                                throw std::runtime_error("Invalid download folder");
+                            SERVICE_LOG("server: enqueue game=%d cached_torrent_bytes=%zu provider=%d",g.id,metadata.size(),provider);
+                            std::string why;
+                            if (!manager.enqueue(g,link,why,metadata,destination,provider)) throw std::runtime_error(why);
+                            data.string(why);
+                            break;
+                        }
                         case PAUSE:case RESUME:case CANCEL:case REMOVE:case REMOVE_DELETE:{int id=r.u32();r.end();uint64_t stamp=0;std::vector<DownloadRow>jobs;manager.snapshot(stamp,jobs);bool exists=false;for(auto&j:jobs)if(j.id==id)exists=true;if(!exists)throw std::runtime_error("Download no longer exists");if(cmd==REMOVE||cmd==REMOVE_DELETE)manager.remove(id,cmd==REMOVE_DELETE);else if(cmd==CANCEL)manager.cancel(id);else manager.setPaused(id,cmd==PAUSE);break;}
                         case STOP:r.end();SERVICE_LOG("server: STOP command received");serviceQuit=1;break;
                         default:throw std::runtime_error("Unsupported service command");

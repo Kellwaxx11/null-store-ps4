@@ -5,6 +5,8 @@ All notable changes to NULL_store. The format follows [Keep a Changelog](https:/
 ## [Unreleased]
 
 ### Added
+- A damaged download queue is recovered from its last good copy or from the readable entries. Recovered downloads
+  start paused, and the original files are kept in a `queue-recovery-` folder.
 - The number of active downloads is a setting from 1 to 99 (default 2) in Settings > Torrent client: Cross jumps
   to the next preset, D-pad Left/Right steps by one. Lowering it sends the extra running downloads back to the
   queue, keeping their files and place. The Downloads header shows the current limit.
@@ -31,6 +33,7 @@ All notable changes to NULL_store. The format follows [Keep a Changelog](https:/
   sockets now use the socket option for PS4, and an error names the step that failed.
 - A Debrid part is written only when the range the service answers with is exactly the one that was asked for.
 - A failed request no longer writes its address to the network log, because Debrid links work without a login.
+- A download can be removed with its files while every download slot is busy.
 
 ## [1.1.0] - 2026-11-25
 

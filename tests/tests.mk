@@ -137,3 +137,13 @@ build/test_i18n: tests/test_i18n.cpp src/ui/I18n.cpp src/ui/I18n.h
 test: test-i18n
 test-i18n: build/test_i18n
 	./build/test_i18n
+
+# Shared download queue loader, also used by the background worker.
+build/queue_driver build/portal-service-host build/test_queue_handoff build/controller-driver: src/download_queue.h
+
+build/test_queue_recovery: tests/test_queue_recovery.cpp src/download_queue.h src/download_manager.cpp src/debrid.cpp build/libtorrent_host.a
+	$(HOST_CXX) -DPORTAL_HOST -std=c++17 -O1 -g -fsanitize=address,undefined -Isrc tests/test_queue_recovery.cpp src/download_manager.cpp src/debrid.cpp build/libtorrent_host.a -lpthread -o $@
+.PHONY: test-queue-recovery
+test: test-queue-recovery
+test-queue-recovery: build/test_queue_recovery
+	./build/test_queue_recovery

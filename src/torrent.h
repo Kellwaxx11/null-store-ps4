@@ -37,8 +37,10 @@ typedef struct {
     /* Optional: called once, from the engine's thread, when every piece is verified and the files are flushed.
        With seeding on, torrent_run keeps serving peers after this call until the seeding limit or stopped(). */
     void (*completed)(void *);
+    /* Optional. While idle, return nonzero to release this slot for another job.
+       Without a request to yield, keep discovering peers indefinitely. */
+    int (*yield_if_idle)(void *);
 } torrent_callbacks;
-/* 0 completed, 1 stopped with files retained, 2 gave up waiting for peers or data (files retained, retry later), -1 failed. Rechecks existing pieces. */
 /* Query a public HTTP tracker without announcing or joining the swarm. */
 typedef unsigned char *(*torrent_preview_fetch)(void*,const char*,size_t*);
 int torrent_swarm_preview(const unsigned char*,size_t,torrent_preview_fetch,void*,int*,int*);

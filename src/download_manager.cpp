@@ -1,9 +1,10 @@
+#include "torrent_settings.h"
 #include "download_manager.h"
 #include "queue_store.h"
-#include "download_paths.h"
+#include "download_queue.h"
 #include "path_info.h"
 #include "debrid.h"
-#include "torrent_settings.h"
+#include "debrid_receipt.h"
 #ifndef PORTAL_HOST
 #include "network_ps4.h"
 #include "network_bypass.h"
@@ -30,40 +31,172 @@ static const DebridNet* debridNetwork(){
 #endif
 }
 static double secondsNow(){struct timeval tv;gettimeofday(&tv,0);return tv.tv_sec+tv.tv_usec/1000000.;}
-static std::string field(std::string s){for(char&c:s)if(c=='\t'||c=='\r'||c=='\n')c=' ';return s;}
+
+
+static int savedDebridService(const std::string& path)
+{
+    const auto saved = readFile(path + ".debrid");
+    return saved.size() >= 3 && saved[0] >= '1' && saved[0] <= '5' && saved[1] == '\n' ? saved[0] - '0' : 0;
+}
+
+static DebridConfig jobDebridConfig(const std::string& root, const std::string& path, const DownloadRow& job)
+{
+    if (isDiagnosticTorrent(job.url)) return {};
+    const auto pinned = readFile(path + ".transport");
+    if (pinned.size() == 2 && pinned[1] == '\n' && pinned[0] >= '0' && pinned[0] <= '5')
+        return debridConfig(root, pinned[0] - '0');
+    if (const int saved = savedDebridService(path)) return debridConfig(root, saved);
+    if (job.done > 0 || downloadQueue::localTorrent(job)) return {};
+    return debridConfig(root);
+}
 static bool removeTree(const std::string&path){struct stat st;if(portalPathInfo(path.c_str(),&st)){if(errno==ENOENT)return true;if(errno==ELOOP)return unlink(path.c_str())==0;return false;}if(S_ISDIR(st.st_mode)){DIR*d=opendir(path.c_str());if(!d)return false;bool ok=true;int failure=0;for(dirent*e=readdir(d);e;e=readdir(d)){if(!strcmp(e->d_name,".")||!strcmp(e->d_name,".."))continue;if(!removeTree(path+"/"+e->d_name)){ok=false;failure=errno;break;}}closedir(d);if(!ok){errno=failure?failure:EIO;return false;}return rmdir(path.c_str())==0;}return unlink(path.c_str())==0;}
-static bool removeDownloadFiles(const std::string&root,int id,const std::string&downloadDir){if(!validDownloadDir(root,id,downloadDir)){errno=EINVAL;return false;}std::string meta=root+"/torrents/"+std::to_string(id)+".torrent";if(!downloadDirectoryChain(downloadDir.substr(0,downloadDir.rfind('/')),true))return false;if(!removeTree(downloadDir))return false;const char*suffixes[]={".resume.tmp",".resume",".debrid",".debrid.tmp",""};for(const char*suffix:suffixes)if(unlink((meta+suffix).c_str())&&errno!=ENOENT)return false;return true;}
-DownloadManager::DownloadManager(std::string p,DownloadFetch f):root(p),fetch(f){pthread_mutex_init(&mutex,0);pthread_cond_init(&changed,0);mkdir(root.c_str(),0777);mkdir((root+"/torrents").c_str(),0777);mkdir((root+"/downloads").c_str(),0777);
+static bool removeDownloadFiles(const std::string& root, int id, const std::string& dir) {
+    if (!validDownloadDir(root,id,dir)) { errno=EINVAL; return false; }
+    const auto parent=dir.substr(0,dir.rfind('/'));
+    const auto volume=downloadVolume(root,parent.substr(0,parent.rfind('/')));
+    if (volume!=root && !mountedUsbVolume(volume)) { errno=ENODEV; return false; }
+    if (!downloadDirectoryChain(parent,true) || !downloadDirectoryChain(root+"/torrents",true)) return false;
+    if (!removeTree(dir)) return false;
+    const auto meta=root+"/torrents/"+std::to_string(id)+".torrent";
+    const char* suffixes[]={".resume.tmp",".resume",".debrid",".debrid.tmp",".transport",".verified",""};
+    for (const char* suffix : suffixes)
+        if (unlink((meta+suffix).c_str()) && errno!=ENOENT) return false;
+    return true;
+}
+DownloadManager::DownloadManager(std::string p,DownloadFetch f,const DebridNet* net):root(p),fetch(f),debridNet(net?net:debridNetwork()){pthread_mutex_init(&mutex,0);pthread_cond_init(&changed,0);mkdir(root.c_str(),0777);mkdir((root+"/torrents").c_str(),0777);mkdir((root+"/downloads").c_str(),0777);
     int permissionError=repairSharedDownloadQueue(root);
-    bool recovered=false;auto s=loadQueue(root+"/downloads.tsv",&recovered,&loadError);
+    downloadQueue::load(root, jobs, nextId, loadError);
 #ifndef PORTAL_HOST
-    portalNetworkTrace("shared queue load: root=%s uid=%d bytes=%zu recovered=%d permission_errno=%d error=%s",root.c_str(),getuid(),s.size(),recovered,permissionError,loadError.c_str());
+    portalNetworkTrace("shared queue load: uid=%d jobs=%zu permission_errno=%d error=%s", getuid(), jobs.size(), permissionError, loadError.c_str());
 #else
     (void)permissionError;
 #endif
-    size_t p0=0;while(p0<s.size()&&jobs.size()<512){auto end=s.find('\n',p0);if(end==std::string::npos)end=s.size();auto line=s.substr(p0,end-p0);p0=end+1;std::vector<std::string>v;size_t k=0;for(;;){auto e=line.find('\t',k);v.push_back(line.substr(k,e-k));if(e==std::string::npos)break;k=e+1;}if(v.size()<8||v.size()>13)continue;DownloadRow j;j.id=atoi(v[0].c_str());j.gameId=atoi(v[1].c_str());j.title=v[2];j.url=v[3];int state=atoi(v[4].c_str());if(j.id<=0||j.id>1000000||j.gameId<=0||(j.url.compare(0,8,"https://")!=0 || urlHost(j.url).empty() || j.url.find_first_of("\r\n\t ") != std::string::npos)||state<0||state>6)continue;bool duplicate=false;for(auto&other:jobs)if(other.id==j.id)duplicate=true;if(duplicate)continue;j.state=state==int(DownloadState::Active)||state==int(DownloadState::Queued)?DownloadState::Queued:state==int(DownloadState::Pausing)?DownloadState::Paused:DownloadState(state);j.done=strtoull(v[5].c_str(),0,10);j.total=strtoull(v[6].c_str(),0,10);if(j.done>j.total)j.done=0;j.error=v[7];j.page=v.size()>=9&&sourceURL(v[8])?v[8]:"";j.infoHash=v.size()>=10?v[9]:"";j.removed=v.size()>=11&&v[10]=="1";j.deleteFiles=v.size()>=12&&v[11]=="1";auto savedDir=v.size()>=13?migratedDownloadPath(root,v[12]):std::string();j.outputDir=validDownloadDir(root,j.id,savedDir)?savedDir:defaultDownloadDir(root,j.id);if(j.deleteFiles){j.state=DownloadState::Cancelled;j.phase="Delete pending; waiting for worker";}else if(j.removed&&j.state!=DownloadState::Complete)j.state=DownloadState::Cancelled;if(j.phase.empty())j.phase=j.state==DownloadState::Queued?"Resuming saved download; checking existing pieces":j.state==DownloadState::Paused?"Paused by you. Press X to resume.":stateName(j.state);if(recovered)j.error="Recovered saved queue from backup";jobs.push_back(j);nextId=std::max(nextId,j.id+1);}
+    for (auto& job : jobs) {
+        if (job.removed || job.state != DownloadState::Complete) continue;
+        const auto path = root + "/torrents/" + std::to_string(job.id) + ".torrent";
+        std::string hash;
+        std::map<std::string, uint64_t> files;
+        if (savedDebridDownload(path) && (!readDebridReceipt(path, hash, files) || hash != job.infoHash)) {
+            job.state = DownloadState::Paused;
+            job.phase = "Press X to verify this saved Debrid download before installing.";
+        }
+    }
 }
-DownloadManager::~DownloadManager(){pthread_mutex_lock(&mutex);quitting=true;pthread_cond_broadcast(&changed);pthread_mutex_unlock(&mutex);if(started){for(int i=0;i<workerCount;i++)pthread_join(workers[i],0);pthread_join(sourceWorker,0);}if(saveStarted){pthread_mutex_lock(&mutex);saveStopping=true;pthread_cond_broadcast(&changed);pthread_mutex_unlock(&mutex);pthread_join(saveWorker,0);}pthread_cond_destroy(&changed);pthread_mutex_destroy(&mutex);}
-bool DownloadManager::start(){if(!loadError.empty())return false;if(started)return true;quitting=false;saveStopping=false;if(pthread_create(&saveWorker,0,saveEntry,this))return false;saveStarted=true;
-    activeLimit=ns::loadTorrentSettings(root).activeDownloads();limitReadAt=secondsNow();
-    pthread_mutex_lock(&mutex);while(workerCount<activeLimit&&spawnWorkerLocked()){}if(!workerCount)activeLimit=0;pthread_mutex_unlock(&mutex);
-    auto fail=[&](){pthread_mutex_lock(&mutex);quitting=true;pthread_cond_broadcast(&changed);pthread_mutex_unlock(&mutex);for(int i=0;i<workerCount;i++)pthread_join(workers[i],0);workerCount=0;quitting=false;pthread_mutex_lock(&mutex);saveStopping=true;pthread_cond_broadcast(&changed);pthread_mutex_unlock(&mutex);pthread_join(saveWorker,0);saveStarted=false;saveStopping=false;return false;};
-    if(!workerCount)return fail();if(workerCount<activeLimit)activeLimit=workerCount; // a thread that could not be created lowers the limit
-    if(pthread_create(&sourceWorker,0,sourceEntry,this))return fail();started=true;return true;}
-// Creates the next worker thread (the caller holds the mutex). Threads are never stopped early: one above the limit sits idle.
-bool DownloadManager::spawnWorkerLocked(){if(quitting||workerCount>=MAX_PARALLEL_DOWNLOADS)return false;WorkerContext&c=workerContexts[workerCount];c.manager=this;c.jobId=0;c.deleteJobId=0;c.seeding=false;c.overLimit=false;c.index=workerCount;if(pthread_create(&workers[workerCount],0,entry,&c))return false;++workerCount;return true;}
-// Re-reads the number of active downloads from the settings at most every 2 s and starts the threads it needs.
-void DownloadManager::refreshLimitLocked(){double now=secondsNow();if(quitting||now-limitReadAt<2)return;limitReadAt=now;int wanted=ns::loadTorrentSettings(root).activeDownloads();if(wanted==activeLimit)return;activeLimit=wanted;while(workerCount<activeLimit&&spawnWorkerLocked()){}if(workerCount<activeLimit)activeLimit=workerCount;++version;pthread_cond_broadcast(&changed);}
+DownloadManager::~DownloadManager() {
+    pthread_mutex_lock(&mutex);
+    quitting=true;
+    pthread_cond_broadcast(&changed);
+    pthread_mutex_unlock(&mutex);
+    if (started) {
+        for (int i=0;i<workerCount;++i) pthread_join(workers[i],0);
+        pthread_join(sourceWorker,0);
+        pthread_join(cleanupWorker,0);
+    }
+    if (saveStarted) {
+        pthread_mutex_lock(&mutex);
+        saveStopping=true;
+        pthread_cond_broadcast(&changed);
+        pthread_mutex_unlock(&mutex);
+        pthread_join(saveWorker,0);
+    }
+    pthread_cond_destroy(&changed);
+    pthread_mutex_destroy(&mutex);
+}
+bool DownloadManager::start() {
+    if (!loadError.empty()) return false;
+    if (started) return true;
+    quitting=saveStopping=false;
+    if (pthread_create(&saveWorker,0,saveEntry,this)) return false;
+    saveStarted=true;
+    pthread_mutex_lock(&mutex);
+    activeLimit=ns::loadTorrentSettings(root).activeDownloads();
+    limitReadAt=secondsNow();
+    while (workerCount<activeLimit && spawnWorkerLocked()) {}
+    activeLimit=workerCount;
+    const bool ready=workerCount>0;
+    pthread_mutex_unlock(&mutex);
+    const bool sources=ready && !pthread_create(&sourceWorker,0,sourceEntry,this);
+    if (sources && !pthread_create(&cleanupWorker,0,cleanupEntry,this)) {
+        started=true;
+        return true;
+    }
+    pthread_mutex_lock(&mutex);
+    quitting=true;
+    pthread_cond_broadcast(&changed);
+    pthread_mutex_unlock(&mutex);
+    for (int i=0;i<workerCount;++i) pthread_join(workers[i],0);
+    workerCount=0;
+    if (sources) pthread_join(sourceWorker,0);
+    pthread_mutex_lock(&mutex);
+    saveStopping=true;
+    pthread_cond_broadcast(&changed);
+    pthread_mutex_unlock(&mutex);
+    pthread_join(saveWorker,0);
+    saveStarted=saveStopping=quitting=false;
+    return false;
+}
 void* DownloadManager::entry(void*p){WorkerContext*w=static_cast<WorkerContext*>(p);w->manager->loop(w);return 0;}
 void* DownloadManager::saveEntry(void*p){static_cast<DownloadManager*>(p)->saveLoop();return 0;}
 DownloadRow* DownloadManager::findLocked(int id){for(auto&j:jobs)if(j.id==id)return &j;return 0;}
-void DownloadManager::saveLocked(){if(!loadError.empty())return;std::string s;for(auto&j:jobs)s+=std::to_string(j.id)+"\t"+std::to_string(j.gameId)+"\t"+field(j.title)+"\t"+field(j.url)+"\t"+std::to_string(int(j.state))+"\t"+std::to_string(j.done)+"\t"+std::to_string(j.total)+"\t"+field(j.error)+"\t"+field(j.page)+"\t"+field(j.infoHash)+"\t"+(j.removed?"1":"0")+"\t"+(j.deleteFiles?"1":"0")+"\t"+field(j.outputDir)+"\n";if(!saveStarted){if(!saveQueue(root+"/downloads.tsv",s,0644))for(auto&j:jobs)if(!j.removed)j.error="Queue could not be saved to disk";return;}pendingSave.swap(s);saveDirty=true;pthread_cond_broadcast(&changed);}
-void DownloadManager::saveLoop(){for(;;){pthread_mutex_lock(&mutex);while(!saveDirty&&!saveStopping)pthread_cond_wait(&changed,&mutex);if(!saveDirty&&saveStopping){pthread_mutex_unlock(&mutex);return;}std::string payload=pendingSave;saveDirty=false;pthread_mutex_unlock(&mutex);if(!saveQueue(root+"/downloads.tsv",payload,0644)){pthread_mutex_lock(&mutex);for(auto&j:jobs)if(!j.removed)j.error="Queue could not be saved to disk";++version;pthread_mutex_unlock(&mutex);}}}
+// Never unlink files before the queue contains the request. A later owner can
+// then finish an interrupted deletion without restoring an apparently live job.
+void DownloadManager::savedLocked(bool ok, const std::set<int>& requests) {
+    for (int id : requests) {
+        unsavedDeletes.erase(id);
+        if (!ok) {
+            if (auto* job=findLocked(id)) {
+                job->deleteFiles=false;
+                job->state=DownloadState::Failed;
+                job->phase="File deletion failed";
+            }
+        }
+    }
+    if (!ok) {
+        for (auto& job : jobs) if (!job.removed) job.error="Queue could not be saved to disk";
+        // An update queued during the write may still contain the failed requests.
+        if (saveDirty) pendingSave=downloadQueue::serialize(jobs);
+        ++version;
+    }
+    if (!requests.empty()) pthread_cond_broadcast(&changed);
+}
+void DownloadManager::saveLocked() {
+    if (!loadError.empty()) return;
+    auto payload=downloadQueue::serialize(jobs);
+    if (!saveStarted) {
+        const auto requests=unsavedDeletes;
+        savedLocked(saveQueue(root+"/downloads.tsv",payload,0644),requests);
+        return;
+    }
+    pendingSave.swap(payload);
+    saveDirty=true;
+    pthread_cond_broadcast(&changed);
+}
+void DownloadManager::saveLoop() {
+    pthread_mutex_lock(&mutex);
+    for (;;) {
+        while (!saveDirty && !saveStopping) pthread_cond_wait(&changed,&mutex);
+        if (!saveDirty && saveStopping) break;
+        std::string payload;
+        payload.swap(pendingSave);
+        const auto requests=unsavedDeletes;
+        saveDirty=false;
+        pthread_mutex_unlock(&mutex);
+        const bool ok=saveQueue(root+"/downloads.tsv",payload,0644);
+        pthread_mutex_lock(&mutex);
+        savedLocked(ok,requests);
+    }
+    pthread_mutex_unlock(&mutex);
+}
 void DownloadManager::discover(const Game&g){pthread_mutex_lock(&mutex);sourceGame=g;discovery=true;sourceReady=false;links.clear();sourceError.clear();pthread_cond_broadcast(&changed);pthread_mutex_unlock(&mutex);}
 bool DownloadManager::takeSources(std::vector<TorrentLink>&v,std::string&title,std::string&error){pthread_mutex_lock(&mutex);bool result=sourceReady;if(result){v=links;title=sourceGame.title;error=sourceError;sourceReady=false;}pthread_mutex_unlock(&mutex);return result;}
-bool DownloadManager::snapshot(uint64_t&stamp,std::vector<DownloadRow>&out){pthread_mutex_lock(&mutex);bool result=stamp!=version;if(result){out.clear();for(auto&j:jobs)if(!j.removed)out.push_back(j);stamp=version;}pthread_mutex_unlock(&mutex);return result;}
+bool DownloadManager::snapshot(uint64_t&stamp,std::vector<DownloadRow>&out){pthread_mutex_lock(&mutex);bool result=stamp!=version;if(result){out.clear();for(auto&j:jobs)if(!j.removed&&!j.deleteFiles)out.push_back(j);stamp=version;}pthread_mutex_unlock(&mutex);return result;}
 bool DownloadManager::enqueue(const Game& game, const TorrentLink& link, std::string& why,
-                              const std::string& metadata, const std::string& destination) {
+                              const std::string& metadata, const std::string& destination, int provider) {
+    if (provider < -1 || provider > 5) {
+        why = "Invalid download method.";
+        return false;
+    }
+    if (isDiagnosticTorrent(link.url)) provider = 0;
     char hash[41] = {};
     if (!metadata.empty() && (metadata.size() > 8 * 1024 * 1024 ||
         torrent_identity(reinterpret_cast<const unsigned char*>(metadata.data()), metadata.size(), hash) != 0)) {
@@ -82,6 +215,7 @@ bool DownloadManager::enqueue(const Game& game, const TorrentLink& link, std::st
     if (!loadError.empty()) why = loadError;
     else if (!sourceURL(link.url) && !isDiagnosticTorrent(link.url))
         why = "Only torrents from your sources, or the built-in connection probe, can be queued.";
+    else if (!existing && nextId > 1000000) why = "Download ID limit reached.";
     else if (existing && existing->deleteFiles) why = "File deletion is still in progress for this download.";
     else if (existing && !existing->removed && !retry) why = "Already in Downloads. Resume the existing entry with X.";
     else if ((!existing || existing->removed) && (visible >= 128 || (!existing && jobs.size() >= 512)))
@@ -89,10 +223,35 @@ bool DownloadManager::enqueue(const Game& game, const TorrentLink& link, std::st
     else if (existing && hash[0] && !existing->infoHash.empty() && existing->infoHash != hash)
         why = "This link now serves a different torrent. Choose another source.";
     else {
+        std::string base;
+        if (!existing) {
+            base = destination.empty() ? readFile(root + "/download-location.txt") : destination;
+            while (!base.empty() && (base.back() == '\n' || base.back() == '\r')) base.pop_back();
+            base = migratedDownloadPath(root, base);
+            if (!validDownloadBase(root, base)) base = root;
+            struct stat info{};
+            while (nextId <= 1000000) {
+                const auto dir = base + "/downloads/" + std::to_string(nextId);
+                if (portalPathInfo(dir.c_str(), &info) != 0) {
+                    if (errno == ENOENT) break;
+                    why = "Could not check the selected download folder. Reconnect its drive and retry.";
+                    pthread_mutex_unlock(&mutex);
+                    return false;
+                }
+                ++nextId;
+            }
+            if (nextId > 1000000) { why = "Download ID limit reached."; pthread_mutex_unlock(&mutex); return false; }
+        }
         const int id = existing ? existing->id : nextId;
         const auto path = root + "/torrents/" + std::to_string(id) + ".torrent";
+        const bool chooseMethod = provider >= 0 && (!existing ||
+            (existing->removed && existing->done == 0 && existing->infoHash.empty() &&
+             readFile(path + ".transport").empty() && !savedDebridService(path)));
         if (!metadata.empty() && !durableReplace(path, metadata, 0644)) {
             why = "Could not save cached torrent data for the background service.";
+        } else if (chooseMethod && !durableReplace(path + ".transport", std::to_string(provider) + "\n", 0644)) {
+            if (!existing && !metadata.empty()) unlink(path.c_str());
+            why = "Could not save the download method. Check storage and retry.";
         } else {
             if (existing) {
                 existing->removed = false;
@@ -101,12 +260,8 @@ bool DownloadManager::enqueue(const Game& game, const TorrentLink& link, std::st
                     existing->phase = "Queued for resume";
                 }
                 existing->error.clear();
-                why = "Restored the existing download instead of adding a duplicate.";
+                why = "Restored the existing download with its saved method and progress.";
             } else {
-                std::string base = destination.empty() ? readFile(root + "/download-location.txt") : destination;
-                while (!base.empty() && (base.back() == '\n' || base.back() == '\r')) base.pop_back();
-                base = migratedDownloadPath(root, base);
-                if (!validDownloadBase(root, base)) base = root;
                 DownloadRow row;
                 row.id = nextId++;
                 row.gameId = game.id;
@@ -116,7 +271,8 @@ bool DownloadManager::enqueue(const Game& game, const TorrentLink& link, std::st
                 row.outputDir = base + "/downloads/" + std::to_string(id);
                 row.phase = metadata.empty() ? "Queued" : "Queued with cached torrent file";
                 jobs.push_back(std::move(row));
-                why = "Added to Downloads.";
+                why = provider > 0 ? std::string("Added to Downloads via ") + debridServiceName(provider) + "." :
+                      provider == 0 ? "Added to Downloads as a direct torrent." : "Added to Downloads.";
             }
 #ifndef PORTAL_HOST
             portalNetworkTrace("queue metadata job=%d restored=%d handed_bytes=%zu", id, existing != nullptr, metadata.size());
@@ -130,24 +286,151 @@ bool DownloadManager::enqueue(const Game& game, const TorrentLink& link, std::st
     pthread_mutex_unlock(&mutex);
     return ok;
 }
-void DownloadManager::remove(int id,bool deleteFiles){pthread_mutex_lock(&mutex);auto*j=findLocked(id);if(j){if(deleteFiles){if(j->deleteFiles){pthread_mutex_unlock(&mutex);return;}j->deleteFiles=true;j->error.clear();bool active=false;for(int i=0;i<workerCount;i++)if(workerContexts[i].jobId==id)active=true;if(active){j->state=DownloadState::Pausing;j->phase="Stopping before deleting downloaded files";}else{j->state=DownloadState::Cancelled;j->phase="Waiting to delete downloaded files";}}else{j->removed=true;j->deleteFiles=false;if(j->state!=DownloadState::Complete)j->state=DownloadState::Cancelled;j->phase="Removed from Downloads; files kept";}j->rate=0;++version;saveLocked();pthread_cond_broadcast(&changed);}pthread_mutex_unlock(&mutex);}
-void DownloadManager::toggle(int id){pthread_mutex_lock(&mutex);auto*j=findLocked(id);if(j){if(j->state==DownloadState::Active){j->state=DownloadState::Pausing;j->phase="Pausing; keeping downloaded pieces";}else if(j->state==DownloadState::Queued){j->state=DownloadState::Paused;j->phase="Paused";}else if(j->state==DownloadState::Paused||j->state==DownloadState::Failed||j->state==DownloadState::Cancelled){j->state=DownloadState::Queued;j->phase="Queued for resume";j->error.clear();j->queueOrder=0;j->stalls=0;}++version;saveLocked();pthread_cond_broadcast(&changed);}pthread_mutex_unlock(&mutex);}
-void DownloadManager::setPaused(int id,bool pause){pthread_mutex_lock(&mutex);auto*j=findLocked(id);if(j){if(pause&&j->state==DownloadState::Active){j->state=DownloadState::Pausing;j->phase="Pausing; keeping downloaded pieces";}else if(pause&&j->state==DownloadState::Queued){j->state=DownloadState::Paused;j->phase="Paused";}else if(!pause&&(j->state==DownloadState::Paused||j->state==DownloadState::Failed||j->state==DownloadState::Cancelled)){j->state=DownloadState::Queued;j->phase="Queued for resume";j->error.clear();j->queueOrder=0;j->stalls=0;}++version;saveLocked();pthread_cond_broadcast(&changed);}pthread_mutex_unlock(&mutex);}
-void DownloadManager::cancel(int id){pthread_mutex_lock(&mutex);auto*j=findLocked(id);if(j&&j->state!=DownloadState::Complete){j->state=DownloadState::Cancelled;j->phase="Cancelled; files kept on disk";j->rate=0;++version;saveLocked();pthread_cond_broadcast(&changed);}pthread_mutex_unlock(&mutex);}
-int DownloadManager::stopped(void*p){auto*w=static_cast<WorkerContext*>(p);auto*m=w->manager;pthread_mutex_lock(&m->mutex);auto*j=m->findLocked(w->jobId);m->refreshLimitLocked();bool stop;
-    if(w->seeding){ // the download is complete and the files are shared: stop when the job goes away, the app quits or another download is waiting for a worker
-        int queued=0,idle=0;for(auto&other:m->jobs)if(other.state==DownloadState::Queued&&!other.removed)++queued;for(int i=0;i<m->workerCount&&i<m->activeLimit;i++)if(!m->workerContexts[i].jobId)++idle;
-        stop=m->quitting||!j||j->state!=DownloadState::Complete||j->removed||j->deleteFiles||queued>idle;}
-    else stop=m->quitting||!j||j->state!=DownloadState::Active||(j&&isDiagnosticTorrent(j->url)&&j->done>0);
-    if(!stop&&w->index>=m->activeLimit){stop=true;w->overLimit=!w->seeding;} // the limit was lowered: this worker gives its download back to the queue
-    pthread_mutex_unlock(&m->mutex);return stop;}
-void DownloadManager::completed(void*p){auto*w=static_cast<WorkerContext*>(p);auto*m=w->manager;pthread_mutex_lock(&m->mutex);auto*j=m->findLocked(w->jobId);
-    if(j&&j->state==DownloadState::Active){j->state=DownloadState::Complete;if(j->total)j->done=j->total;j->phase="Seeding";j->rate=0;j->peers=0;w->seeding=true;m->saveLocked();++m->version;pthread_cond_broadcast(&m->changed);}
-    pthread_mutex_unlock(&m->mutex);}
+bool DownloadManager::transferringLocked(int id) const {
+    for (const auto& worker : workerContexts) if (worker.jobId==id) return true;
+    return false;
+}
+DownloadRow* DownloadManager::nextQueuedLocked() {
+    // Give fresh jobs a turn first, then retry idle torrents in the order they yielded.
+    DownloadRow* next=nullptr;
+    for (auto& job : jobs) {
+        if (job.removed || job.deleteFiles || job.state!=DownloadState::Queued || transferringLocked(job.id)) continue;
+        if (!job.retryOrder) return &job;
+        if (!next || job.retryOrder<next->retryOrder) next=&job;
+    }
+    return next;
+}
+int DownloadManager::yieldIfIdle(void* p) {
+    auto* worker=static_cast<WorkerContext*>(p);
+    auto* manager=worker->manager;
+    pthread_mutex_lock(&manager->mutex);
+    const auto* job=manager->findLocked(worker->jobId);
+    if (!manager->quitting && job && job->state==DownloadState::Active) {
+        // A connection test needs a finite answer even with an empty queue.
+        // For regular jobs, keep the swarm alive if another slot can take the work.
+        bool slotAvailable=false;
+        for (int i=0;i<manager->activeLimit;++i)
+            if (!manager->workerContexts[i].jobId || manager->workerContexts[i].yielding) slotAvailable=true;
+        worker->yielding=isDiagnosticTorrent(job->url) || (!slotAvailable && manager->nextQueuedLocked());
+    }
+    const bool yield=worker->yielding;
+    pthread_mutex_unlock(&manager->mutex);
+    return yield;
+}
+void DownloadManager::remove(int id,bool deleteFiles) {
+    pthread_mutex_lock(&mutex);
+    auto* job=findLocked(id);
+    if (loadError.empty() && job && !job->removed && !job->deleteFiles) {
+        if (deleteFiles) {
+            unsavedDeletes.insert(id);
+            job->deleteFiles=true;
+            job->error.clear();
+            const bool active=transferringLocked(id);
+            job->state=active ? DownloadState::Pausing : DownloadState::Cancelled;
+            job->phase=active ? "Stopping before deleting downloaded files" : "Waiting to delete downloaded files";
+        } else {
+            job->removed=true;
+            if (job->state!=DownloadState::Complete) job->state=DownloadState::Cancelled;
+            job->phase="Removed from Downloads; files kept";
+        }
+        job->rate=0;
+        ++version;
+        saveLocked();
+        pthread_cond_broadcast(&changed);
+    }
+    pthread_mutex_unlock(&mutex);
+}
+void DownloadManager::toggle(int id){pthread_mutex_lock(&mutex);auto*j=findLocked(id);if(j&&!j->removed&&!j->deleteFiles){if(j->state==DownloadState::Active){j->state=DownloadState::Pausing;j->phase="Pausing; keeping downloaded pieces";}else if(j->state==DownloadState::Queued){j->state=DownloadState::Paused;j->phase="Paused";}else if(j->state==DownloadState::Paused||j->state==DownloadState::Failed||j->state==DownloadState::Cancelled){j->state=DownloadState::Queued;j->phase="Queued for resume";j->error.clear();}++version;saveLocked();pthread_cond_broadcast(&changed);}pthread_mutex_unlock(&mutex);}
+void DownloadManager::setPaused(int id,bool pause){pthread_mutex_lock(&mutex);auto*j=findLocked(id);if(j&&!j->removed&&!j->deleteFiles){if(pause&&j->state==DownloadState::Active){j->state=DownloadState::Pausing;j->phase="Pausing; keeping downloaded pieces";}else if(pause&&j->state==DownloadState::Queued){j->state=DownloadState::Paused;j->phase="Paused";}else if(!pause&&(j->state==DownloadState::Paused||j->state==DownloadState::Failed||j->state==DownloadState::Cancelled)){j->state=DownloadState::Queued;j->phase="Queued for resume";j->error.clear();}++version;saveLocked();pthread_cond_broadcast(&changed);}pthread_mutex_unlock(&mutex);}
+void DownloadManager::cancel(int id){pthread_mutex_lock(&mutex);auto*j=findLocked(id);if(j&&!j->removed&&!j->deleteFiles&&j->state!=DownloadState::Complete){j->state=DownloadState::Cancelled;j->phase="Cancelled; files kept on disk";j->rate=0;++version;saveLocked();pthread_cond_broadcast(&changed);}pthread_mutex_unlock(&mutex);}
+bool DownloadManager::spawnWorkerLocked() {
+    if (quitting || workerCount >= MAX_PARALLEL_DOWNLOADS)
+        return false;
+    WorkerContext &c = workerContexts[workerCount];
+    c.manager = this;
+    c.jobId = 0;
+    c.seeding = false;
+    c.overLimit = false;
+    c.index = workerCount;
+    if (pthread_create(&workers[workerCount], 0, entry, &c))
+        return false;
+    ++workerCount;
+    return true;
+}
+void DownloadManager::refreshLimitLocked() {
+    double now = secondsNow();
+    if (quitting || now - limitReadAt < 2)
+        return;
+    limitReadAt = now;
+    int wanted = ns::loadTorrentSettings(root).activeDownloads();
+    if (wanted == activeLimit)
+        return;
+    activeLimit = wanted;
+    while (workerCount < activeLimit && spawnWorkerLocked()) {
+    }
+    if (workerCount < activeLimit)
+        activeLimit = workerCount;
+    ++version;
+    pthread_cond_broadcast(&changed);
+}
+int DownloadManager::stopped(void *p) {
+    auto *w = static_cast<WorkerContext *>(p);
+    auto *m = w->manager;
+    pthread_mutex_lock(&m->mutex);
+    auto *j = m->findLocked(w->jobId);
+    m->refreshLimitLocked();
+    bool stop;
+    if (w->seeding) { // the download is complete and the files are shared: stop when the job goes away, the
+                      // app quits or another download is waiting for a worker
+        int queued = 0, idle = 0;
+        for (auto &other : m->jobs)
+            if (other.state == DownloadState::Queued && !other.removed)
+                ++queued;
+        for (int i = 0; i < m->workerCount && i < m->activeLimit; i++)
+            if (!m->workerContexts[i].jobId)
+                ++idle;
+        stop = m->quitting || !j || j->state != DownloadState::Complete || j->removed || j->deleteFiles ||
+               queued > idle;
+    } else
+        stop = m->quitting || !j || j->state != DownloadState::Active ||
+               (j && isDiagnosticTorrent(j->url) && j->done > 0);
+    if (!stop && w->index >= m->activeLimit) {
+        stop = true;
+        w->overLimit = !w->seeding;
+    } // the limit was lowered: this worker gives its download back to the queue
+    pthread_mutex_unlock(&m->mutex);
+    return stop;
+}
+void DownloadManager::completed(void *p) {
+    auto *w = static_cast<WorkerContext *>(p);
+    auto *m = w->manager;
+    pthread_mutex_lock(&m->mutex);
+    auto *j = m->findLocked(w->jobId);
+    if (j && j->state == DownloadState::Active) {
+        j->state = DownloadState::Complete;
+        if (j->total)
+            j->done = j->total;
+        j->phase = "Seeding";
+        j->rate = 0;
+        j->peers = 0;
+        w->seeding = true;
+        m->saveLocked();
+        ++m->version;
+        pthread_cond_broadcast(&m->changed);
+    }
+    pthread_mutex_unlock(&m->mutex);
+}
 unsigned char* DownloadManager::http(void*p,const char*url,size_t*n){auto*w=static_cast<WorkerContext*>(p);auto*m=w->manager;std::string s;*n=0;if(stopped(p)||!m->fetch(url,s,8*1024*1024,""))return 0;auto*b=static_cast<unsigned char*>(malloc(s.size()));if(!b)return 0;memcpy(b,s.data(),s.size());*n=s.size();return b;}
 void DownloadManager::progress(void*p,const char*phase,uint64_t done,uint64_t total,unsigned peers){auto*w=static_cast<WorkerContext*>(p);auto*m=w->manager;pthread_mutex_lock(&m->mutex);auto*j=m->findLocked(w->jobId);if(j&&j->state==DownloadState::Active){double now=secondsNow();if(done||total){j->done=done;j->total=total;}j->phase=phase;j->peers=peers;++m->version;if(now-m->lastCheckpoint>=5){m->saveLocked();m->lastCheckpoint=now;}}pthread_mutex_unlock(&m->mutex);}
 void DownloadManager::traffic(void*p,uint64_t received){auto*w=static_cast<WorkerContext*>(p);auto*m=w->manager;pthread_mutex_lock(&m->mutex);auto*j=m->findLocked(w->jobId);if(j&&j->state==DownloadState::Active){double now=secondsNow(),dt=now-w->rateTime;if(dt>=.4){double instant=received>=w->rateBytes?(received-w->rateBytes)/dt:0;w->rateValue=w->rateValue*.6+instant*.4;j->rate=w->rateValue;w->rateBytes=received;w->rateTime=now;++m->version;}}pthread_mutex_unlock(&m->mutex);}
-void DownloadManager::error(void*p,const char*why){auto*w=static_cast<WorkerContext*>(p);auto*m=w->manager;pthread_mutex_lock(&m->mutex);auto*j=m->findLocked(w->jobId);if(j)j->error=why;pthread_mutex_unlock(&m->mutex);}
+void DownloadManager::error(void*p,const char*why){auto*w=static_cast<WorkerContext*>(p);auto*m=w->manager;pthread_mutex_lock(&m->mutex);auto*j=m->findLocked(w->jobId);if(j)j->error=why;pthread_mutex_unlock(&m->mutex);
+#ifndef PORTAL_HOST
+// Record the job and a safe error category. Provider messages can include URLs or tokens.
+portalNetworkTrace("download failure job=%d category=%s",w->jobId,
+    strstr(why,"verif")?"verification":strstr(why,"disk")||strstr(why,"checkpoint")?"storage":
+    strstr(why,"API key")?"credentials":strstr(why,"http")||strstr(why,"HTTP")?"http":"transfer");
+#endif
+}
 void* DownloadManager::sourceEntry(void*p){static_cast<DownloadManager*>(p)->sourceLoop();return 0;}
 void DownloadManager::sourceLoop(){for(;;){pthread_mutex_lock(&mutex);while(!discovery&&!quitting)pthread_cond_wait(&changed,&mutex);if(quitting){pthread_mutex_unlock(&mutex);return;}Game g=sourceGame;discovery=false;pthread_mutex_unlock(&mutex);const auto table=sourceSnapshot();const int source=table->indexForURL(g.url);std::string s;
 #ifndef PORTAL_HOST
@@ -158,21 +441,96 @@ bool ok=source&&fetch(g.url,s,4*1024*1024,table->origin(source)+"/");auto found=
 portalNetworkTrace("game-page fetched game=%d source=%d ok=%d bytes=%zu links=%zu result=%s",g.id,source,ok?1:0,s.size(),found.size(),result.c_str());
 #endif
 pthread_mutex_lock(&mutex);if(sourceGame.id==g.id&&!discovery){links=found;sourceError=result=="ok"?"":result;sourceReady=true;}pthread_mutex_unlock(&mutex);}}
-void DownloadManager::loop(WorkerContext*worker){for(;;){pthread_mutex_lock(&mutex);int id=0,deleteId=0;while(!quitting){refreshLimitLocked();for(auto&j:jobs)if(j.deleteFiles&&j.state!=DownloadState::Active&&j.state!=DownloadState::Pausing){bool reserved=false;for(int i=0;i<workerCount;i++)if(workerContexts[i].deleteJobId==j.id)reserved=true;if(!reserved){deleteId=j.id;j.phase="Deleting downloaded files";worker->deleteJobId=deleteId;++version;saveLocked();break;}}if(deleteId)break;{const DownloadRow*pick=0;if(worker->index<activeLimit)for(auto&j:jobs)if(j.state==DownloadState::Queued&&(!pick||j.queueOrder<pick->queueOrder))pick=&j;if(pick)id=pick->id;}if(id)break;{struct timespec until;clock_gettime(CLOCK_REALTIME,&until);until.tv_sec+=2;pthread_cond_timedwait(&changed,&mutex,&until);}}if(quitting){pthread_mutex_unlock(&mutex);return;}
-    if(deleteId){auto*pending=findLocked(deleteId);std::string deleteDir=pending?pending->outputDir:defaultDownloadDir(root,deleteId);pthread_mutex_unlock(&mutex);bool ok=removeDownloadFiles(root,deleteId,deleteDir);int code=errno;pthread_mutex_lock(&mutex);auto*j=findLocked(deleteId);if(j){j->deleteFiles=false;j->rate=0;j->peers=0;if(ok){j->removed=true;j->state=DownloadState::Cancelled;j->phase="Removed; downloaded files deleted";j->error.clear();j->infoHash.clear();j->done=j->total=0;}else{j->state=DownloadState::Failed;j->phase="File deletion failed";j->error="Could not delete downloaded files: "+std::string(strerror(code));}++version;saveLocked();}worker->deleteJobId=0;pthread_cond_broadcast(&changed);pthread_mutex_unlock(&mutex);continue;}
-    auto*j=findLocked(id);DownloadRow job=*j;j->state=DownloadState::Active;j->phase="Fetching torrent file";j->error.clear();j->rate=0;worker->jobId=id;worker->seeding=false;worker->overLimit=false;worker->rateTime=secondsNow();worker->rateBytes=0;worker->rateValue=0;++version;saveLocked();pthread_mutex_unlock(&mutex);
-    std::string path=root+"/torrents/"+std::to_string(id)+".torrent",dest=validDownloadDir(root,id,job.outputDir)?job.outputDir:defaultDownloadDir(root,id);auto parent=dest.substr(0,dest.rfind('/'));
+void* DownloadManager::cleanupEntry(void* p) {
+    static_cast<DownloadManager*>(p)->cleanupLoop();
+    return nullptr;
+}
+void DownloadManager::cleanupLoop() {
+    pthread_mutex_lock(&mutex);
+    while (!quitting) {
+        // Only this thread removes files. Transfers release their job ID after
+        // all callbacks and file writes have finished, even during cancellation.
+        int id=0;
+        std::string dir;
+        for (const auto& job : jobs) {
+            if (!job.deleteFiles || unsavedDeletes.count(job.id) || transferringLocked(job.id)) continue;
+            id=job.id;
+            dir=job.outputDir;
+            break;
+        }
+        if (!id) {
+            pthread_cond_wait(&changed,&mutex);
+            continue;
+        }
+        pthread_mutex_unlock(&mutex);
+        const bool ok=removeDownloadFiles(root,id,dir);
+        const int code=ok ? 0 : errno;
+#ifndef PORTAL_HOST
+        portalNetworkTrace("file deletion job=%d errno=%d",id,code);
+#endif
+        pthread_mutex_lock(&mutex);
+        auto* job=findLocked(id);
+        if (!job) continue;
+        job->deleteFiles=false;
+        job->removed=ok;
+        job->rate=job->peers=0;
+        if (ok) {
+            job->state=DownloadState::Cancelled;
+            job->phase="Removed; downloaded files deleted";
+            job->error.clear();
+            // The hash is part of the persisted identity of a recovered torrent.
+            if (!downloadQueue::localTorrent(*job)) job->infoHash.clear();
+            job->done=job->total=0;
+        } else {
+            job->state=DownloadState::Failed;
+            job->phase="File deletion failed";
+            job->error="Could not delete downloaded files: "+std::string(strerror(code));
+        }
+        ++version;
+        saveLocked();
+    }
+    pthread_mutex_unlock(&mutex);
+}
+void DownloadManager::loop(WorkerContext*worker){for(;;){
+    pthread_mutex_lock(&mutex);
+    DownloadRow* j=nullptr;
+    while (!quitting) {
+        refreshLimitLocked();
+        if (worker->index<activeLimit && (j=nextQueuedLocked())) break;
+        struct timespec until;
+        clock_gettime(CLOCK_REALTIME,&until);
+        until.tv_sec+=2;
+        pthread_cond_timedwait(&changed,&mutex,&until);
+    }
+    if (quitting) { pthread_mutex_unlock(&mutex); return; }
+    const int id=j->id;
+    j->retryOrder=0;
+    DownloadRow job=*j;j->state=DownloadState::Active;j->phase="Fetching torrent file";j->error.clear();j->rate=0;worker->jobId=id;worker->seeding=worker->overLimit=false;worker->rateTime=secondsNow();worker->rateBytes=0;worker->rateValue=0;++version;saveLocked();pthread_mutex_unlock(&mutex);
+    std::string path=root+"/torrents/"+std::to_string(id)+".torrent";
+    std::string dest = job.outputDir;
+    if (dest.empty() && downloadQueue::localTorrent(job)) {
+        dest = downloadQueue::existingDestination(root,id,true);
+        if (!dest.empty()) {
+            pthread_mutex_lock(&mutex);
+            if (auto* current = findLocked(id)) { current->outputDir = dest; saveLocked(); }
+            pthread_mutex_unlock(&mutex);
+        }
+    }
+    const auto parent=dest.substr(0,dest.rfind('/'));
     const auto base=parent.substr(0,parent.rfind('/'));
     const auto volume=downloadVolume(root,base);
-    bool safe=(volume==root||mountedUsbVolume(volume))&&downloadDirectoryChain(base)&&downloadDirectoryChain(parent,true);
+    bool safe=validDownloadDir(root,id,dest) && (volume==root||mountedUsbVolume(volume)) &&
+        downloadDirectoryChain(base)&&downloadDirectoryChain(parent,true);
     struct stat parentInfo={};
     if(safe&&portalPathInfo(parent.c_str(),&parentInfo)==0)safe=downloadDirectoryChain(dest,true);
     std::string meta;
     int result=-1;
     if(safe)meta=readFile(path);
-    else error(worker,"Download folder is unavailable or unsafe. Reconnect its drive and retry.");
+    else error(worker,dest.empty() ? "Select the original download location in Settings, reconnect its drive and retry." :
+               "Download folder is unavailable or unsafe. Reconnect its drive and retry.");
     if(safe && meta.empty() && !sourceURL(job.url) && !isDiagnosticTorrent(job.url)) {
-        error(worker,"Restore this catalogue source in Settings to fetch the torrent file.");
+        error(worker,downloadQueue::localTorrent(job) ? "The recovered torrent metadata is missing. Restore its original .torrent file." :
+              "Restore this catalogue source in Settings to fetch the torrent file.");
     } else if (safe && meta.empty() && !stopped(worker)) {
         if (!fetch(job.url, meta, 8 * 1024 * 1024, job.page)) {
             error(worker, "Could not reach the torrent source. Press X to retry.");
@@ -181,6 +539,9 @@ void DownloadManager::loop(WorkerContext*worker){for(;;){pthread_mutex_lock(&mut
             char hash[41];
             if (torrent_identity(reinterpret_cast<const unsigned char*>(meta.data()), meta.size(), hash) != 0) {
                 error(worker, "The source returned an invalid torrent file. Try another source or retry.");
+                meta.clear();
+            } else if (!job.infoHash.empty() && job.infoHash != hash) {
+                error(worker, "The source now serves a different torrent. Your saved files were preserved.");
                 meta.clear();
             } else if (!durableReplace(path, meta, 0644)) {
                 error(worker, "Cannot save torrent metadata to disk");
@@ -191,52 +552,125 @@ void DownloadManager::loop(WorkerContext*worker){for(;;){pthread_mutex_lock(&mut
     if (!meta.empty() && !stopped(worker)) {
         char hash[41];
         if (torrent_identity(reinterpret_cast<const unsigned char*>(meta.data()), meta.size(), hash) == 0) {
-            pthread_mutex_lock(&mutex);
-            if (auto* current = findLocked(id)) {
-                current->infoHash = hash;
-                for (auto& other : jobs) {
-                    if (other.id == id || other.infoHash != hash) continue;
-                    if ((other.removed || other.state == DownloadState::Failed) && !other.deleteFiles) {
-                        const auto oldPath = root + "/torrents/" + std::to_string(other.id) + ".torrent";
-                        if (other.state != DownloadState::Complete && !durableReplace(oldPath, meta, 0644)) {
-                            current->infoHash.clear();
-                            current->state = DownloadState::Failed;
-                            current->error = "Cannot save torrent metadata to disk";
-                            current->phase = stateName(current->state);
-                            break;
+            if (!job.infoHash.empty() && job.infoHash != hash) {
+                error(worker, "The torrent identity changed. The existing download files were preserved.");
+                meta.clear();
+            } else {
+                pthread_mutex_lock(&mutex);
+                auto* current = findLocked(id);
+                if (current && !current->removed && !current->deleteFiles && current->state==DownloadState::Active) {
+                    current->infoHash = hash;
+                    for (auto& other : jobs) {
+                        if (other.id == id || other.infoHash != hash || other.deleteFiles ||
+                            (other.removed && !other.done && !other.total && downloadQueue::localTorrent(other))) continue;
+                        if (other.removed || other.state == DownloadState::Failed) {
+                            const auto oldPath = root + "/torrents/" + std::to_string(other.id) + ".torrent";
+                            if (other.state != DownloadState::Complete && !durableReplace(oldPath, meta, 0644)) {
+                                if (!downloadQueue::localTorrent(*current)) current->infoHash.clear();
+                                current->state = DownloadState::Failed;
+                                current->error = "Cannot save torrent metadata to disk";
+                                current->phase = stateName(current->state);
+                                break;
+                            }
+                            other.removed = false;
+                            if (other.state != DownloadState::Complete) other.state = DownloadState::Queued;
+                            other.error.clear();
+                            other.phase = "Restored existing torrent; duplicate transfer skipped";
                         }
-                        other.removed = false;
-                        if (other.state != DownloadState::Complete) other.state = DownloadState::Queued;
-                        other.error.clear();
-                        other.phase = "Restored existing torrent; duplicate transfer skipped";
+                        if (!downloadQueue::localTorrent(*current)) current->infoHash.clear();
+                        current->removed = true;
+                        current->state = DownloadState::Cancelled;
+                        current->error = "Duplicate torrent: using existing download #" + std::to_string(other.id);
+                        break;
                     }
-                    current->infoHash.clear();
-                    current->removed = true;
-                    current->state = DownloadState::Cancelled;
-                    current->error = "Duplicate torrent: using existing download #" + std::to_string(other.id);
-                    break;
+                    saveLocked();
+                    ++version;
                 }
-                saveLocked();
-                ++version;
+                pthread_mutex_unlock(&mutex);
             }
-            pthread_mutex_unlock(&mutex);
+        } else {
+            error(worker, "The saved torrent metadata is damaged. The download files were preserved.");
+            meta.clear();
         }
     }
-    if(!meta.empty()&&!stopped(worker)){torrent_callbacks cb={worker,http,stopped,progress,error,traffic};cb.completed=completed;
-#ifndef PORTAL_HOST
-        cb.data_dir=nullStoreDataRoot();  // the engine keeps torrent.log in the store's data folder
-#endif
-        // Settings > Torrent client, read again for every transfer.
-        const torrent_options torrentSettings=ns::torrentOptions(ns::loadTorrentSettings(root));
-        if(!isDiagnosticTorrent(job.url))cb.options=&torrentSettings;
+    if(!meta.empty()&&!stopped(worker)){torrent_callbacks cb={worker,http,stopped,progress,error,traffic};
         // With a Debrid service chosen in Settings the service fetches the torrent and the files come from it.
-        DebridConfig debrid=isDiagnosticTorrent(job.url)?DebridConfig():debridConfig(root);const DebridNet*net=debridNetwork();
-        if(debrid.enabled()&&net){
+        DebridConfig debrid=jobDebridConfig(root,path,job);const DebridNet*net=debridNet;
+        if (!durableReplace(path+".transport",std::to_string(debrid.service)+"\n",0644)) {
+            error(worker,"Could not save the download method. Check storage and retry.");
+        } else if (debrid.service && (!debrid.enabled() || !net)) {
+            error(worker,"The saved Debrid provider needs its API key in Settings. Press X to retry after setting it.");
+        } else if(debrid.enabled()){
 #ifndef PORTAL_HOST
             portalNetworkTrace("debrid start job=%d service=%s",id,debridServiceName(debrid.service));
 #endif
-            result=debridRun(*net,debrid,meta,path+".debrid",dest,&cb);}
-        else result=torrent_run(path.c_str(),dest.c_str(),&cb);}
-    pthread_mutex_lock(&mutex);j=findLocked(id);bool cleanup=j&&j->deleteFiles;if(cleanup){j->state=DownloadState::Cancelled;j->phase="Deleting downloaded files";j->rate=0;j->peers=0;worker->jobId=0;worker->deleteJobId=id;saveLocked();++version;pthread_mutex_unlock(&mutex);bool ok=removeDownloadFiles(root,id,job.outputDir);int code=errno;pthread_mutex_lock(&mutex);j=findLocked(id);if(j){j->deleteFiles=false;if(ok){j->removed=true;j->state=DownloadState::Cancelled;j->phase="Removed; downloaded files deleted";j->error.clear();j->infoHash.clear();j->done=j->total=0;}else{j->state=DownloadState::Failed;j->phase="File deletion failed";j->error="Could not delete downloaded files: "+std::string(strerror(code));}saveLocked();++version;}worker->deleteJobId=0;pthread_cond_broadcast(&changed);pthread_mutex_unlock(&mutex);continue;}
-    if(j){if(worker->seeding&&j->state==DownloadState::Complete)j->phase=stateName(j->state);else if(j->state==DownloadState::Pausing){j->state=DownloadState::Paused;j->phase="Paused";}else if(j->state==DownloadState::Active){const bool stalled=result==2&&!quitting&&!isDiagnosticTorrent(j->url),limited=worker->overLimit&&!quitting;j->state=quitting||stalled||limited?DownloadState::Queued:result==0?DownloadState::Complete:result==1?DownloadState::Paused:DownloadState::Failed;j->phase=isDiagnosticTorrent(j->url)&&j->done?"Connection test passed: received a verified piece from a peer":stateName(j->state);if(limited)j->phase="Waiting: the active download limit was lowered";else if(stalled){j->queueOrder=nextQueueOrder++;++j->stalls;j->phase="No seeders; moved to the back of the queue (attempt "+std::to_string(j->stalls)+")";}else if(result==2)j->state=DownloadState::Failed;if(j->state==DownloadState::Complete)j->stalls=0,j->queueOrder=0;}j->rate=0;j->peers=0;saveLocked();++version;}worker->jobId=0;worker->overLimit=false;pthread_cond_broadcast(&changed);pthread_mutex_unlock(&mutex);
+            if (unlink((path+".verified").c_str()) && errno!=ENOENT)
+                error(worker,"Could not reset the old verification record. Check storage and retry.");
+            else {
+                DebridNet transferNet = *net;
+#ifndef PORTAL_HOST
+                transferNet.trace = [id, service=debrid.service](const char* operation, int status) {
+                    portalNetworkTrace("debrid request failed job=%d service=%s operation=%s status=%d",
+                                       id,debridServiceName(service),operation,status);
+                };
+                transferNet.recoveredSize = [id](size_t fileIndex, uint64_t before, uint64_t after) {
+                    portalNetworkTrace("debrid legacy size recovery job=%d file=%zu old=%llu kept_for_verification=%llu",
+                                       id,fileIndex,(unsigned long long)before,(unsigned long long)after);
+                };
+#endif
+                result=debridRun(transferNet,debrid,meta,path+".debrid",dest,&cb,path+".verified");
+            }
+#ifndef PORTAL_HOST
+            portalNetworkTrace("debrid end job=%d service=%s result=%d",id,debridServiceName(debrid.service),result);
+#endif
+        }
+        else {
+            cb.yield_if_idle=yieldIfIdle;
+            cb.completed=completed;
+            cb.data_dir=root.c_str();
+            auto options=ns::torrentOptions(ns::loadTorrentSettings(root));
+            if (isDiagnosticTorrent(job.url)) options.seed_mode=0;
+            cb.options=&options;
+            result=torrent_run(path.c_str(),dest.c_str(),&cb);
+        }
+    }
+    pthread_mutex_lock(&mutex);
+    j=findLocked(id);
+    if (j) {
+        if (j->deleteFiles) {
+            j->state=DownloadState::Cancelled;
+            j->phase="Waiting to delete downloaded files";
+        } else if (j->state==DownloadState::Pausing) {
+            j->state=DownloadState::Paused;
+            j->phase="Paused";
+        } else if (worker->seeding && j->state==DownloadState::Complete) {
+            j->phase=stateName(j->state);
+        } else if (worker->overLimit && j->state==DownloadState::Active) {
+            j->state=DownloadState::Queued;
+            j->phase=stateName(j->state);
+        } else if (j->state==DownloadState::Active && result==TORRENT_YIELDED && !quitting) {
+            if (isDiagnosticTorrent(j->url)) {
+                j->state=DownloadState::Failed;
+                j->phase=stateName(j->state);
+                j->error="No peers answered. Retry later or try another source.";
+            } else {
+                j->state=DownloadState::Queued;
+                j->retryOrder=nextRetryOrder++;
+                j->phase="Waiting for peers. Will retry automatically.";
+            }
+        } else if (j->state==DownloadState::Active) {
+            j->state=quitting ? DownloadState::Queued : result==0 ? DownloadState::Complete :
+                result==1 ? DownloadState::Paused : DownloadState::Failed;
+            j->phase=isDiagnosticTorrent(j->url)&&j->done ?
+                "Connection test passed: received a verified piece from a peer" : stateName(j->state);
+        }
+        j->rate=0;
+        j->peers=0;
+        saveLocked();
+        ++version;
+    }
+    worker->jobId=0;
+    worker->yielding=false;
+    pthread_cond_broadcast(&changed);
+    pthread_mutex_unlock(&mutex);
 }}

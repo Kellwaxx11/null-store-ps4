@@ -156,7 +156,7 @@ int torrent_run(const char *metainfo, const char *destination, const torrent_cal
         r = 1;
         goto finish;
     }
-    if (r < 0 || r == 2) {
+    if (r < 0 || (r == 2 && !cb->yield_if_idle)) {
         LOG(r == 2 ? "Torrent gave up waiting: %s" : "Torrent failed: %s", *last_error ? last_error : "Torrent failed");
         if (cb->error)
             cb->error(cb->user, *last_error ? last_error : "Torrent failed");

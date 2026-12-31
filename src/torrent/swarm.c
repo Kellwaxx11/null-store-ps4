@@ -165,6 +165,7 @@ int tr_swarm(torrent_t *t) {
     act_flag = calloc(t->npieces, 1);
     avail = calloc(t->npieces, sizeof *avail);
     nact = 0;
+    int64_t last_idle_check = 0;
     int rc = -1, lfd = -1, resume_ready = 0, stalled = 0;
     int64_t shutdown_start = 0;
     pthread_t th[4];
@@ -602,6 +603,21 @@ int tr_swarm(torrent_t *t) {
             LOG("Trackers: %s | %s", ts, ds);
         }
         int64_t quiet = now - (g_last_block > start ? g_last_block : start);
+        int64_t minute = 60000;
+#ifdef PORTAL_HOST
+        if (getenv("PORTAL_TEST_FAST_IDLE")) minute = 100;
+#endif
+        if (!seed_start && callbacks->yield_if_idle) {
+            const int64_t threshold = (known ? opts.stall_minutes : opts.no_peers_minutes) * minute;
+            if (quiet >= threshold && now - last_idle_check >= 1000) {
+                last_idle_check = now;
+                if (callbacks->yield_if_idle(callbacks->user)) {
+                    stalled = 1;
+                    break;
+                }
+            }
+            continue;
+        }
         if (!seed_start && !known && now - start > (int64_t)opts.no_peers_minutes * 60000) {
             char ts[200], ds[120];
             tr_tracker_summary(ts, sizeof ts);
