@@ -1,13 +1,20 @@
 #define PORTAL_HOST
+#ifdef __APPLE__
+typedef int pthread_barrier_t;
+typedef int pthread_barrierattr_t;
+#endif
 #define main workerEntry
 #include "../src/worker_entry.cpp"
 #undef main
 
 #include <cassert>
 #include <cstdlib>
+#include <string>
 #include "../src/worker_launch_attempt.h"
 #include "../src/worker_heartbeat.h"
 #include "../src/worker_daemon.h"
+#include "../src/ui/I18n.h"
+#include <orbis/libkernel.h>
 
 static int starts = 0, exits = 0;
 static std::string events;
@@ -25,6 +32,28 @@ int runPackagedWorker() {
     events += 'W';
     ++starts;
     return 17;
+}
+// Opened from the home screen, the worker shows a notification and stays until the system has opened it.
+static uint64_t stayed = 0;
+static int32_t screenResult = 0;
+static std::string notification;
+extern "C" int32_t sceSystemServiceParamGetInt(int32_t id, int32_t* value) {
+    assert(id == ORBIS_SYSTEM_SERVICE_PARAM_ID_LANG);
+    if (screenResult == 0) *value = 3; // Spanish
+    return screenResult;
+}
+extern "C" int32_t sceSystemServiceHideSplashScreen() { events += 'H'; return screenResult; }
+extern "C" int32_t sceKernelSendNotificationRequest(int32_t device, OrbisNotificationRequest* request, size_t size,
+                                                    int32_t blocking) {
+    assert(device == 0 && size == sizeof *request && blocking == 0 && request->type == NotificationRequest);
+    notification = request->message;
+    events += 'N';
+    return screenResult;
+}
+extern "C" int32_t sceKernelUsleep(uint32_t microseconds) {
+    if (events.empty() || events.back() != 'S') events += 'S';
+    stayed += microseconds;
+    return 0;
 }
 extern "C" int32_t sceSystemServiceLoadExec(const char* path, const char* args[]) {
     assert(std::strcmp(path, "exit") == 0 && args == nullptr);
@@ -45,7 +74,18 @@ int main() {
     assert(workerEntry(1, home) == 0);
     assert(workerEntry(2, other) == 0);
     assert(workerEntry(3, extras) == 0);
-    assert(starts == 0 && exits == 4 && events == "EEEE");
+    assert(starts == 0 && exits == 4 && events == "HNSEHNSEHNSEHNSE");
+    assert(stayed >= 4 * 3000000u && stayed <= 4 * 10000000u);
+    assert(notification.find("Descargas") != std::string::npos && notification.find("NULL_store") != std::string::npos);
+    // Nothing on screen is no reason to leave sooner.
+    events.clear();
+    stayed = 0;
+    screenResult = -1;
+    ns::setLanguage(ns::Language::English);
+    assert(workerEntry(1, home) == 0);
+    assert(events == "HNSE" && stayed >= 3000000u);
+    assert(notification.find("Downloads") != std::string::npos);
+    exits = 4;
 
     char* launch[] = { expected, nullptr };
     char* prefixed[] = { executable, expected, nullptr };

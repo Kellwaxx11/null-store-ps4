@@ -1,9 +1,9 @@
 # Host checks (macOS / Linux): the torrent engine, the download queue, the
 # service protocol, the installer adapter and the store's state, built with the
 # host compiler under ASan/UBSan. Included by the Makefile.
-build/test_worker_entry: tests/test_worker_entry.cpp src/worker_entry.cpp src/worker_entry.h src/worker_launch_attempt.h src/worker_heartbeat.h src/worker_daemon.h
+build/test_worker_entry: tests/test_worker_entry.cpp src/worker_entry.cpp src/worker_entry.h src/worker_launch_attempt.h src/worker_heartbeat.h src/worker_daemon.h src/ui/I18n.cpp src/ui/I18n.h
 	@mkdir -p build
-	$(HOST_CXX) -std=c++17 -O1 -g -fsanitize=address,undefined -idirafter $(TOOLCHAIN)/include $< -o $@
+	$(HOST_CXX) -std=c++17 -O1 -g -fsanitize=address,undefined -Isrc -idirafter $(TOOLCHAIN)/include $< src/ui/I18n.cpp -o $@
 .PHONY: test-worker-entry
 test: test-worker-entry
 build/test_worker_launch: tests/test_worker_launch.cpp src/packaged_worker_launch.cpp src/worker_launch_attempt.h src/worker_package.h src/worker_heartbeat.h src/installer.h src/service_protocol.h

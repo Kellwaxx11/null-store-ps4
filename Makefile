@@ -109,7 +109,7 @@ TORRENT_SRC := $(sort $(wildcard src/torrent/*.c))
 TORRENT_SRC_PS4 := $(filter-out src/torrent/platform_posix.c,$(TORRENT_SRC))
 TORRENT_SRC_HOST := $(filter-out src/torrent/platform_ps4.c,$(TORRENT_SRC))
 SETUP_SRC := src/service_installer.cpp src/installer.cpp src/installer_ps4.cpp src/packaged_worker_launch.cpp src/service_protocol.cpp src/network_ps4.cpp
-DAEMON_SRC := src/worker_entry.cpp src/service_main.cpp src/service_server.cpp src/network_ps4.cpp src/service_log.cpp
+DAEMON_SRC := src/worker_entry.cpp src/service_main.cpp src/service_server.cpp src/network_ps4.cpp src/service_log.cpp src/ui/I18n.cpp
 # The PlayStation Store DNS-bypass client (src/network_bypass.cpp) and its
 # vendored transport: BearSSL TLS and the net/Socket helpers, from
 # third_party/ (see third_party/net/upstream.json and BUILDING.md).
@@ -197,7 +197,7 @@ WORKER_PROBE ?= 0
 ifeq ($(WORKER_PROBE),1)
 WORKER_MODE := probe
 WORKER_RUNTIME := src/worker_probe.cpp
-PACKAGED_WORKER_OBJS := build/daemon/src/worker_entry.cpp.o build/daemon/src/worker_probe.cpp.o build/daemon/src/service_log.cpp.o
+PACKAGED_WORKER_OBJS := build/daemon/src/worker_entry.cpp.o build/daemon/src/worker_probe.cpp.o build/daemon/src/service_log.cpp.o build/daemon/src/ui/I18n.cpp.o
 else
 WORKER_MODE := engine
 WORKER_RUNTIME := src/service_server.cpp

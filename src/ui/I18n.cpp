@@ -122,6 +122,7 @@ const Row kRows[] = {
 
     // BG worker
     { "Users reported crashes on PS4 14.02 in earlier versions. Use in-app downloads.", "Houve relatos de falhas no PS4 14.02 em versões anteriores. Baixe pelo app.", "Se notificaron fallos en PS4 14.02 con versiones anteriores. Descarga desde la app.", "PS4 14.02'de önceki sürümlerde çökmeler bildirildi. Uygulama içinden indir.", "Des plantages ont été signalés sur PS4 14.02 avec d’anciennes versions. Téléchargez dans l’appli.", "Segnalati arresti anomali su PS4 14.02 con versioni precedenti. Scarica dall’app." },
+    { "The BG worker has no screen. Open NULL_store and go to Downloads.", "O serviço não tem tela. Abra o NULL_store e vá em Downloads.", "El servicio no tiene pantalla. Abre NULL_store y ve a Descargas.", "Hizmetin ekranı yok. NULL_store’u aç ve İndirmeler’e git.", "Le service n’a pas d’écran. Ouvrez NULL_store, puis Téléchargements.", "Il servizio non ha una schermata. Apri NULL_store e vai a Download." },
     { "BG worker", "Serviço em segundo plano", "Servicio en segundo plano", "Arka plan hizmeti", "Service en arrière-plan", "Servizio in background" },
     { "NULL_store BG worker", "Serviço em segundo plano do NULL_store", "Servicio en segundo plano de NULL_store", "NULL_store arka plan hizmeti", "Service en arrière-plan de NULL_store", "Servizio in background di NULL_store" },
     { "Install BG worker", "Instalar serviço em segundo plano", "Instalar servicio en segundo plano", "Arka plan hizmetini yükle", "Installer le service en arrière-plan", "Installa servizio in background" },

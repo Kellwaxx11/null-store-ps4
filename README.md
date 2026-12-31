@@ -98,6 +98,8 @@ After a power cut, open **Downloads** with the original drive connected. Recover
 
 ![Background downloads menu showing the actions for an installed, running worker](screenshots/background-service.png)
 
+The BG worker has no screen of its own. Its icon on the PS4 home screen only shows a notice and does not start or stop anything. Use **Downloads → L3** instead.
+
 After a reboot, reactivate HEN and choose **Start BG worker** again.
 
 ### Update or recover the BG worker

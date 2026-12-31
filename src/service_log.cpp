@@ -55,6 +55,8 @@ void serviceLog(const char *format,...){
     errno=saved;
 }
 
+void serviceLogFlush(){int saved=errno;if(serviceLogFd>=0)fsync(serviceLogFd);errno=saved;}
+
 static void fatalSignalLog(int sig){
     if(serviceLogFd<0)return;
     const char *line="[SERVICE 1.1] fatal signal: unknown\n";size_t size=sizeof("[SERVICE 1.1] fatal signal: unknown\n")-1;
