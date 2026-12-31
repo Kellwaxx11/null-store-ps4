@@ -235,7 +235,8 @@ int resolveHost(const char* host, uint32_t* out, int limit, bool bypass)
         }
     }
 
-    const uint64_t ttl = now + (found ? 30 : 60) * 60 * 1000000ULL;
+    // A failure is remembered only long enough to stop a burst of retries: the network may be back in seconds.
+    const uint64_t ttl = now + (found ? 30 * 60 : 30) * 1000000ULL;
     pthread_mutex_lock(&dnsMutex);
     Addresses& entry = cache[cacheNext++ % 32];
     snprintf(entry.host, sizeof entry.host, "%s", host);

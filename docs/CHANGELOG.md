@@ -26,6 +26,7 @@ All notable changes to NULL_store. The format follows [Keep a Changelog](https:/
 - An Ubuntu 24.04 toolbox/distrobox that matches CI (`make box-setup`, `box-test`, `box-package`), and `VERSION`.
 
 ### Changed
+- The BG worker no longer starts the PS4 SSL and HTTP libraries, which it does not use, and writes to disk less often.
 - Downloads saved by a BG worker that is not running are shown as view only until the worker is back.
 - Packages from a Debrid download can be installed only after their files passed the hash check.
 - Version numbers have three parts, such as 1.2.0. The package checks fail when the store in the package has another
@@ -46,6 +47,10 @@ All notable changes to NULL_store. The format follows [Keep a Changelog](https:/
 - A download can be removed with its files while every download slot is busy.
 - A BG worker that failed to start could leave the store waiting without a reason on screen. The step that failed is
   now shown and written to the log.
+- The BG worker could run at full speed and write to its log without a break after a network error on its listening
+  sockets. It now waits before trying again.
+- Running out of memory or failing to start a thread stops one transfer instead of the BG worker or the store.
+- `service.log` could grow without a limit. It is now rotated at 1 MB.
 
 ## [1.1.0] - 2026-11-25
 

@@ -12,7 +12,8 @@ inline bool publishWorkerHeartbeat(const std::string& root, const char* build, u
     const auto time = static_cast<long long>(std::time(nullptr));
     const auto payload = std::string(build) + "\t" + std::to_string(getpid()) + "\t" +
         std::to_string(sequence) + "\t" + std::to_string(time) + "\n";
-    return durableReplace(workerHeartbeatPath(root, probe), payload, 0644);
+    // Only a running system reads this, so it does not wake the drive every few seconds.
+    return replaceFile(workerHeartbeatPath(root, probe), payload, 0644, false);
 }
 
 inline std::string currentProbeHeartbeat(const std::string& root, const std::string& build) {

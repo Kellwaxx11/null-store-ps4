@@ -3,6 +3,7 @@
 #include "queue_store.h"
 #include "download_queue.h"
 #include "path_info.h"
+#include "thread_start.h"
 #include "debrid.h"
 #include "debrid_receipt.h"
 #ifndef PORTAL_HOST
@@ -106,7 +107,7 @@ bool DownloadManager::start() {
     if (!loadError.empty()) return false;
     if (started) return true;
     quitting=saveStopping=false;
-    if (pthread_create(&saveWorker,0,saveEntry,this)) return false;
+    if (startThread(&saveWorker,saveEntry,this)) return false;
     saveStarted=true;
     pthread_mutex_lock(&mutex);
     activeLimit=ns::loadTorrentSettings(root).activeDownloads();
@@ -115,8 +116,8 @@ bool DownloadManager::start() {
     activeLimit=workerCount;
     const bool ready=workerCount>0;
     pthread_mutex_unlock(&mutex);
-    const bool sources=ready && !pthread_create(&sourceWorker,0,sourceEntry,this);
-    if (sources && !pthread_create(&cleanupWorker,0,cleanupEntry,this)) {
+    const bool sources=ready && !startThread(&sourceWorker,sourceEntry,this);
+    if (sources && !startThread(&cleanupWorker,cleanupEntry,this)) {
         started=true;
         return true;
     }
@@ -352,7 +353,7 @@ bool DownloadManager::spawnWorkerLocked() {
     c.seeding = false;
     c.overLimit = false;
     c.index = workerCount;
-    if (pthread_create(&workers[workerCount], 0, entry, &c))
+    if (startThread(&workers[workerCount], entry, &c))
         return false;
     ++workerCount;
     return true;

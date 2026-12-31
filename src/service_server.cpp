@@ -79,6 +79,15 @@ int runPortalService(const std::string&root,DownloadFetch fetch,int port,const D
 #endif
         unsigned heartbeatSequence = 0;
         auto nextHeartbeat = std::chrono::steady_clock::now();
+        // A listener that keeps failing (after rest mode, or without free descriptors) must not spin and flood the log.
+        int lastFailure = 0;
+        const auto listenerFailed = [&lastFailure](const char* operation, int code) {
+            if (code == EINTR || code == ECONNABORTED) return;
+            if (code != lastFailure) SERVICE_LOG("server: %s failed errno=%d", operation, code);
+            lastFailure = code;
+            const timespec pause{0, 250000000};
+            nanosleep(&pause, nullptr);
+        };
         while(!serviceQuit){
             const auto now = std::chrono::steady_clock::now();
             if (now >= nextHeartbeat) {
@@ -91,14 +100,15 @@ int runPortalService(const std::string&root,DownloadFetch fetch,int port,const D
             }
             fd_set set;FD_ZERO(&set);FD_SET(server,&set);timeval wait={0,250000};
             errno=0;int available=select(server+1,&set,0,0,&wait);int selectError=errno;
-            if(available<0){if(selectError==EINTR)continue;SERVICE_LOG("server: select failed errno=%d",selectError);continue;}
+            if(available<0){listenerFailed("select",selectError);continue;}
             if(available==0)continue;
             errno=0;int fd=accept(server,0,0);int acceptError=errno;
-            if(fd<0){if(acceptError!=EINTR)SERVICE_LOG("server: accept failed errno=%d",acceptError);continue;}
+            if(fd<0){listenerFailed("accept",acceptError);continue;}
+            lastFailure=0;
             timeval timeout={1,0};setsockopt(fd,SOL_SOCKET,SO_RCVTIMEO,&timeout,sizeof timeout);setsockopt(fd,SOL_SOCKET,SO_SNDTIMEO,&timeout,sizeof timeout);
             std::string packet;Writer reply;
-            if(receiveFrame(fd,packet)){
-                try{
+            try{
+                if(receiveFrame(fd,packet))try{
                     Reader r(packet);unsigned cmd=r.u32();Writer data;
                     if (cmd == DISCOVER || cmd == ENQUEUE || cmd == ENQUEUE_FOLDER || cmd == ENQUEUE_METHOD) {
                         std::string why;
@@ -139,8 +149,8 @@ int runPortalService(const std::string&root,DownloadFetch fetch,int port,const D
                     }
                     reply.u32(0);reply.bytes+=data.bytes;
                 }catch(const std::exception&e){SERVICE_LOG("server: rejected IPC request: %s",e.what());reply.bytes.clear();reply.u32(1);reply.string(e.what());}
-                sendFrame(fd,reply.bytes);
-            }
+                if(!reply.bytes.empty())sendFrame(fd,reply.bytes);
+            }catch(const std::exception&e){SERVICE_LOG("server: dropped IPC request: %s",e.what());}
             close(fd);
         }
         SERVICE_LOG("server: stopping download manager (shutdown reason=%d)",(int)serviceQuit);

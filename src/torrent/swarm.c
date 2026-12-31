@@ -122,6 +122,8 @@ static int64_t request_timeout_ms(const conn_t *c) {
     return timeout;
 }
 
+static int running_swarms; /* torrents exchanging data in this process, downloads and seeds */
+
 int tr_swarm(torrent_t *t) {
     B *pf = tr_bget(tr_bget(t->root, "info"), "private");
     int priv = pf && pf->t == 'i' && pf->i == 1;
@@ -141,10 +143,14 @@ int tr_swarm(torrent_t *t) {
     for (int k = 0; k < MAX_CONN; k++)
         conns[k].fd = -1;
     conn_cap = opts.max_conn;
+    const int sharing = __atomic_add_fetch(&running_swarms, 1, __ATOMIC_ACQ_REL);
     peer_log_budget = 60;
     size_t bl = (t->npieces + 7) / 8;
     g_maxmsg = (uint32_t)((1 + bl > 9 + 131072 ? 1 + bl : 9 + 131072) + 16);
-    act_cap = (int)(16u * 1024 * 1024 / t->plen);
+    uint32_t piece_budget = PROCESS_PIECE_BYTES / (uint32_t)sharing;
+    if (piece_budget > 16u * 1024 * 1024)
+        piece_budget = 16u * 1024 * 1024;
+    act_cap = (int)(piece_budget / t->plen);
     if (act_cap < 1)
         act_cap = 1;
     if (act_cap > 64)
@@ -215,7 +221,8 @@ int tr_swarm(torrent_t *t) {
             }
         pthread_attr_destroy(&attr);
     }
-    int64_t seed_start = 0;
+    int64_t seed_start = 0, accept_retry_at = 0;
+    int conn_share = conn_cap;
     int64_t start = tr_now_ms(), last_stop = 0, last_report = 0, last_status = start, last_choke = 0, last_opt = 0,
             last_rate = start, last_eval = 0, last_budget = start;
     tr_session_current()->ctx_rate_clock = start;
@@ -322,7 +329,11 @@ int tr_swarm(torrent_t *t) {
                         half++;
                 }
             int max_half = socket_compat ? 12 : MAX_HALF;
-            for (int attempted = 0; now >= tr_session_current()->ctx_connect_retry_at && open < conn_cap &&
+            int share = PROCESS_CONN / __atomic_load_n(&running_swarms, __ATOMIC_ACQUIRE);
+            if (share < 4)
+                share = 4;
+            conn_share = share < conn_cap ? share : conn_cap;
+            for (int attempted = 0; now >= tr_session_current()->ctx_connect_retry_at && open < conn_share &&
                                     half < max_half && attempted < 8;
                  attempted++) {
                 int ci = -1;
@@ -419,7 +430,7 @@ int tr_swarm(torrent_t *t) {
         }
         /* poll */
         int np = 0;
-        if (lfd >= 0) {
+        if (lfd >= 0 && now >= accept_retry_at) {
             pfd[np].fd = lfd;
             pfd[np].events = POLLIN;
             pfd[np].revents = 0;
@@ -453,11 +464,15 @@ int tr_swarm(torrent_t *t) {
                     if (fd < 0) {
                         if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
                             int e = errno;
-                            LOG("Peer accept failed: " EFMT, EARG(e));
+                            LOG("Peer accept failed: " EFMT "; pausing incoming peers for 5s", EARG(e));
+                            accept_retry_at = now + 5000; /* poll would report the same error again at once */
                         }
                         break;
                     }
-                    int k = tr_conn_slot();
+                    int used = 0;
+                    for (int j = 0; j < MAX_CONN; j++)
+                        used += conns[j].state != 0;
+                    int k = used < conn_share ? tr_conn_slot() : -1;
                     if (k < 0) {
                         close(fd);
                         continue;
@@ -472,6 +487,10 @@ int tr_swarm(torrent_t *t) {
             conn_t *c = &conns[pmap[i]];
             if (!c->state || c->dead)
                 continue;
+            if (pfd[i].revents & POLLNVAL) { /* never clears by itself: poll would return at once forever */
+                tr_conn_kill(c, K_FAIL, "socket is no longer valid");
+                continue;
+            }
             if (c->state == PS_CONNECTING) {
                 int e = 0;
                 socklen_t el = sizeof e;
@@ -675,6 +694,7 @@ cleanup:
         "fails%s",
         g_nhave, t->npieces, (unsigned long long)stats.blocks, (unsigned long long)g_up_bytes, (unsigned)ncands,
         stats.handshakes, stats.hashfail, g_stopped ? " (stopped)" : "");
+    __atomic_sub_fetch(&running_swarms, 1, __ATOMIC_ACQ_REL);
     if (act)
         for (int a = nact - 1; a >= 0; a--)
             tr_act_free(a);

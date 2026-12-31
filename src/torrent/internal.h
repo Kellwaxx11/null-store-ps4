@@ -128,6 +128,10 @@ typedef struct {
 #define BLOCK 16384
 #define PIPE 8
 #define MAX_META (8u * 1024 * 1024)
+/* Shared by every torrent running in this process. Each one gets an equal part, so a high "Active downloads" setting
+   does not multiply the sockets and piece buffers until the console runs out of kernel or process memory. */
+#define PROCESS_CONN 120
+#define PROCESS_PIECE_BYTES (48u * 1024 * 1024)
 
 #ifdef PORTAL_HOST
 #define LOG_HINT ""

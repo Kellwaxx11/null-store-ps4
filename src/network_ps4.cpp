@@ -33,6 +33,18 @@ void portalNetworkTrace(const char*format,...){char message[768];va_list args;va
 bool portalNetworkInit(){
  int lock=pthread_mutex_lock(&initMutex);if(lock){portalNetworkTrace("initialization mutex failed=%d",lock);return false;}
  if(http>=0){pthread_mutex_unlock(&initMutex);return true;}
+#ifdef PORTAL_SERVICE_DAEMON
+ // The worker only uses plain sockets and its own TLS (src/network_bypass.cpp). It neither needs
+ // SceSsl and SceHttp nor should it refuse to start when a background title cannot have them.
+ static bool ready=false;(void)pool;(void)ssl;
+ if(!ready){
+  uint32_t module=sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_NET);
+  int netOnly=sceNetInit(),ctlOnly=sceNetCtlInit();
+  portalNetworkTrace("worker init module net=0x%08X netInit=0x%08X ctlInit=0x%08X",module,(unsigned)netOnly,(unsigned)ctlOnly);
+  ready=true;
+ }
+ pthread_mutex_unlock(&initMutex);return true;
+#else
  uint32_t netModule=sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_NET);
  uint32_t sslModule=sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_SSL);
  uint32_t httpModule=sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_HTTP);
@@ -52,6 +64,7 @@ bool portalNetworkInit(){
  portalNetworkTrace("init complete=%d pool=%d pool_errno=%d ssl=%d http=%d",ok?1:0,pool,poolError,ssl,http);
  if(!ok){if(http>=0)sceHttpTerm(http);if(ssl>=0)sslTerminate(ssl);if(pool>=0)sceNetPoolDestroy(pool);http=ssl=pool=-1;}
  pthread_mutex_unlock(&initMutex);return ok;
+#endif
 }
 static bool networkURL(const std::string&url){if(url.size()>2300||url.find_first_of(" \t\r\n")!=std::string::npos)return false;size_t p=url.compare(0,8,"https://")==0?8:url.compare(0,7,"http://")==0?7:0;if(!p)return false;auto end=url.find_first_of("/?#",p);auto host=url.substr(p,end-p);return !host.empty()&&host.find('@')==std::string::npos;}
 static std::string networkHost(const std::string&url){size_t p=url.compare(0,8,"https://")==0?8:url.compare(0,7,"http://")==0?7:0;if(!p)return "invalid";auto end=url.find_first_of("/?#",p);return url.substr(p,end-p);}

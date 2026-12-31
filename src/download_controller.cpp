@@ -1,6 +1,7 @@
 #include "download_controller.h"
 #include "catalog.h"
 #include "download_queue.h"
+#include "thread_start.h"
 #ifndef PORTAL_HOST
 #include "network_ps4.h"
 #include "service_start_ps4.h"
