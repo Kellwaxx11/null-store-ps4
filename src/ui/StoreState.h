@@ -54,13 +54,14 @@ enum Action {
     SETTINGS  // OPTIONS on the catalogue
 };
 
-enum class WorkerAction { Start, Stop, Install, Replace, Reinstall, Uninstall, Test };
+enum class WorkerAction { Start, Pause, Exit, Install, Replace, Reinstall, Uninstall, Test };
 enum class DetailFocus { Version, Download, Media };
 
 inline const char* workerActionLabel(WorkerAction action) {
     switch (action) {
         case WorkerAction::Start: return "Start worker";
-        case WorkerAction::Stop: return "Stop worker";
+        case WorkerAction::Pause: return "Pause worker";
+        case WorkerAction::Exit: return "Stop worker and exit";
         case WorkerAction::Install:
         case WorkerAction::Replace: return "Install included worker";
         case WorkerAction::Reinstall: return "Reinstall worker";
@@ -189,7 +190,7 @@ struct StoreState {
     }
     bool confirmWorkerRemoval = false, uninstallWorker = false, workerRemovalBusy = false;
     bool workerMenu = false, removeMenu = false, removeFiles = false;
-    bool startWorker = false, stopWorker = false, probeTorrent = false;
+    bool startWorker = false, pauseWorker = false, exitWorker = false, probeTorrent = false;
     // Circle on the main screen: the exit menu, and the requests it makes of the application.
     bool exitMenu = false, exitRequest = false, quitRequest = false, stopAndQuitRequest = false;
     bool workerRunning = false, workerStarting = false, reinstallWorker = false;
@@ -205,7 +206,12 @@ struct StoreState {
         const WorkerAction selectedAction = workerActions[previous];
         workerActions.clear();
         if (!workerRemovalBusy) {
-            if (running) workerActions.push_back(WorkerAction::Stop);
+            // Start is offered while the worker runs too: it resumes a paused worker and changes nothing otherwise.
+            if (running) {
+                workerActions.push_back(WorkerAction::Pause);
+                if (installed != WorkerInstallState::Different) workerActions.push_back(WorkerAction::Start);
+                workerActions.push_back(WorkerAction::Exit);
+            }
             if (installed == WorkerInstallState::Current) {
                 if (!running) workerActions.push_back(WorkerAction::Start);
                 workerActions.push_back(WorkerAction::Reinstall);
@@ -867,7 +873,8 @@ struct StoreState {
                 } else if (workerMenu) {
                     switch (workerActions[menuChoice]) {
                         case WorkerAction::Start: startWorker = true; break;
-                        case WorkerAction::Stop: stopWorker = true; break;
+                        case WorkerAction::Pause: pauseWorker = true; break;
+                        case WorkerAction::Exit: exitWorker = true; break;
                         case WorkerAction::Install: openWorkerInstaller(); break;
                         case WorkerAction::Test: probeTorrent = true; break;
                         case WorkerAction::Replace:

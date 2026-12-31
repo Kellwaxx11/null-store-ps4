@@ -38,7 +38,8 @@ bool ServiceClient::snapshot(uint64_t&stamp,std::vector<DownloadRow>&out){pthrea
 bool ServiceClient::takeNotice(std::string&out){pthread_mutex_lock(&mutex);bool ready=!notice.empty();if(ready){out=notice;notice.clear();}pthread_mutex_unlock(&mutex);return ready;}
 std::string ServiceClient::connectionStatus(){pthread_mutex_lock(&mutex);auto s=status;pthread_mutex_unlock(&mutex);return s;}
 void ServiceClient::setup(){pthread_mutex_lock(&mutex);setupRequested=true;setupBusy=true;pthread_cond_signal(&changed);pthread_mutex_unlock(&mutex);}
-void ServiceClient::stopService(bool quiet){pthread_mutex_lock(&mutex);stopRequested=true;quietStop=quiet;pthread_cond_signal(&changed);pthread_mutex_unlock(&mutex);}
+void ServiceClient::pauseService(){pthread_mutex_lock(&mutex);pauseRequested=true;pthread_cond_signal(&changed);pthread_mutex_unlock(&mutex);}
+void ServiceClient::exitService(bool quiet){pthread_mutex_lock(&mutex);stopRequested=true;quietStop=quiet;pthread_cond_signal(&changed);pthread_mutex_unlock(&mutex);}
 void ServiceClient::workerStatus(bool& running, bool& current) {
     pthread_mutex_lock(&mutex);
     running = processRunning;
@@ -51,14 +52,15 @@ void ServiceClient::loop(){
     pthread_mutex_lock(&mutex);launchBusy=true;status="Checking installed background service...";pthread_mutex_unlock(&mutex);
     portalNetworkInit();
 #endif
-    unsigned verifiedPid=0;for(;;){pthread_mutex_lock(&mutex);if(quitting){pthread_mutex_unlock(&mutex);return;}bool setup=setupRequested,stop=stopRequested,quiet=quietStop;setupRequested=stopRequested=false;std::vector<std::string>pending;pending.swap(commands);pthread_mutex_unlock(&mutex);std::string error,reply;
+    unsigned verifiedPid=0;for(;;){pthread_mutex_lock(&mutex);if(quitting){pthread_mutex_unlock(&mutex);return;}bool setup=setupRequested,pauseReq=pauseRequested,stop=stopRequested,quiet=quietStop;setupRequested=pauseRequested=stopRequested=false;std::vector<std::string>pending;pending.swap(commands);pthread_mutex_unlock(&mutex);std::string error,reply;
 #ifndef PORTAL_HOST
     if(setup){pthread_mutex_lock(&mutex);status="Setting up background service...";lastSetupError.clear();pthread_mutex_unlock(&mutex);bool ok=portalStartPackagedWorker(error);pthread_mutex_lock(&mutex);notice=ok?"Background service started. Downloads can continue after closing NULL_store.":error;lastSetupError=ok?std::string():error;pthread_mutex_unlock(&mutex);pthread_mutex_lock(&mutex);setupBusy=false;pthread_mutex_unlock(&mutex);}
 #endif
 #ifdef PORTAL_HOST
     if(setup){pthread_mutex_lock(&mutex);setupBusy=false;notice="Native service installation is unavailable in the host test.";pthread_mutex_unlock(&mutex);}
 #endif
-    if(stop){Writer w;w.u32(STOP);bool stopped=call(w,reply,error);pthread_mutex_lock(&mutex);if(!quiet)notice=stopped?"Stop requested. Saved downloads resume when you start the service again.":"Could not confirm service shutdown: "+error;pthread_mutex_unlock(&mutex);}
+    if(pauseReq){Writer w;w.u32(WORKER_PAUSE);bool paused=call(w,reply,error);pthread_mutex_lock(&mutex);notice=paused?"Worker paused. Downloads wait until you choose Start worker.":"Could not pause the worker: "+error;pthread_mutex_unlock(&mutex);}
+    if(stop){Writer w;w.u32(WORKER_EXIT);bool exited=call(w,reply,error);pthread_mutex_lock(&mutex);if(!quiet)notice=exited?"Worker stopped. Restart the PS4 to start it again.":"Could not confirm worker shutdown: "+error;pthread_mutex_unlock(&mutex);}
     Writer ping;ping.u32(PING);bool ok=call(ping,reply,error);bool compatible=false;std::string runningBuild;if(ok){try{Reader r(reply);compatible=r.u32()==VERSION;runningBuild=r.string();const unsigned pid=r.u32();r.end();
 #ifndef PORTAL_HOST
         if(compatible && (!pid || pid!=verifiedPid)){
@@ -83,7 +85,7 @@ if(!compatible)error="Background service version is incompatible. Stop it before
         Writer queue;queue.u32(QUEUE);if(call(queue,reply,error)){try{Reader r(reply);auto count=r.u32();if(count>128)throw std::runtime_error("Service queue is too large");std::vector<DownloadRow>next;for(unsigned i=0;i<count;i++)next.push_back(row(r));r.end();pthread_mutex_lock(&mutex);jobs=next;queueReady=true;++version;pthread_mutex_unlock(&mutex);}catch(const std::exception&e){pthread_mutex_lock(&mutex);notice=e.what();pthread_mutex_unlock(&mutex);}}
         pthread_mutex_lock(&mutex);bool lookup=discovering&&sourceRequestSentGameId==pendingGame.id;int gameId=pendingGame.id;pthread_mutex_unlock(&mutex);if(lookup){Writer w;w.u32(SOURCES);w.u32(gameId);if(call(w,reply,error)){try{Reader r(reply);if(r.u32()){auto why=r.string();unsigned count=r.u32();if(count>128)throw std::runtime_error("Too many torrent links");std::vector<TorrentLink>found;for(unsigned i=0;i<count;i++){TorrentLink l;l.title=r.string();l.url=r.string();found.push_back(l);}r.end();pthread_mutex_lock(&mutex);if(pendingGame.id==gameId){links=found;sourceError=why;sourcesReady=true;discovering=false;}pthread_mutex_unlock(&mutex);}}catch(const std::exception&e){pthread_mutex_lock(&mutex);sourceError=e.what();sourcesReady=true;discovering=false;pthread_mutex_unlock(&mutex);}}else{pthread_mutex_lock(&mutex);sourceError=error;sourcesReady=true;discovering=false;pthread_mutex_unlock(&mutex);}}
     }else if(!pending.empty()){pthread_mutex_lock(&mutex);notice=status;if(discovering){sourceError=status;sourcesReady=true;discovering=false;}pthread_mutex_unlock(&mutex);}
-    pthread_mutex_lock(&mutex);if(!quitting&&commands.empty()&&!setupRequested&&!stopRequested){timespec until;clock_gettime(CLOCK_REALTIME,&until);until.tv_nsec+=500000000;if(until.tv_nsec>=1000000000){++until.tv_sec;until.tv_nsec-=1000000000;}pthread_cond_timedwait(&changed,&mutex,&until);}pthread_mutex_unlock(&mutex);
+    pthread_mutex_lock(&mutex);if(!quitting&&commands.empty()&&!setupRequested&&!pauseRequested&&!stopRequested){timespec until;clock_gettime(CLOCK_REALTIME,&until);until.tv_nsec+=500000000;if(until.tv_nsec>=1000000000){++until.tv_sec;until.tv_nsec-=1000000000;}pthread_cond_timedwait(&changed,&mutex,&until);}pthread_mutex_unlock(&mutex);
 }}
 
 bool ServiceClient::isConnected(){pthread_mutex_lock(&mutex);bool value=connected&&queueReady;pthread_mutex_unlock(&mutex);return value;}

@@ -189,3 +189,18 @@ build/test_native_storage: tests/test_native_storage.c src/native_storage.h
 	$(HOST_CC) -std=c11 -O1 -g -fsanitize=address,undefined $< -o $@
 test-native-storage: build/test_native_storage
 	./build/test_native_storage
+
+# Worker start decision and boot markers (pure logic), and the control commands against a live service loop.
+build/test_worker_start_decision: tests/test_worker_start_decision.cpp src/worker_boot_state.h
+	$(HOST_CXX) -std=c++17 -O1 -g -fsanitize=address,undefined -Isrc tests/test_worker_start_decision.cpp -o $@
+.PHONY: test-worker-start-decision
+test: test-worker-start-decision
+test-worker-start-decision: build/test_worker_start_decision
+	./build/test_worker_start_decision
+
+build/test_worker_control: tests/test_worker_control.cpp src/service_server.cpp src/service_server.h src/service_protocol.cpp src/service_protocol.h src/download_manager.cpp src/download_manager.h src/debrid.cpp src/worker_boot_state.h build/libtorrent_host.a
+	$(HOST_CXX) -DPORTAL_HOST -std=c++17 -O1 -g -fsanitize=address,undefined -Isrc tests/test_worker_control.cpp src/service_server.cpp src/service_protocol.cpp src/download_manager.cpp src/debrid.cpp build/libtorrent_host.a -lpthread -o $@
+.PHONY: test-worker-control
+test: test-worker-control
+test-worker-control: build/test_worker_control
+	./build/test_worker_control

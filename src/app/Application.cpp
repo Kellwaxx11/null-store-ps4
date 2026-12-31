@@ -428,7 +428,16 @@ void Application::handleRequests()
             ui.notice = "Stopping the worker and returning downloads to the store…";
         }
     }
-    if (ui.stopWorker) { ui.stopWorker = false; downloads_->stopService(); }
+    if (ui.pauseWorker) {
+        ui.pauseWorker = false;
+        NS_LOG_INFO("Pausing the background worker; the process keeps running");
+        downloads_->pauseService();
+    }
+    if (ui.exitWorker) {
+        ui.exitWorker = false;
+        NS_LOG_INFO("Stopping the background worker from the worker menu");
+        downloads_->exitService();
+    }
     if (ui.exitRequest) {
         ui.exitRequest = false;
         ui.exitMenu = true; // Circle on the main screen opens the exit menu
@@ -442,7 +451,7 @@ void Application::handleRequests()
     if (ui.stopAndQuitRequest) {
         ui.stopAndQuitRequest = false;
         NS_LOG_INFO("Stopping the background worker before exiting NULL_store");
-        downloads_->stopService();
+        downloads_->exitService();
         quitAfterWorkerStop_ = true;
         quitDeadline_ = sceKernelGetProcessTime() + 15000000;
     }

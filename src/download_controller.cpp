@@ -89,7 +89,7 @@ bool DownloadController::startingWorker() {
 bool DownloadController::stopForRemoval(std::string& error) {
     pthread_mutex_lock(&mutex);
     const bool busy = switching || setupPending || remote.setupInProgress();
-    if (!busy) remote.stopService(true);
+    if (!busy) remote.exitService(true);
     pthread_mutex_unlock(&mutex);
     if (busy) error = "Worker startup is in progress. Retry when it finishes.";
     return !busy;
@@ -102,7 +102,8 @@ bool DownloadController::ownsQueue() {
     return owns;
 }
 
-void DownloadController::stopService(){remote.stopService();}
+void DownloadController::pauseService(){remote.pauseService();}
+void DownloadController::exitService(){remote.exitService();}
 
 void DownloadController::loop(){
     time_t start=time(0),setupAt=0;

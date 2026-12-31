@@ -4,6 +4,7 @@
 #include "installer.h"
 #include "worker_entry.h"
 #include "worker_launch_attempt.h"
+#include "worker_boot_state.h"
 #include <orbis/SystemService.h>
 #include <orbis/UserService.h>
 #include <orbis/libkernel.h>
@@ -57,6 +58,19 @@ bool portalWorkerBuildCompatible(const std::string& build){
     return build.size()==64 && build==bundled;
 }
 
+// Resumes a worker that is already running (after Pause worker). No PS4 launch is made.
+static bool portalWorkerResume(std::string& error) {
+    PortalIPC::Writer w;
+    w.u32(PortalIPC::WORKER_RESUME);
+    std::string reply, why;
+    if (!PortalIPC::request(w.bytes, reply, why)) {
+        error = "Could not resume the worker. Keep NULL_store open to download.";
+        serviceSetupLog(false, "Worker resume failed: %s", why.c_str());
+        return false;
+    }
+    return true;
+}
+
 bool portalStartPackagedWorker(std::string& error) {
     const auto expected = readFile("/app0/assets/worker/build-id.txt");
     error.clear();
@@ -65,78 +79,135 @@ bool portalStartPackagedWorker(std::string& error) {
         return false;
     }
     serviceSetupLog(false, "Packaged worker startup: NULL00003 build=%s", expected.c_str());
-    std::string attempt;
-    if (!portalWorkerRunning()) {
-        // A previous instance that the system still lists would collide with this start, so it is refused.
-        // The worker's own id is NULL00003; PRTS00001 is the rooted service and is not checked here.
-        const uint32_t listed = workerInstanceLogged("before start");
-        if ((listed & 0xff000000u) == 0x60000000u) {
-            error = "The previous worker is still listed by the PS4. Wait a moment, then try again.";
-            serviceSetupLog(false, "Worker launch blocked: instance 0x%08X still listed", static_cast<unsigned>(listed));
+    const std::string root = nullStoreDataRoot();
+    const bool answering = portalWorkerRunning();
+
+    // The launch is decided once, here (worker_boot_state.h). A worker that answers is resumed, never launched.
+    // A worker launched or stopped in this boot is not launched again until the PS4 restarts.
+    long long boot = 0;
+    bool launchedThisBoot = false, exitedThisBoot = false;
+    if (!answering) {
+        std::string clockError;
+        if (!WorkerBoot::currentBootTime(boot, clockError)) {
+            error = "Could not read the PS4 clock, so the worker was not started. Try again.";
+            serviceSetupLog(false, "Worker launch refused: %s", clockError.c_str());
+            serviceSetupLog(false, "Packaged worker result: %s", error.c_str());
             return false;
         }
-        int32_t user = -1;
-        const int userResult = sceUserServiceGetForegroundUser(&user);
-        if (userResult != 0 || user <= 0) {
-            error = "Sign in to a PS4 user before starting the worker.";
-            serviceSetupLog(false, "Worker launch blocked: foreground user result=0x%08X", static_cast<unsigned>(userResult));
-            return false;
-        }
-        const std::string root = nullStoreDataRoot();
-        attempt = root + "/worker-launch-" + expected + ".pending";
-        if (access(attempt.c_str(), F_OK) == 0) {
-            if (!workerLaunchRecordStale(attempt, 120, time(nullptr))) {
-                error = "This worker's previous start failed or was interrupted. Keep NULL_store open to download.";
-                serviceSetupLog(false, "Worker launch blocked by previous start record");
-                return false;
-            }
-            serviceSetupLog(false, "Removing stale worker start record");
-            unlink(attempt.c_str());
-        }
-        if (!ps4WorkerInstallVerified()) {
-            error = "The installed worker could not be verified. Keep NULL_store open to download.";
-            serviceSetupLog(false, "Worker launch skipped: %s", error.c_str());
-            return false;
-        }
-        removeWorkerLaunchRecords(root, attempt);
-        if (!recordWorkerLaunch(root, attempt, error)) {
-            serviceSetupLog(false, "Worker launch skipped: %s", error.c_str());
-            return false;
-        }
-        LncAppParam params = {};
-        params.size = sizeof params;
-        params.user_id = static_cast<uint32_t>(user);
-        params.LaunchAppCheck_flag = LaunchApp_None;
-        const char* arguments[] = { kWorkerStartArgument, nullptr };
-        serviceSetupLog(false, "Calling PS4 launcher for the foreground user");
-        serviceSetupLog(false, "sceLncUtilLaunchApp begin: NULL00003 user=%u", params.user_id);
-        const uint64_t launchBegin = sceKernelGetProcessTime();
-        const int result = sceLncUtilLaunchApp("NULL00003", arguments, &params);
-        serviceSetupLog(false, "sceLncUtilLaunchApp returned raw=0x%08X after %llu us", static_cast<unsigned>(result),
-                        static_cast<unsigned long long>(sceKernelGetProcessTime() - launchBegin));
-        serviceSetupLog(false, "Packaged worker launch => 0x%08X", static_cast<unsigned>(result));
-        if (result < 0 && !portalWorkerRunning()) {
-            char code[16];
-            snprintf(code, sizeof code, "0x%08X", static_cast<unsigned>(result));
-            error = std::string("PS4 could not launch Download Worker (") + code +
-                    "). Keep NULL_store open to download.";
-            serviceSetupLog(false, "Worker launch failed: raw=0x%08X; start record kept at %s", static_cast<unsigned>(result),
-                            attempt.c_str());
-            return false;
-        }
-        const uint64_t deadline = sceKernelGetProcessTime() + 15000000;
-        while (sceKernelGetProcessTime() < deadline) {
-            if (portalWorkerRunning()) break;
-            sceKernelUsleep(250000);
-        }
+        long long recorded = 0;
+        launchedThisBoot = WorkerBoot::readMarker(root + "/worker-boot-launch.txt", recorded) &&
+                           WorkerBoot::sameBoot(recorded, boot);
+        exitedThisBoot = WorkerBoot::readMarker(root + "/worker-boot-exit.txt", recorded) &&
+                         WorkerBoot::sameBoot(recorded, boot);
+        serviceSetupLog(false, "boot marker check: boot=%lld launched_this_boot=%d exited_this_boot=%d", boot,
+                        launchedThisBoot ? 1 : 0, exitedThisBoot ? 1 : 0);
     }
-    if (!portalWorkerRunning()) error = "Download Worker did not answer. Check service.log for startup details.";
-    else if (!portalWorkerBuildCompatible(runningBuild()))
+    const WorkerBoot::StartDecision decision = WorkerBoot::decideStart(answering, launchedThisBoot, exitedThisBoot);
+
+    if (decision == WorkerBoot::StartDecision::Resume) {
+        if (!portalWorkerBuildCompatible(runningBuild())) {
+            error = "A different worker is running. Finish its downloads before switching builds.";
+            serviceSetupLog(false, "Worker answered with a different build; not resumed");
+        } else if (portalWorkerResume(error)) {
+            serviceSetupLog(false, "Worker answered: resume sent, no PS4 launch made");
+            removeWorkerLaunchRecords(root, "");
+        }
+        serviceSetupLog(false, "Packaged worker result: %s", error.empty() ? "ready" : error.c_str());
+        return error.empty();
+    }
+
+    if (decision == WorkerBoot::StartDecision::RefuseUntilReboot) {
+        error = "Restart the PS4 to start the worker again.";
+        serviceSetupLog(false, "Worker launch refused: already %s in this boot; no PS4 launch made",
+                        launchedThisBoot ? "launched" : "stopped");
+        serviceSetupLog(false, "Packaged worker result: %s", error.c_str());
+        return false;
+    }
+
+    // A previous instance that the system still lists would collide with this start, so it is refused.
+    // The worker's own id is NULL00003; PRTS00001 is the rooted service and is not checked here.
+    const uint32_t listed = workerInstanceLogged("before start");
+    if ((listed & 0xff000000u) == 0x60000000u) {
+        error = "The previous worker is still listed by the PS4. Wait a moment, then try again.";
+        serviceSetupLog(false, "Worker launch blocked: instance 0x%08X still listed", static_cast<unsigned>(listed));
+        return false;
+    }
+    int32_t user = -1;
+    const int userResult = sceUserServiceGetForegroundUser(&user);
+    if (userResult != 0 || user <= 0) {
+        error = "Sign in to a PS4 user before starting the worker.";
+        serviceSetupLog(false, "Worker launch blocked: foreground user result=0x%08X", static_cast<unsigned>(userResult));
+        return false;
+    }
+    const std::string attempt = root + "/worker-launch-" + expected + ".pending";
+    if (access(attempt.c_str(), F_OK) == 0) {
+        if (!workerLaunchRecordStale(attempt, 120, time(nullptr))) {
+            error = "This worker's previous start failed or was interrupted. Keep NULL_store open to download.";
+            serviceSetupLog(false, "Worker launch blocked by previous start record");
+            return false;
+        }
+        serviceSetupLog(false, "Removing stale worker start record");
+        unlink(attempt.c_str());
+    }
+    if (!ps4WorkerInstallVerified()) {
+        error = "The installed worker could not be verified. Keep NULL_store open to download.";
+        serviceSetupLog(false, "Worker launch skipped: %s", error.c_str());
+        return false;
+    }
+    removeWorkerLaunchRecords(root, attempt);
+    if (!recordWorkerLaunch(root, attempt, error)) {
+        serviceSetupLog(false, "Worker launch skipped: %s", error.c_str());
+        return false;
+    }
+    // Written and synced before the call, so a crash inside the call still blocks a second launch in this boot.
+    std::string markerError;
+    if (!WorkerBoot::writeMarker(root + "/worker-boot-launch.txt", boot, markerError)) {
+        unlink(attempt.c_str());
+        error = "Could not save the worker start record. Try again.";
+        serviceSetupLog(false, "Worker launch skipped: launch marker not written (%s)", markerError.c_str());
+        serviceSetupLog(false, "Packaged worker result: %s", error.c_str());
+        return false;
+    }
+    serviceSetupLog(false, "boot launch marker written: boot=%lld", boot);
+
+    LncAppParam params = {};
+    params.size = sizeof params;
+    params.user_id = static_cast<uint32_t>(user);
+    params.LaunchAppCheck_flag = LaunchApp_None;
+    const char* arguments[] = { kWorkerStartArgument, nullptr };
+    serviceSetupLog(false, "Calling PS4 launcher for the foreground user");
+    serviceSetupLog(false, "sceLncUtilLaunchApp begin: NULL00003 user=%u", params.user_id);
+    const uint64_t launchBegin = sceKernelGetProcessTime();
+    const int result = sceLncUtilLaunchApp("NULL00003", arguments, &params);
+    serviceSetupLog(false, "sceLncUtilLaunchApp returned raw=0x%08X after %llu us", static_cast<unsigned>(result),
+                    static_cast<unsigned long long>(sceKernelGetProcessTime() - launchBegin));
+    serviceSetupLog(false, "Packaged worker launch => 0x%08X", static_cast<unsigned>(result));
+    if (result < 0 && !portalWorkerRunning()) {
+        // The start record goes at once, so it cannot block the next Start for 120 s. The boot launch record stays:
+        // the next Start in this boot is refused, and the message says to restart the PS4.
+        if (unlink(attempt.c_str()) != 0 && errno != ENOENT)
+            serviceSetupLog(false, "Could not remove the worker start record: errno=%d", errno);
+        char code[16];
+        snprintf(code, sizeof code, "0x%08X", static_cast<unsigned>(result));
+        error = std::string("PS4 could not launch Download Worker (") + code + "). Restart the PS4 before trying again.";
+        serviceSetupLog(false, "Worker launch failed: raw=%s; start record removed; boot record kept", code);
+        serviceSetupLog(false, "Packaged worker result: %s", error.c_str());
+        return false;
+    }
+    const uint64_t deadline = sceKernelGetProcessTime() + 15000000;
+    while (sceKernelGetProcessTime() < deadline) {
+        if (portalWorkerRunning()) break;
+        sceKernelUsleep(250000);
+    }
+    if (!portalWorkerRunning()) {
+        error = "Download Worker did not answer. Restart the PS4 before trying again.";
+        serviceSetupLog(false, "Worker did not answer after launch; boot record kept");
+    } else if (!portalWorkerBuildCompatible(runningBuild())) {
         error = "A different worker is running. Finish its downloads before switching builds.";
-    else {
-        if (!attempt.empty() && unlink(attempt.c_str()) != 0)
+    } else {
+        if (unlink(attempt.c_str()) != 0 && errno != ENOENT)
             serviceSetupLog(false, "Could not clear the completed worker start record: errno=%d", errno);
-        removeWorkerLaunchRecords(nullStoreDataRoot(), "");
+        removeWorkerLaunchRecords(root, "");
     }
     serviceSetupLog(false, "Packaged worker result: %s", error.empty() ? "ready" : error.c_str());
     return error.empty();

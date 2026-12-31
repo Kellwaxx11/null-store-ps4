@@ -299,8 +299,8 @@ int main(){
     ui.updateWorkerOptions(WorkerInstallState::Unknown, false);
     assert(ui.workerActions==std::vector<WorkerAction>{WorkerAction::Test});
     ui.updateWorkerOptions(WorkerInstallState::Current, true);
-    ui.action(MANAGE);assert(ui.workerActions.front()==WorkerAction::Stop);
-    ui.action(CONFIRM);assert(ui.stopWorker&&!ui.workerMenu);ui.stopWorker=false;
+    ui.action(MANAGE);assert(ui.workerActions.front()==WorkerAction::Pause);
+    ui.action(CONFIRM);assert(ui.pauseWorker&&!ui.workerMenu);ui.pauseWorker=false;
     ui.updateWorkerOptions(WorkerInstallState::Current, false);
     ui.action(MANAGE);assert(ui.workerActions.front()==WorkerAction::Start);
     ui.action(DOWN);ui.action(CONFIRM);
@@ -314,13 +314,15 @@ int main(){
     assert(ui.uninstallWorker&&!ui.reinstallWorker&&!ui.confirmWorkerRemoval);ui.uninstallWorker=false;
     ui.updateWorkerOptions(WorkerInstallState::Different, false);
     ui.action(MANAGE);assert(ui.workerActions.front()==WorkerAction::Replace);ui.action(BACK);
-    // Installed but not verified after a restart: Start is offered first, and Stop replaces it while running.
+    // Installed but not verified after a restart: Start is offered first. While running, Pause comes first,
+    // Start resumes a paused worker, and Stop worker and exit ends it.
     ui.updateWorkerOptions(WorkerInstallState::Installed, false);
     assert(ui.workerActions.front()==WorkerAction::Start);
     assert(std::find(ui.workerActions.begin(), ui.workerActions.end(), WorkerAction::Replace)!=ui.workerActions.end());
     ui.updateWorkerOptions(WorkerInstallState::Installed, true);
-    assert(std::find(ui.workerActions.begin(), ui.workerActions.end(), WorkerAction::Start)==ui.workerActions.end());
-    assert(ui.workerActions.front()==WorkerAction::Stop);
+    assert(std::find(ui.workerActions.begin(), ui.workerActions.end(), WorkerAction::Start)!=ui.workerActions.end());
+    assert(std::find(ui.workerActions.begin(), ui.workerActions.end(), WorkerAction::Exit)!=ui.workerActions.end());
+    assert(ui.workerActions.front()==WorkerAction::Pause);
     ui.updateWorkerOptions(WorkerInstallState::Installed, false);
     ui.workerStarting=true;
     ui.action(TAB_NEXT);ui.action(MANAGE);ui.action(CONFIRM);

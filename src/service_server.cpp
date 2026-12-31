@@ -8,6 +8,7 @@
 #include "net_compat.h"
 #include "service_protocol.h"
 #include "service_log.h"
+#include "worker_boot_state.h"
 #include "sources.h"
 #include <sys/file.h>
 #include <sys/stat.h>
@@ -24,6 +25,19 @@
 #include <memory>
 
 static volatile sig_atomic_t serviceQuit=0;
+
+// Actions taken after the reply to a worker command has been sent (the reply is never delayed by them).
+enum AfterReply {NO_ACTION=0,AFTER_PAUSE,AFTER_RESUME,AFTER_EXIT};
+
+// Written at every exit of the worker, after the queue lock is released. The store reads it to refuse another
+// launch in the same boot (worker_boot_state.h).
+static void recordWorkerExit(const std::string&root,const char*reason){
+    long long boot=0;std::string error;
+    if(!WorkerBoot::currentBootTime(boot,error)){SERVICE_LOG("server: exit marker skipped (%s): %s",reason,error.c_str());SERVICE_LOG_SYNC();return;}
+    if(WorkerBoot::writeMarker(root+"/worker-boot-exit.txt",boot,error))SERVICE_LOG("server: exit marker written (%s) boot=%lld",reason,boot);
+    else SERVICE_LOG("server: exit marker write failed (%s): %s",reason,error.c_str());
+    SERVICE_LOG_SYNC();
+}
 static void quitService(int sig){SERVICE_LOG("shutdown signal received: %d",sig);serviceQuit=1;}
 
 int runPortalService(const std::string&root,DownloadFetch fetch,int port){
@@ -60,7 +74,7 @@ int runPortalService(const std::string&root,DownloadFetch fetch,int port){
     if(listenResult){close(server);flock(ownership,LOCK_UN);close(ownership);return 3;}
 
     signal(SIGTERM,quitService);signal(SIGINT,quitService);signal(SIGPIPE,SIG_IGN);serviceQuit=0;
-    int result=0;{
+    int result=0;bool exitRequested=false;{
         SERVICE_LOG("server: constructing download manager");
         std::string sourcesError;
         if(!loadSourcesIntoTable(root+"/sources.json",sourcesError))SERVICE_LOG("sources.json rejected: %s",sourcesError.c_str());
@@ -84,7 +98,7 @@ int runPortalService(const std::string&root,DownloadFetch fetch,int port){
             errno=0;int fd=accept(server,0,0);int acceptError=errno;
             if(fd<0){if(acceptError!=EINTR)SERVICE_LOG("server: accept failed errno=%d",acceptError);continue;}
             timeval timeout={1,0};setsockopt(fd,SOL_SOCKET,SO_RCVTIMEO,&timeout,sizeof timeout);setsockopt(fd,SOL_SOCKET,SO_SNDTIMEO,&timeout,sizeof timeout);
-            std::string packet;Writer reply;
+            std::string packet;Writer reply;int afterReply=NO_ACTION;
             if(receiveFrame(fd,packet)){
                 try{
                     Reader r(packet);unsigned cmd=r.u32();Writer data;
@@ -102,19 +116,27 @@ int runPortalService(const std::string&root,DownloadFetch fetch,int port){
                         case ENQUEUE:case ENQUEUE_FOLDER:{Game g=game(r);TorrentLink link;link.title=r.string();link.url=r.string();auto metadata=r.string();auto destination=cmd==ENQUEUE_FOLDER?r.string():std::string();r.end();if(cmd==ENQUEUE_FOLDER&&!validDownloadBase(root,destination))throw std::runtime_error("Invalid download folder");SERVICE_LOG("server: enqueue game=%d cached_torrent_bytes=%zu",g.id,metadata.size());std::string why;if(!manager.enqueue(g,link,why,metadata,destination))throw std::runtime_error(why);data.string(why);break;}
                         case CLEANUP_INSTALLED:{int id=r.u32();std::string path=r.string();bool allowFolderRemoval=r.u32()!=0;r.end();std::string why;const bool ok=manager.cleanupInstalledPackage(id,path,allowFolderRemoval,why);data.u32(ok?1:0);data.string(why);break;}
                         case PAUSE:case RESUME:case CANCEL:case REMOVE:case REMOVE_DELETE:{int id=r.u32();r.end();uint64_t stamp=0;std::vector<DownloadRow>jobs;manager.snapshot(stamp,jobs);bool exists=false;for(auto&j:jobs)if(j.id==id)exists=true;if(!exists)throw std::runtime_error("Download no longer exists");if(cmd==REMOVE||cmd==REMOVE_DELETE)manager.remove(id,cmd==REMOVE_DELETE);else if(cmd==CANCEL)manager.cancel(id);else manager.setPaused(id,cmd==PAUSE);break;}
-                        case STOP:r.end();SERVICE_LOG("server: STOP command received");serviceQuit=1;break;
+                        case WORKER_PAUSE:r.end();afterReply=AFTER_PAUSE;break;
+                        case WORKER_RESUME:r.end();afterReply=AFTER_RESUME;break;
+                        case WORKER_EXIT:case STOP:r.end();SERVICE_LOG("server: EXIT command received");afterReply=AFTER_EXIT;break;
                         default:throw std::runtime_error("Unsupported service command");
                     }
                     reply.u32(0);reply.bytes+=data.bytes;
-                }catch(const std::exception&e){SERVICE_LOG("server: rejected IPC request: %s",e.what());reply.bytes.clear();reply.u32(1);reply.string(e.what());}
+                }catch(const std::exception&e){SERVICE_LOG("server: rejected IPC request: %s",e.what());afterReply=NO_ACTION;reply.bytes.clear();reply.u32(1);reply.string(e.what());}
                 sendFrame(fd,reply.bytes);
             }
             close(fd);
+            // The reply has gone out; only now does the worker act on the command (Itemzflow shuts down the same way).
+            if(afterReply==AFTER_PAUSE){manager.pauseWorker();SERVICE_LOG("server: PAUSE: downloads paused; process, listener and heartbeat kept");SERVICE_LOG_SYNC();}
+            else if(afterReply==AFTER_RESUME){manager.resumeWorker();SERVICE_LOG("server: RESUME: downloads resumed");SERVICE_LOG_SYNC();}
+            else if(afterReply==AFTER_EXIT){manager.pauseWorker();exitRequested=true;serviceQuit=1;SERVICE_LOG("server: EXIT: downloads paused; closing listener");SERVICE_LOG_SYNC();}
         }
         SERVICE_LOG("server: stopping download manager");
         close(server);
     }
     flock(ownership,LOCK_UN);close(ownership);
     SERVICE_LOG("server: queue lock released; return=%d",result);
+    SERVICE_LOG_SYNC();
+    recordWorkerExit(root,exitRequested?"EXIT":"signal");
     return result;
 }

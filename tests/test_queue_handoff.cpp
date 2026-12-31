@@ -30,7 +30,7 @@ int main(int argc,char**argv){
             pid_t service=-1;char*args[]={argv[1],const_cast<char*>(root.c_str()),nullptr};assert(posix_spawn(&service,argv[1],nullptr,nullptr,args,environ)==0);
             awaitMode(controller,root,"Background service connected",second);
             if(cycle==0){controller.cancel(12);bool cancelled=false;for(int n=0;n<300;n++){uint64_t stamp=0;std::vector<DownloadRow>jobs;controller.snapshot(stamp,jobs);assert(jobs.size()==2);if(jobs[1].state==DownloadState::Cancelled){cancelled=true;break;}delay();}assert(cancelled);second=DownloadState::Cancelled;}
-            controller.stopService();awaitMode(controller,root,"In-app downloads",second);int status=-1;assert(waitpid(service,&status,0)==service&&WIFEXITED(status)&&WEXITSTATUS(status)==0);
+            controller.exitService();awaitMode(controller,root,"In-app downloads",second);int status=-1;assert(waitpid(service,&status,0)==service&&WIFEXITED(status)&&WEXITSTATUS(status)==0);
             assert(readFile(root+"/downloads/8/fixture.bin")=="generated sample");struct stat st;assert(stat((root+"/downloads.tsv").c_str(),&st)==0&&(st.st_mode&0777)==0644);
         }
     }
