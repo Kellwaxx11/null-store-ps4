@@ -285,7 +285,11 @@ struct StoreState {
     std::string updateSavedPath;
     bool updateInstallDialog = false, updateSettingsRequest = false, updateSettingsTried = false;
     int updateInstallChoice = 0;
-    std::string updateInstallError;
+    // What the one Settings launch left to say: nothing, refused (raw code in updateSettingsCode),
+    // no foreground user (no call made), or pressed again (the call is never repeated).
+    enum class SettingsNote { None, Refused, Blocked, Repeat };
+    SettingsNote updateSettingsNote = SettingsNote::None;
+    std::string updateSettingsCode;
     // Names list: the Settings row asks, the application downloads it (src/app/NamesUpdate.cpp).
     bool namesRequest = false;
     std::string namesStatus = "Bundled list";
@@ -851,7 +855,7 @@ struct StoreState {
                     quitRequest = true; // a clean close, as Exit NULL_store does
                 } else if (updateInstallChoice == 1) {
                     if (updateSettingsTried)
-                        updateInstallError = "Settings was already opened once. Open it yourself: Settings > Debug Settings > Game > Package Installer.";
+                        updateSettingsNote = SettingsNote::Repeat;
                     else
                         updateSettingsRequest = true; // Application makes the single launch call
                 } else {
@@ -1073,7 +1077,7 @@ struct StoreState {
                     if (updateSaved && !updateAvailable) {
                         updateInstallDialog = true;
                         updateInstallChoice = 0;
-                        updateInstallError.clear();
+                        updateSettingsNote = SettingsNote::None;
                     } else {
                         updateRequest = true;
                     }

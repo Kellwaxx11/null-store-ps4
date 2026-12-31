@@ -353,10 +353,10 @@ int main(){
     ui.action(CONFIRM);ui.action(CONFIRM);assert(ui.quitRequest&&!ui.updateInstallDialog);ui.quitRequest=false;
     ui.action(CONFIRM);ui.action(DOWN);ui.action(CONFIRM);assert(ui.updateSettingsRequest&&!ui.quitRequest);
     ui.updateSettingsRequest=false;ui.updateSettingsTried=true;ui.action(CONFIRM);
-    assert(!ui.updateSettingsRequest&&ui.updateInstallDialog&&ui.updateInstallError.find("already opened once")!=std::string::npos);
+    assert(!ui.updateSettingsRequest&&ui.updateInstallDialog&&ui.updateSettingsNote==StoreState::SettingsNote::Repeat);
     ui.action(DOWN);ui.action(DOWN);ui.action(CONFIRM);assert(!ui.updateInstallDialog&&!ui.quitRequest);
     ui.updateSaved=false;ui.action(CONFIRM);assert(!ui.updateInstallDialog&&ui.updateRequest);ui.updateRequest=false;
     ui.updateSaved=true;ui.updateAvailable=true;ui.action(CONFIRM);assert(!ui.updateInstallDialog&&ui.updateRequest);ui.updateRequest=false;
-    ui.updateAvailable=false;ui.updateSettingsTried=false;ui.updateInstallError.clear();ui.settings=false;
+    ui.updateAvailable=false;ui.updateSettingsTried=false;ui.updateSettingsNote=StoreState::SettingsNote::None;ui.settings=false;
     std::cout<<"Catalog parser, round trip, source restriction, settings, search, navigation, sorting and the download queue passed ("<<games.size()<<" games).\n";
 }

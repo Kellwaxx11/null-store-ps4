@@ -486,13 +486,15 @@ void Application::handleRequests()
 
     if (ui.updateSettingsRequest) {
         ui.updateSettingsRequest = false;
-        std::string detail;
+        std::string refusedCode;
         ui.updateSettingsTried = true; // one attempt per store run, whatever the answer
-        if (portalOpenSettingsOnce(detail)) {
+        if (portalOpenSettingsOnce(refusedCode)) {
             ui.updateInstallDialog = false;
             ui.quitRequest = true; // Settings is coming up: close the store cleanly
         } else {
-            ui.updateInstallError = detail;
+            // Refused or blocked: the dialog stays with the manual path, and nothing else happens.
+            ui.updateSettingsNote = refusedCode.empty() ? StoreState::SettingsNote::Blocked : StoreState::SettingsNote::Refused;
+            ui.updateSettingsCode = refusedCode;
         }
     }
 

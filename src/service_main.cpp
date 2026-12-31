@@ -24,8 +24,6 @@ static void serviceEarlyStartup(){serviceLogReopen();serviceLogInstallCrashHandl
 #endif
 static void serviceAtExit(){serviceLog("C runtime exit handler reached");serviceLogSync();}
 #ifdef NULLSTORE_PACKAGED_WORKER
-extern "C" uint32_t sceKernelLoadStartModule(const char*,size_t,const void*,uint32_t,void*,void*);
-extern "C" int32_t sceKernelDlsym(int32_t,const char*,void**);
 int runPackagedWorker(){
     serviceLogReopen();
     serviceLogInstallCrashHandlers();

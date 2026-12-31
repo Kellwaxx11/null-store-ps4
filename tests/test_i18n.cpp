@@ -32,6 +32,10 @@ int main()
     assert(trMessage("3 updated / 0 cached / 0 unavailable | Saved catalogues retained") ==
            "3 atualizados / 0 em cache / 0 indisponíveis | Catálogos salvos mantidos");
     assert(trMessage("Something new") == "Something new");
+    // Install update dialog: each text is filled in, in the chosen language.
+    assert(trf("The update is saved at {0}. Close NULL_store, then install it with Settings > Debug Settings > Game > Package Installer.",
+               "/data/pkg/NULL_store-update.pkg") ==
+           "A atualização foi salva em /data/pkg/NULL_store-update.pkg. Feche o NULL_store e instale-a com Settings > Debug Settings > Game > Package Installer.");
 
     setLanguage(Language::Turkish);
     assert(trMessage("TorBox refused the API key. Check it in Settings.") ==
@@ -55,6 +59,9 @@ int main()
     assert(trMessage("Build 39 saved  \xC2\xB7  install it with Package Installer") ==
            "39. build mentve  \xC2\xB7  telepítsd a Package Installerrel");
     assert(std::string(tr("Language")) == "Nyelv" && std::string(tr("Checking\xE2\x80\xA6")) == "Ellenőrzés\xE2\x80\xA6");
+    assert(std::string(tr("Open PS4 Settings")) == "PS4 beállításainak megnyitása");
+    assert(trf("Could not open Settings ({0}). Open it yourself: Settings > Debug Settings > Game > Package Installer.", "0x80020003") ==
+           "A beállítások nem nyithatók meg (0x80020003). Nyisd meg kézzel: Settings > Debug Settings > Game > Package Installer.");
 
     std::cout << "Translations: rows, filled rows and engine messages passed.\n";
 }

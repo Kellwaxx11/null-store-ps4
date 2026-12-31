@@ -99,8 +99,15 @@ bool portalStartPackagedWorker(std::string& error) {
         WorkerBoot::Marker launchRecord, exitRecord;
         const bool launchPresent = WorkerBoot::readMarker(root + "/worker-boot-launch.txt", launchRecord);
         const bool exitPresent = WorkerBoot::readMarker(root + "/worker-boot-exit.txt", exitRecord);
-        const WorkerBoot::MarkerState launchState = WorkerBoot::markerState(launchPresent, launchRecord, clock);
-        const WorkerBoot::MarkerState exitState = WorkerBoot::markerState(exitPresent, exitRecord, clock);
+        const WorkerBoot::MarkerCheck launchCheck = WorkerBoot::checkMarker(launchPresent, launchRecord, clock);
+        const WorkerBoot::MarkerCheck exitCheck = WorkerBoot::checkMarker(exitPresent, exitRecord, clock);
+        const WorkerBoot::MarkerState launchState = launchCheck.state, exitState = exitCheck.state;
+        for (const auto* check : {&launchCheck, &exitCheck}) {
+            if (!check->disagrees) continue;
+            serviceSetupLog(false, "clock disagreement: wall delta=%lld s, uptime delta=%lld s, tolerance %lld s; "
+                            "marker counts as this boot (fail closed)", check->wallDelta, check->uptimeDelta,
+                            WorkerBoot::kSameBootToleranceSeconds);
+        }
         // An untrusted clock with a marker fails closed: the marker counts as this boot.
         launchedThisBoot = launchState == WorkerBoot::MarkerState::ThisBoot ||
                            launchState == WorkerBoot::MarkerState::Untrusted;
@@ -231,10 +238,18 @@ extern "C" int workerKillApp(uint32_t, int32_t, int32_t, int32_t) __asm__("sceSy
 // After a worker STOP, the system can still list the worker's application instance as running, and it then
 // refuses to uninstall the worker. If that instance is still there, it is ended with the same system call the
 // rooted service uses. Each step is logged to service-setup.log.
+// Start records (worker-launch-*.pending) name an instance that is stopped by now, so they are removed here.
+// Boot markers (worker-boot-*.txt) stay: they keep this boot's refusal in place.
+static void clearStartRecords(const char* when) {
+    removeWorkerLaunchRecords(nullStoreDataRoot(), "");
+    serviceSetupLog(false, "start records cleared (%s); boot markers kept", when);
+}
+
 void portalEndStoppedWorker() {
     const uint32_t id = workerInstanceLogged("before uninstall");
     if ((id & 0xff000000u) != 0x60000000u) {
         serviceSetupLog(false, "worker instance before uninstall: none (0x%08X)", static_cast<unsigned>(id));
+        clearStartRecords("no worker instance");
         return;
     }
     const int result = workerKillApp(id, -1, 0, 0);
@@ -247,17 +262,19 @@ void portalEndStoppedWorker() {
         sceKernelUsleep(100000);
     }
     serviceSetupLog(false, "worker instance after kill: 0x%08X", static_cast<unsigned>(after));
+    clearStartRecords("after kill");
 }
 
-// Opens PS4 Settings once for the Install update dialog. The Settings title ID NPXS20101 comes from the
-// PS Developer Wiki Title ID page (checked before use). The Package Installer has no verified deep link, so
+// Opens PS4 Settings once, when the user chooses it in the Install update dialog. The Settings title ID
+// NPXS20101 comes from the PS Developer Wiki Title ID page. The Package Installer has no verified deep link, so
 // Settings opens at its top level and the dialog gives the menu path. The raw return is logged and synced.
 // The caller never retries. Unverified on console.
-bool portalOpenSettingsOnce(std::string& error) {
+// Returns true when the launch call returned a non-negative value. Otherwise refusedCode holds the raw return
+// (0x........), or stays empty when no foreground user was found and the call was not made.
+bool portalOpenSettingsOnce(std::string& refusedCode) {
     int32_t user = -1;
     const int userResult = sceUserServiceGetForegroundUser(&user);
     if (userResult != 0 || user <= 0) {
-        error = "Could not open Settings. Open it yourself: Settings > Debug Settings > Game > Package Installer.";
         serviceSetupLog(false, "Settings launch blocked: foreground user result=0x%08X", static_cast<unsigned>(userResult));
         return false;
     }
@@ -273,8 +290,7 @@ bool portalOpenSettingsOnce(std::string& error) {
     if (result < 0) {
         char code[16];
         snprintf(code, sizeof code, "0x%08X", static_cast<unsigned>(result));
-        error = std::string("Could not open Settings (") + code +
-                "). Open it yourself: Settings > Debug Settings > Game > Package Installer.";
+        refusedCode = code;
         return false;
     }
     return true;

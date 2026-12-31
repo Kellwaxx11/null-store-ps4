@@ -165,15 +165,48 @@ inline bool writeMarker(const std::string& path, const BootReadings& readings, s
 
 enum class MarkerState { Missing, ThisBoot, EarlierBoot, Untrusted };
 
-// Whether a marker belongs to the current boot. A marker written at a larger uptime than now is from an earlier
-// boot, because uptime restarts at zero. An untrusted clock cannot say, so the caller fails closed when a marker
-// exists.
+// The decision for one marker, with the numbers behind it. The deltas are since the marker was written.
+struct MarkerCheck {
+    MarkerState state = MarkerState::Missing;
+    long long wallDelta = 0;
+    long long uptimeDelta = 0;
+    // The wall clock and the uptime moved apart by more than the tolerance: a wall-clock step or a reboot
+    // that the uptime cannot show. The marker counts as this boot (fail closed).
+    bool disagrees = false;
+};
+
+// Whether a marker belongs to the current boot.
+//  - No marker: Missing. An untrusted clock with a marker: Untrusted (the caller fails closed).
+//  - Uptime went down since the marker: the PS4 restarted, so the marker is from an earlier boot.
+//  - Otherwise: this boot. When the wall-clock delta and the uptime delta differ by more than the tolerance,
+//    the marker still counts as this boot, and `disagrees` says so.
+// Markers written by older builds carry no uptime; those are compared by boot time alone.
+inline MarkerCheck checkMarker(bool present, const Marker& marker, const BootReadings& now) {
+    MarkerCheck check;
+    if (!present) return check;
+    if (!now.trusted) {
+        check.state = MarkerState::Untrusted;
+        return check;
+    }
+    if (marker.uptime < 0) {
+        check.state = sameBoot(marker.boot, now.boot) ? MarkerState::ThisBoot : MarkerState::EarlierBoot;
+        return check;
+    }
+    check.wallDelta = now.wall - marker.wall;
+    check.uptimeDelta = now.uptime - marker.uptime;
+    if (check.uptimeDelta < -kClockSlackSeconds) {
+        check.state = MarkerState::EarlierBoot;
+        return check;
+    }
+    const long long gap = check.wallDelta > check.uptimeDelta ? check.wallDelta - check.uptimeDelta
+                                                              : check.uptimeDelta - check.wallDelta;
+    check.disagrees = gap > kSameBootToleranceSeconds;
+    check.state = MarkerState::ThisBoot;
+    return check;
+}
+
 inline MarkerState markerState(bool present, const Marker& marker, const BootReadings& now) {
-    if (!present) return MarkerState::Missing;
-    if (!now.trusted) return MarkerState::Untrusted;
-    if (marker.uptime >= 0 && marker.uptime > now.uptime + kClockSlackSeconds) return MarkerState::EarlierBoot;
-    if (!sameBoot(marker.boot, now.boot)) return MarkerState::EarlierBoot;
-    return MarkerState::ThisBoot;
+    return checkMarker(present, marker, now).state;
 }
 
 inline const char* markerStateName(MarkerState state) {

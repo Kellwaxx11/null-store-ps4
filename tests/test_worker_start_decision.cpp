@@ -114,18 +114,30 @@ static void sanityRule() {
 }
 
 static void wallClockStep() {
-    // Marker written 150 s into a boot.
+    // Marker written 500 s into a boot.
     const BootReadings writer = reading(1798729500, 500, 100);
     const Marker marker = markerFrom(writer);
-    // Same boot, 150 s later, clock unchanged: this boot.
-    assert(markerState(true, marker, reading(1798729650, 650, 250)) == MarkerState::ThisBoot);
-    // The wall clock steps forward by 145 s while the uptime keeps counting: the boot estimate moves, so the
-    // marker is read as an earlier boot. This is the residual risk noted in TESTING.md.
-    assert(markerState(true, marker, reading(1798729650 + 145, 650, 250)) == MarkerState::EarlierBoot);
-    // A step inside the 30 s window is absorbed.
-    assert(markerState(true, marker, reading(1798729650 + 25, 650, 250)) == MarkerState::ThisBoot);
-    // The step is backward too.
-    assert(markerState(true, marker, reading(1798729650 - 145, 650, 250)) == MarkerState::EarlierBoot);
+    // Same boot, 150 s later, clock unchanged: this boot, and the clocks agree.
+    const MarkerCheck agree = checkMarker(true, marker, reading(1798729650, 650, 250));
+    assert(agree.state == MarkerState::ThisBoot && !agree.disagrees);
+    assert(agree.wallDelta == 150 && agree.uptimeDelta == 150);
+    // The wall clock steps forward by 145 s while the uptime keeps counting: the clocks disagree by 145 s.
+    // The marker still counts as this boot (fail closed), and the check says so for the log.
+    const MarkerCheck forward = checkMarker(true, marker, reading(1798729650 + 145, 650, 250));
+    assert(forward.state == MarkerState::ThisBoot && forward.disagrees);
+    assert(forward.wallDelta == 295 && forward.uptimeDelta == 150);
+    // A step backward by 145 s: the same, with the deltas the other way round.
+    const MarkerCheck backward = checkMarker(true, marker, reading(1798729650 - 145, 650, 250));
+    assert(backward.state == MarkerState::ThisBoot && backward.disagrees);
+    assert(backward.wallDelta == 5 && backward.uptimeDelta == 150);
+    // A step inside the 30 s tolerance is absorbed without a disagreement.
+    const MarkerCheck small = checkMarker(true, marker, reading(1798729650 + 25, 650, 250));
+    assert(small.state == MarkerState::ThisBoot && !small.disagrees);
+    // The tolerance is inclusive: a gap of exactly 30 s agrees, 31 s disagrees.
+    assert(!checkMarker(true, marker, reading(1798729650 + 30, 650, 250)).disagrees);
+    assert(checkMarker(true, marker, reading(1798729650 + 31, 650, 250)).disagrees);
+    // A reported state also comes from markerState(): the same decision without the numbers.
+    assert(markerState(true, marker, reading(1798729650 + 145, 650, 250)) == MarkerState::ThisBoot);
 }
 
 static void wrongClock() {
@@ -147,15 +159,20 @@ static void rebootScenario() {
     // The marker is written 500 s into the first boot.
     const BootReadings writer = reading(1798729500, 500, 100);
     const Marker marker = markerFrom(writer);
-    // A reboot: the uptime restarts, so the new uptime (50 s) is below the marker's uptime (500 s).
+    // A reboot that the uptime shows: the counter restarted, so its value (50 s) is below the marker's (500 s).
     const BootReadings afterReboot = reading(1798729500 + 86400, 50, 40);
     assert(afterReboot.trusted);
-    assert(markerState(true, marker, afterReboot) == MarkerState::EarlierBoot);
+    const MarkerCheck shown = checkMarker(true, marker, afterReboot);
+    assert(shown.state == MarkerState::EarlierBoot && !shown.disagrees);
     assert(decideStart(false, false, false) == StartDecision::Launch);
-    // The refusal does not persist across the reboot, even when the new uptime climbs past the old one.
+    // A reboot that the uptime does not show: the new boot has already run past the marker's uptime (600 s > 500 s),
+    // so the wall clock and the uptime disagree by the time the PS4 was off. This counts as this boot (fail
+    // closed), and the log says "clock disagreement". Start stays refused until the user decides otherwise.
     const BootReadings later = reading(1798729500 + 86400 + 900, 600, 500);
     assert(later.trusted);
-    assert(markerState(true, marker, later) == MarkerState::EarlierBoot);
+    const MarkerCheck hidden = checkMarker(true, marker, later);
+    assert(hidden.state == MarkerState::ThisBoot && hidden.disagrees);
+    assert(hidden.wallDelta == 87300 && hidden.uptimeDelta == 100);
 }
 
 static void oldFormatMarker() {
