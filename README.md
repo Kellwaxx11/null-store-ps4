@@ -173,6 +173,8 @@ Fixes, features, translations and console test reports are welcome. **Open pull 
 
 ## Thanks
 
+Special thanks to nett00n for the faster torrent engine, the torrent client settings and the Ubuntu build toolbox in 1.2.0. [Torrent engine PR](https://github.com/lastrowcritic/null-store-ps4/pull/27)
+
 Special thanks to Phoenixx1202 for the Piglet storefront redesign, grouped game listings, Debrid support and translations. [Storefront redesign PR](https://github.com/lastrowcritic/null-store-ps4/pull/6)
 
 Thanks to notnameddev for phone-based catalogue setup, and to everyone who tested builds and reported issues. [Phone setup PR](https://github.com/lastrowcritic/null-store-ps4/pull/5)

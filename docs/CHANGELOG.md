@@ -4,6 +4,8 @@ All notable changes to NULL_store. The format follows [Keep a Changelog](https:/
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-31
+
 ### Added
 - Download options: R3 in Downloads opens a menu for the highlighted download. It can verify the files or change
   between direct torrent and a Debrid service, and keeps the data that is already on the console.
