@@ -13,9 +13,9 @@
 // bodies. Never uses libSceHttp.
 
 // GET; true for a 200 answer of at most `cap` bytes. `answer` tells whether
-// asking again can help.
+// asking again can help. stopped() is asked while waiting on the network.
 bool portalSocketFetch(const std::string& url, std::string& out, size_t cap, const std::string& referer,
-                       FetchAnswer& answer);
+                       FetchAnswer& answer, const std::function<bool()>& stopped);
 
 struct PortalRequest {
     std::string method = "GET";       // GET, POST, PUT, DELETE

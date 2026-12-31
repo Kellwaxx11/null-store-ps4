@@ -749,11 +749,12 @@ Sink keep(std::string& out, size_t cap)
 } // namespace
 
 bool portalSocketFetch(const std::string& url, std::string& out, size_t cap, const std::string& referer,
-                       FetchAnswer& answer)
+                       FetchAnswer& answer, const std::function<bool()>& stopped)
 {
     out.clear();
     answer = {};
     Exchange ex;
+    ex.cancel = &stopped;
     ex.referer = referer;
     int status = 0;
     std::string why;

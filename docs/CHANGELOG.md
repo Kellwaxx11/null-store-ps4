@@ -59,6 +59,8 @@ All notable changes to NULL_store. The format follows [Keep a Changelog](https:/
   now shown and written to the log.
 - The BG worker could run at full speed and write to its log without a break after a network error on its listening
   sockets. It now waits before trying again.
+- Closing the store or stopping the BG worker could take up to 90 seconds while a page was being read. The request now
+  ends at once.
 - Opening the BG worker's icon on the PS4 home screen closed it again at once, and doing it twice could end in a black
   screen and a restart. It now shows a notice that points to **Downloads** and closes after a few seconds.
 - Running out of memory or failing to start a thread stops one transfer instead of the BG worker or the store.

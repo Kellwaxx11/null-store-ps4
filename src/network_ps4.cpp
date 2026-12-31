@@ -84,7 +84,7 @@ static bool fetchOnce(const std::string&initial,std::string&out,size_t cap,const
  {
   std::string ref=referer;
   if(sourceURL(initial))ref=sourceForURL(referer)==sourceForURL(initial)?referer:sourceOrigin(sourceForURL(initial))+"/";
-  return portalSocketFetch(initial,out,cap,ref,answer);
+  return portalSocketFetch(initial,out,cap,ref,answer,[]{return interrupted.load();});
  }
 #endif
  std::string url=initial;
