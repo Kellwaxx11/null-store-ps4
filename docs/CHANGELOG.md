@@ -22,6 +22,10 @@ All notable changes to NULL_store. The format follows [Keep a Changelog](https:/
 - Pieces are verified and written on a worker thread; hashing is faster and lost requests are given back sooner.
 - `torrent_run` returns 2 when it gives up waiting for peers or data (files kept, retry later).
 
+### Fixed
+- Setup guides and advertisements from the default catalogue were listed as games. They are now left out, also when a
+  page of the source holds nothing else.
+
 ## [1.1.0] - 2026-11-25
 
 ### Added

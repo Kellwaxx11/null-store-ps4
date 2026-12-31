@@ -60,7 +60,7 @@ build/portal-service-host: src/service_main.cpp src/service_server.cpp src/servi
 	$(HOST_CXX) -DPORTAL_HOST -std=c++17 -O1 -g -fsanitize=address,undefined src/service_main.cpp src/service_server.cpp src/service_protocol.cpp src/download_manager.cpp src/debrid.cpp build/libtorrent_host.a -lpthread -o $@
 build/service-client-driver: tests/service_client_driver.cpp src/service_client.cpp src/service_client.h src/service_protocol.cpp src/service_protocol.h
 	$(HOST_CXX) -DPORTAL_HOST -std=c++17 -O1 -g -fsanitize=address,undefined tests/service_client_driver.cpp src/service_client.cpp src/service_protocol.cpp -lpthread -o $@
-build/test_sources: tests/test_sources.cpp src/sources.h src/source_model.h
+build/test_sources: tests/test_sources.cpp src/sources.h src/source_model.h src/catalog.h
 	$(HOST_CXX) -std=c++17 -O1 -g -fsanitize=address,undefined $< -o $@
 build/test_sources_server: tests/test_sources_server.cpp src/sources_server.cpp src/sources.h
 	$(HOST_CXX) -DPORTAL_HOST -std=c++17 -O1 -g -fsanitize=address,undefined $< src/sources_server.cpp -lpthread -o $@
@@ -70,12 +70,16 @@ build/test_service_permissions: tests/test_service_permissions.cpp src/service_s
 	$(HOST_CXX) -DPORTAL_HOST -std=c++17 -O1 -g -fsanitize=address,undefined -idirafter $(TOOLCHAIN)/include tests/test_service_permissions.cpp src/service_protocol.cpp -lpthread -o $@
 build/controller-driver: tests/controller_driver.cpp src/download_controller.cpp src/download_controller.h src/service_client.cpp src/download_manager.cpp src/service_protocol.cpp src/queue_store.h src/catalog.h src/providers.h build/libtorrent_host.a
 	$(HOST_CXX) -DPORTAL_HOST -std=c++17 -O1 -g -fsanitize=address,undefined tests/controller_driver.cpp src/download_controller.cpp src/service_client.cpp src/download_manager.cpp src/debrid.cpp src/service_protocol.cpp build/libtorrent_host.a -lpthread -o $@
-build/test_provider_cache: tests/test_provider_cache.cpp src/providers.h src/queue_store.h
-	$(HOST_CXX) -DPORTAL_HOST -std=c++17 -O1 -g -fsanitize=address,undefined $< -o $@
+build/test_provider_cache: tests/test_provider_cache.cpp src/providers.h src/queue_store.h src/catalog.h
+	$(HOST_CXX) -std=c++17 -O1 -g -fsanitize=address,undefined $< -o $@
 test: test-provider-cache
 .PHONY: test-provider-cache
-test-provider-cache: build/test_provider_cache
+build/test_catalog_refresh: tests/test_catalog_refresh.cpp src/app/CatalogRefresh.cpp src/app/CatalogRefresh.h src/sources.h src/providers.h src/catalog.h src/source_model.h
+	@mkdir -p build
+	$(HOST_CXX) -DPORTAL_HOST -std=c++17 -O1 -g -fsanitize=address,undefined -Isrc -idirafter $(TOOLCHAIN)/include $< -lpthread -o $@
+test-provider-cache: build/test_provider_cache build/test_catalog_refresh
 	./build/test_provider_cache
+	./build/test_catalog_refresh
 build/test_service_files: tests/test_service_files.cpp src/service_files.h src/path_info.h src/queue_store.h
 	$(HOST_CXX) -std=c++17 -O1 -g -fsanitize=address,undefined $< -o $@
 build/test_file_info: tests/test_file_info.c src/path_info.h

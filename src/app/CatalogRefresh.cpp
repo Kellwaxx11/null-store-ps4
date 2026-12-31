@@ -147,7 +147,7 @@ void CatalogRefresh::run()
         int pages = builtIn ? 1 : provider.maxPages;
         bool ok = true;
         std::vector<Game> part;
-        std::set<int> ids;
+        std::set<int> ids, excluded;
         std::unordered_map<int, const Game*> old;
         for (const auto& game : next) old.emplace(game.id, &game);
         const bool needsPreview = std::none_of(next.begin(), next.end(),
@@ -163,8 +163,11 @@ void CatalogRefresh::run()
                 ok = false;
                 break;
             }
-            std::vector<Game> cards = parseListingWith(*sources, html, source);
-            if (cards.empty()) {
+            // A whole page of guides is still a valid page. Keep walking until
+            // the source runs out of new posts, including skipped ones.
+            const size_t skippedBefore = excluded.size();
+            std::vector<Game> cards = parseListingWith(*sources, html, source, &excluded);
+            if (cards.empty() && excluded.size() == skippedBefore) {
                 if (builtIn) ok = false;
                 break;
             }
@@ -188,7 +191,7 @@ void CatalogRefresh::run()
                 preview.insert(preview.end(), part.begin(), part.end());
                 publish(preview, false);
             }
-            if (ids.size() == previousCount) break;
+            if (ids.size() == previousCount && excluded.size() == skippedBefore) break;
             sceKernelUsleep(350000);
         }
         if (interrupted_ || sources != sourceSnapshot()) return;
@@ -198,7 +201,7 @@ void CatalogRefresh::run()
         }
         // Retain previous listings if the source stopped early or its pagination changed.
         for (const auto& game : next)
-            if (sources->owns(source, game.url) && ids.insert(game.id).second) part.push_back(game);
+            if (sources->owns(source, game.url) && !excluded.count(game.id) && ids.insert(game.id).second) part.push_back(game);
         const bool saved = saveProviderCache(data_, source, part, ok, time(nullptr), *sources);
         if (ok && saved) ++updated;
         else ++unavailable;
