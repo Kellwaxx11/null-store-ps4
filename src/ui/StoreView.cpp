@@ -161,7 +161,7 @@ void StoreView::draw(StoreState& s, float dt, const Texture* trailerFrame, Trail
                           (s.settings ? 8u : 0u) | (s.downloadLocationPicker ? 16u : 0u) |
                           (s.sourceFilterPicker ? 32u : 0u) | (s.sortPicker ? 64u : 0u) | (s.debridPicker ? 128u : 0u) | (s.torrentSettings ? 16384u : 0u) |
                           (s.trailerOpen ? 2048u : 0u) | (s.screenshotOpen ? 4096u : 0u) | (s.versionPicker ? 8192u : 0u) |
-                          (s.archiveChooser ? 32768u : 0u);
+                          (s.archiveChooser ? 32768u : 0u) | (s.updateInstallDialog ? 1024u : 0u);
     if (open != openDialogs_) {
         openDialogs_ = open;
         dialog_.snap(0.0f);
@@ -179,6 +179,17 @@ void StoreView::draw(StoreState& s, float dt, const Texture* trailerFrame, Trail
             option(box(frame.x + 56, frame.y + 195, frame.w - 112, 58), "Exit NULL_store", kFontBody, s.menuChoice == 0);
             option(box(frame.x + 56, frame.y + 265, frame.w - 112, 58), "Stop worker and exit", kFontBody, s.menuChoice == 1);
             option(box(frame.x + 56, frame.y + 335, frame.w - 112, 58), tr("Cancel"), kFontBody, s.menuChoice == 2);
+            dialogHints(frame, {{{Key::Cross}, tr("Select")}, {{Key::Circle}, tr("Back")}});
+        } else if (s.updateInstallDialog) {
+            // The package is saved; the store closes cleanly from here. Unverified on console.
+            const Rect frame = dialog(1000, 680, tr("Install update"));
+            r_.textFit("The update is saved at " + s.updateSavedPath + ". Close NULL_store, then install it with Settings > Debug Settings > Game > Package Installer.",
+                       frame.x + 56, frame.y + 145, kFontBody, kDim, frame.w - 112);
+            option(box(frame.x + 56, frame.y + 285, frame.w - 112, 58), tr("Close NULL_store"), kFontBody, s.updateInstallChoice == 0);
+            option(box(frame.x + 56, frame.y + 355, frame.w - 112, 58), tr("Open PS4 Settings"), kFontBody, s.updateInstallChoice == 1);
+            option(box(frame.x + 56, frame.y + 425, frame.w - 112, 58), tr("Cancel"), kFontBody, s.updateInstallChoice == 2);
+            if (!s.updateInstallError.empty())
+                r_.textFit(s.updateInstallError, frame.x + 56, frame.y + 520, kFontSmall, kDim, frame.w - 112);
             dialogHints(frame, {{{Key::Cross}, tr("Select")}, {{Key::Circle}, tr("Back")}});
         } else if (s.confirmWorkerRemoval) {
             const bool uninstall = s.confirmedWorkerAction == WorkerAction::Uninstall;
@@ -1032,7 +1043,7 @@ void StoreView::drawSettings(const StoreState& s)
                  kFontSmall, kDim);
     dialogHints(frame, { { { Key::Cross }, s.settingsSelected == SETTING_ARTWORK      ? tr("Turn on / off")
                                            : s.settingsSelected == SETTING_REFRESH    ? tr("Refresh now")
-                                           : s.settingsSelected == SETTING_UPDATE     ? (s.updateAvailable ? tr("Install update") : tr("Check now"))
+                                           : s.settingsSelected == SETTING_UPDATE     ? ((s.updateAvailable || s.updateSaved) ? tr("Install update") : tr("Check now"))
                                            : s.settingsSelected == SETTING_NAMES      ? tr("Update names")
                                            : s.settingsSelected == SETTING_DEBRID_KEY ? tr("Enter key")
                                            : s.settingsSelected == SETTING_TORRENT ? tr("Open")

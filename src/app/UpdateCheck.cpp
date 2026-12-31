@@ -56,6 +56,14 @@ void UpdateCheck::poll(std::string& status, bool& available) {
     pthread_mutex_unlock(&lock_);
 }
 
+bool UpdateCheck::savedPackage(std::string& path) {
+    pthread_mutex_lock(&lock_);
+    const bool saved = saved_;
+    if (saved) path = savedPath_;
+    pthread_mutex_unlock(&lock_);
+    return saved;
+}
+
 bool UpdateCheck::takeNotice(std::string& notice) {
     pthread_mutex_lock(&lock_);
     const bool any = !notice_.empty();
@@ -111,6 +119,9 @@ void UpdateCheck::run(bool install, bool announce) {
         // The saved package of this or an older build is of no more use.
         unlink("/data/pkg/NULL_store-update.pkg");
         unlink("/data/pkg/NULL_store-update.pkg.part");
+        pthread_mutex_lock(&lock_);
+        saved_ = false;
+        pthread_mutex_unlock(&lock_);
         finish("Up to date  \xC2\xB7  build " + std::to_string(NULLSTORE_BUILD), false);
         return;
     }
@@ -188,6 +199,10 @@ void UpdateCheck::run(bool install, bool announce) {
         return;
     }
     portalNetworkTrace("update saved: %s", target.c_str());
+    pthread_mutex_lock(&lock_);
+    saved_ = true;
+    savedPath_ = target;
+    pthread_mutex_unlock(&lock_);
     finish("Build " + std::to_string(release.build) + " saved  \xC2\xB7  install it with Package Installer", false,
            "NULL_store " + name + " is saved as " + target +
                ". Close the store and install it with the GoldHEN Package Installer.");

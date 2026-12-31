@@ -484,6 +484,18 @@ void Application::handleRequests()
         update_->start(ui.updateAvailable); // a second press downloads what the first one found
     }
 
+    if (ui.updateSettingsRequest) {
+        ui.updateSettingsRequest = false;
+        std::string detail;
+        ui.updateSettingsTried = true; // one attempt per store run, whatever the answer
+        if (portalOpenSettingsOnce(detail)) {
+            ui.updateInstallDialog = false;
+            ui.quitRequest = true; // Settings is coming up: close the store cleanly
+        } else {
+            ui.updateInstallError = detail;
+        }
+    }
+
     if (ui.namesRequest) {
         ui.namesRequest = false;
         names_->start();
@@ -781,6 +793,7 @@ void Application::syncWorkers()
 
     refresh_->pollStatus(ui.status, ui.refreshing);
     update_->poll(ui.updateStatus, ui.updateAvailable);
+    ui.updateSaved = update_->savedPackage(ui.updateSavedPath);
     update_->takeNotice(ui.notice);
     names_->poll(ui.namesStatus);
     if (names_->takeReload()) ui.reloadTitleNames();

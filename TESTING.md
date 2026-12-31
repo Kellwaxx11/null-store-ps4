@@ -36,6 +36,7 @@ Include your PS4 firmware and HEN version, the steps you tried, and the exact me
 | Problem | Log |
 | --- | --- |
 | Torrent stays on connecting or fails | `torrent.log` |
+| Install update does not open the Package Installer | Unverified on console. Check the dialog text and the path `/data/pkg/NULL_store-update.pkg`. For **Open PS4 Settings**, `service-setup.log` should hold one `sceLncUtilLaunchApp begin: Settings NPXS20101` line and one `returned raw=` line; there must be no second attempt. Title ID NPXS20101 is from the PS Developer Wiki Title ID page. |
 | Background Service cannot start | `service-setup.log` and `service.log`. Look for `boot clocks:` lines: they give wall time, clock 5 (uptime, used for the boot time), clock 4 (monotonic, for comparison), and process age. The clock 5 reading is unverified on the console. If `trusted=0`, the store refuses Start while a boot marker exists. Also `worker-boot-launch.txt` and `worker-boot-exit.txt` in `/data/null-store/`, which hold the boot time, uptime, and wall time of the last launch and the last exit. |
 | Black screen when opening the store or a game | `app.log`. Record the console clock time and whether the PS button responds. |
 | Trailer fails to play | `app.log` records the startup buffer, time spent waiting for a refill, and the number of stalls. |

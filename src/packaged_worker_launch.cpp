@@ -248,3 +248,34 @@ void portalEndStoppedWorker() {
     }
     serviceSetupLog(false, "worker instance after kill: 0x%08X", static_cast<unsigned>(after));
 }
+
+// Opens PS4 Settings once for the Install update dialog. The Settings title ID NPXS20101 comes from the
+// PS Developer Wiki Title ID page (checked before use). The Package Installer has no verified deep link, so
+// Settings opens at its top level and the dialog gives the menu path. The raw return is logged and synced.
+// The caller never retries. Unverified on console.
+bool portalOpenSettingsOnce(std::string& error) {
+    int32_t user = -1;
+    const int userResult = sceUserServiceGetForegroundUser(&user);
+    if (userResult != 0 || user <= 0) {
+        error = "Could not open Settings. Open it yourself: Settings > Debug Settings > Game > Package Installer.";
+        serviceSetupLog(false, "Settings launch blocked: foreground user result=0x%08X", static_cast<unsigned>(userResult));
+        return false;
+    }
+    LncAppParam params = {};
+    params.size = sizeof params;
+    params.user_id = static_cast<uint32_t>(user);
+    params.LaunchAppCheck_flag = LaunchApp_None;
+    serviceSetupLog(false, "sceLncUtilLaunchApp begin: Settings NPXS20101 user=%u (once, not retried)", params.user_id);
+    const uint64_t launchBegin = sceKernelGetProcessTime();
+    const int result = sceLncUtilLaunchApp("NPXS20101", nullptr, &params);
+    serviceSetupLog(false, "sceLncUtilLaunchApp returned raw=0x%08X after %llu us (Settings)", static_cast<unsigned>(result),
+                    static_cast<unsigned long long>(sceKernelGetProcessTime() - launchBegin));
+    if (result < 0) {
+        char code[16];
+        snprintf(code, sizeof code, "0x%08X", static_cast<unsigned>(result));
+        error = std::string("Could not open Settings (") + code +
+                "). Open it yourself: Settings > Debug Settings > Game > Package Installer.";
+        return false;
+    }
+    return true;
+}

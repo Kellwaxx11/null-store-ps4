@@ -280,6 +280,12 @@ struct StoreState {
     // Installing downloaded packages ------------------------------------------------
     // Self-update: the Settings row asks, the application answers (src/app/UpdateCheck.cpp).
     bool updateRequest = false, updateAvailable = false;
+    // After a package is saved, Install update opens a dialog: close the store, open Settings once, or cancel.
+    bool updateSaved = false;
+    std::string updateSavedPath;
+    bool updateInstallDialog = false, updateSettingsRequest = false, updateSettingsTried = false;
+    int updateInstallChoice = 0;
+    std::string updateInstallError;
     // Names list: the Settings row asks, the application downloads it (src/app/NamesUpdate.cpp).
     bool namesRequest = false;
     std::string namesStatus = "Bundled list";
@@ -527,7 +533,7 @@ struct StoreState {
     // Any dialog is open: the controller talks to it, not to the screen below.
     bool dialogOpen() const
     {
-        return workerStarting || exitMenu || confirmWorkerRemoval || removeMenu || workerMenu || settings || torrentSettings || archiveChooser || sourceFilterPicker || sortPicker || debridPicker || downloadLocationPicker || installPicker || trailerOpen || screenshotOpen || versionPicker ||
+        return workerStarting || exitMenu || updateInstallDialog || confirmWorkerRemoval || removeMenu || workerMenu || settings || torrentSettings || archiveChooser || sourceFilterPicker || sortPicker || debridPicker || downloadLocationPicker || installPicker || trailerOpen || screenshotOpen || versionPicker ||
                sourcePicker || keyboard;
     }
 
@@ -835,6 +841,25 @@ struct StoreState {
             return;
         }
 
+        if (updateInstallDialog) {
+            if (a == UP) updateInstallChoice = std::max(0, updateInstallChoice - 1);
+            if (a == DOWN) updateInstallChoice = std::min(2, updateInstallChoice + 1);
+            if (a == BACK) { updateInstallDialog = false; return; }
+            if (a == CONFIRM) {
+                if (updateInstallChoice == 0) {
+                    updateInstallDialog = false;
+                    quitRequest = true; // a clean close, as Exit NULL_store does
+                } else if (updateInstallChoice == 1) {
+                    if (updateSettingsTried)
+                        updateInstallError = "Settings was already opened once. Open it yourself: Settings > Debug Settings > Game > Package Installer.";
+                    else
+                        updateSettingsRequest = true; // Application makes the single launch call
+                } else {
+                    updateInstallDialog = false;
+                }
+            }
+            return;
+        }
         if (exitMenu) {
             if (a == UP) menuChoice = std::max(0, menuChoice - 1);
             if (a == DOWN) menuChoice = std::min(2, menuChoice + 1);
@@ -1045,7 +1070,13 @@ struct StoreState {
                     refreshRequest = true;
                     break;
                 case SETTING_UPDATE:
-                    updateRequest = true;
+                    if (updateSaved && !updateAvailable) {
+                        updateInstallDialog = true;
+                        updateInstallChoice = 0;
+                        updateInstallError.clear();
+                    } else {
+                        updateRequest = true;
+                    }
                     break;
                 case SETTING_NAMES:
                     namesRequest = true;

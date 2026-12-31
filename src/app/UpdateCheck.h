@@ -20,6 +20,8 @@ public:
     void start(bool install, bool announce = false);
     // The text of the Settings row, and whether a newer build waits for installation.
     void poll(std::string& status, bool& available);
+    // True after a verified package was saved for the GoldHEN Package Installer; path is where it is.
+    bool savedPackage(std::string& path);
     bool takeNotice(std::string& notice);
 
 private:
@@ -32,8 +34,8 @@ private:
     pthread_mutex_t lock_;
     pthread_t thread_{};
     bool joinable_ = false, working_ = false, quitting_ = false;
-    bool install_ = false, announce_ = false, available_ = false;
-    std::string status_, notice_;
+    bool install_ = false, announce_ = false, available_ = false, saved_ = false;
+    std::string status_, notice_, savedPath_;
 };
 
 } // namespace ns

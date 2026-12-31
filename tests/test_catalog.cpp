@@ -345,5 +345,18 @@ int main(){
     ui.exitMenu=true;ui.menuChoice=0;ui.action(DOWN);assert(ui.menuChoice==1);ui.action(CONFIRM);assert(ui.stopAndQuitRequest&&!ui.exitMenu&&!ui.quitRequest);ui.stopAndQuitRequest=false;
     ui.exitMenu=true;ui.menuChoice=0;ui.action(DOWN);ui.action(DOWN);ui.action(DOWN);assert(ui.menuChoice==2);ui.action(CONFIRM);assert(!ui.exitMenu&&!ui.quitRequest&&!ui.stopAndQuitRequest);
     ui.exitMenu=true;ui.action(BACK);assert(!ui.exitMenu&&!ui.quitRequest&&!ui.stopAndQuitRequest);
+    // Install update: once a package is saved, the Settings row opens the dialog instead of checking again.
+    // Close NULL_store quits cleanly; Open PS4 Settings is a single request (Application makes the call).
+    ui.settings=true;ui.settingsSelected=SETTING_UPDATE;ui.updateSaved=true;ui.updateAvailable=false;
+    ui.action(CONFIRM);assert(ui.updateInstallDialog&&!ui.updateRequest&&ui.updateInstallChoice==0);
+    ui.action(BACK);assert(!ui.updateInstallDialog&&!ui.quitRequest&&!ui.updateSettingsRequest);
+    ui.action(CONFIRM);ui.action(CONFIRM);assert(ui.quitRequest&&!ui.updateInstallDialog);ui.quitRequest=false;
+    ui.action(CONFIRM);ui.action(DOWN);ui.action(CONFIRM);assert(ui.updateSettingsRequest&&!ui.quitRequest);
+    ui.updateSettingsRequest=false;ui.updateSettingsTried=true;ui.action(CONFIRM);
+    assert(!ui.updateSettingsRequest&&ui.updateInstallDialog&&ui.updateInstallError.find("already opened once")!=std::string::npos);
+    ui.action(DOWN);ui.action(DOWN);ui.action(CONFIRM);assert(!ui.updateInstallDialog&&!ui.quitRequest);
+    ui.updateSaved=false;ui.action(CONFIRM);assert(!ui.updateInstallDialog&&ui.updateRequest);ui.updateRequest=false;
+    ui.updateSaved=true;ui.updateAvailable=true;ui.action(CONFIRM);assert(!ui.updateInstallDialog&&ui.updateRequest);ui.updateRequest=false;
+    ui.updateAvailable=false;ui.updateSettingsTried=false;ui.updateInstallError.clear();ui.settings=false;
     std::cout<<"Catalog parser, round trip, source restriction, settings, search, navigation, sorting and the download queue passed ("<<games.size()<<" games).\n";
 }
