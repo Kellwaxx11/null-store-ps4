@@ -67,6 +67,12 @@ void tr_conn_flush(conn_t *c, int64_t now) {
         if (k > 0) {
             memmove(c->wbuf, c->wbuf + k, c->wlen - k);
             c->wlen -= k;
+            // Do not end ratio-based seeding with unsent blocks in the write queue.
+            if (!c->wlen) {
+                c->sent += c->pending_upload;
+                g_up_bytes += c->pending_upload;
+                c->pending_upload = 0;
+            }
             c->last_send = now;
             continue;
         }
@@ -469,8 +475,12 @@ void tr_conn_read(torrent_t *t, conn_t *c, int64_t now) {
             conn_process(t, c, now);
             if (c->dead || g_halt)
                 break;
-            if (c->state == PS_HANDSHAKE)
+            if (c->state == PS_HANDSHAKE) {
                 stats.hs_fail++;
+                // Closing with unread handshake bytes can surface as a reset instead of EOF.
+                if (e == ECONNRESET && !c->incoming && !c->use_mse && !c->rlen)
+                    c->mse_hint = 1;
+            }
             tr_conn_kill(c, K_FAIL, "recv: " EFMT, EARG(e));
             break;
         }

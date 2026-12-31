@@ -261,6 +261,7 @@ typedef struct {
     size_t rlen, rcap;
     uint8_t *wbuf;
     size_t wlen, wcap;
+    uint64_t pending_upload; // Payload awaiting a complete socket flush.
     uint8_t *bf;
     uint32_t wanted, npeer;
     int peer_choking, am_interested, peer_interested, am_choking, optimistic, request_window;

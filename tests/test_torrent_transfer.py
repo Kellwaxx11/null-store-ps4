@@ -87,7 +87,10 @@ class Transfers(unittest.TestCase):
             self.assertEqual((p/'out/generated-sample/one.bin').read_bytes()+(p/'out/generated-sample/nested/two.bin').read_bytes(),payload)
     def test_pause_resume_and_completed_recheck(self):
         with tempfile.TemporaryDirectory() as d:
-            p=Path(d).resolve();meta,tr,server,payload=self.setup_transfer(p);r=self.run_engine(meta,p/'out',tr,32768);self.assertEqual(r.returncode,2,r.stdout+r.stderr)
+            p=Path(d).resolve();meta,tr,server,payload=self.setup_transfer(p)
+            # Leave time for the pause callback before the local seed sends every block.
+            server.block_delay=.075
+            r=self.run_engine(meta,p/'out',tr,32768);self.assertEqual(r.returncode,2,r.stdout+r.stderr)
             saved=(p/'out/generated-sample.bin').read_bytes()
             # Pieces already complete when the pause arrives are verified and kept too, so more than one piece may be on disk.
             self.assertEqual(saved[:32768],payload[:32768]);self.assertGreaterEqual(len(saved),32768);self.assertLess(len(saved),len(payload));server.requested.clear()

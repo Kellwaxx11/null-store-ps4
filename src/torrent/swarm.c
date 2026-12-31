@@ -97,8 +97,9 @@ static void serve_uploads(torrent_t *t, conn_t *c) {
         }
         tr_wq(c, blk, 13 + r.len);
         free(blk);
-        c->sent += r.len;
-        g_up_bytes += r.len;
+        if (c->dead)
+            break;
+        c->pending_upload += r.len;
         if (opts.up_limit) {
             up_tokens -= r.len;
             break;
