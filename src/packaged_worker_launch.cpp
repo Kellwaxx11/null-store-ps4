@@ -84,23 +84,31 @@ bool portalStartPackagedWorker(std::string& error) {
 
     // The launch is decided once, here (worker_boot_state.h). A worker that answers is resumed, never launched.
     // A worker launched or stopped in this boot is not launched again until the PS4 restarts.
-    long long boot = 0;
+    WorkerBoot::BootReadings clock;
     bool launchedThisBoot = false, exitedThisBoot = false;
     if (!answering) {
         std::string clockError;
-        if (!WorkerBoot::currentBootTime(boot, clockError)) {
+        const long long processAge = static_cast<long long>(sceKernelGetProcessTime() / 1000000ULL);
+        if (!WorkerBoot::readBootClocks(processAge, clock, clockError)) {
             error = "Could not read the PS4 clock, so the worker was not started. Try again.";
             serviceSetupLog(false, "Worker launch refused: %s", clockError.c_str());
             serviceSetupLog(false, "Packaged worker result: %s", error.c_str());
             return false;
         }
-        long long recorded = 0;
-        launchedThisBoot = WorkerBoot::readMarker(root + "/worker-boot-launch.txt", recorded) &&
-                           WorkerBoot::sameBoot(recorded, boot);
-        exitedThisBoot = WorkerBoot::readMarker(root + "/worker-boot-exit.txt", recorded) &&
-                         WorkerBoot::sameBoot(recorded, boot);
-        serviceSetupLog(false, "boot marker check: boot=%lld launched_this_boot=%d exited_this_boot=%d", boot,
-                        launchedThisBoot ? 1 : 0, exitedThisBoot ? 1 : 0);
+        serviceSetupLog(false, "boot clocks: %s", WorkerBoot::describeBootReadings(clock).c_str());
+        WorkerBoot::Marker launchRecord, exitRecord;
+        const bool launchPresent = WorkerBoot::readMarker(root + "/worker-boot-launch.txt", launchRecord);
+        const bool exitPresent = WorkerBoot::readMarker(root + "/worker-boot-exit.txt", exitRecord);
+        const WorkerBoot::MarkerState launchState = WorkerBoot::markerState(launchPresent, launchRecord, clock);
+        const WorkerBoot::MarkerState exitState = WorkerBoot::markerState(exitPresent, exitRecord, clock);
+        // An untrusted clock with a marker fails closed: the marker counts as this boot.
+        launchedThisBoot = launchState == WorkerBoot::MarkerState::ThisBoot ||
+                           launchState == WorkerBoot::MarkerState::Untrusted;
+        exitedThisBoot = exitState == WorkerBoot::MarkerState::ThisBoot ||
+                         exitState == WorkerBoot::MarkerState::Untrusted;
+        serviceSetupLog(false, "boot marker check: boot=%lld trusted=%d launch=%s exit=%s", clock.boot,
+                        clock.trusted ? 1 : 0, WorkerBoot::markerStateName(launchState),
+                        WorkerBoot::markerStateName(exitState));
     }
     const WorkerBoot::StartDecision decision = WorkerBoot::decideStart(answering, launchedThisBoot, exitedThisBoot);
 
@@ -161,14 +169,14 @@ bool portalStartPackagedWorker(std::string& error) {
     }
     // Written and synced before the call, so a crash inside the call still blocks a second launch in this boot.
     std::string markerError;
-    if (!WorkerBoot::writeMarker(root + "/worker-boot-launch.txt", boot, markerError)) {
+    if (!WorkerBoot::writeMarker(root + "/worker-boot-launch.txt", clock, markerError)) {
         unlink(attempt.c_str());
         error = "Could not save the worker start record. Try again.";
         serviceSetupLog(false, "Worker launch skipped: launch marker not written (%s)", markerError.c_str());
         serviceSetupLog(false, "Packaged worker result: %s", error.c_str());
         return false;
     }
-    serviceSetupLog(false, "boot launch marker written: boot=%lld", boot);
+    serviceSetupLog(false, "boot launch marker written: %s", WorkerBoot::describeBootReadings(clock).c_str());
 
     LncAppParam params = {};
     params.size = sizeof params;

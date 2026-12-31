@@ -1,5 +1,5 @@
-// Start decision and boot markers for the packaged worker (src/worker_boot_state.h).
-// Host-only logic: the PS4 clocks are checked on the console, not here.
+// Start decision and boot identity for the packaged worker (src/worker_boot_state.h).
+// Host-only logic: the PS4 clocks are checked on the console, not here. Clock readings are simulated.
 #include "worker_boot_state.h"
 // assert() carries side effects in these tests: keep it live even when a build defines NDEBUG.
 #undef NDEBUG
@@ -11,6 +11,24 @@
 #include <unistd.h>
 
 using namespace WorkerBoot;
+
+namespace {
+
+// A reading taken at `wall` seconds, `uptime` seconds after boot, in a process that is `age` seconds old.
+BootReadings reading(long long wall, long long uptime, long long age) {
+    return bootFromReadings(wall, uptime, uptime, age);
+}
+
+// The marker written by the same boot a little earlier.
+Marker markerFrom(const BootReadings& writer) {
+    Marker marker;
+    marker.boot = writer.boot;
+    marker.uptime = writer.uptime;
+    marker.wall = writer.wall;
+    return marker;
+}
+
+}  // namespace
 
 static void decisionTable() {
     // Answering: always resume, whatever the boot records say.
@@ -37,14 +55,23 @@ static void sameBootWindow() {
 }
 
 static void markerParsing() {
-    long long value = 0;
-    assert(parseMarker("boot=1798729000\n", value) && value == 1798729000);
-    assert(parseMarker("boot=1798729000", value) && value == 1798729000);
-    assert(!parseMarker("", value));
-    assert(!parseMarker("boot=", value));
-    assert(!parseMarker("boot=12x\n", value));
-    assert(!parseMarker("launch=1798729000\n", value));
-    assert(markerText(1798729000) == "boot=1798729000\n");
+    Marker marker;
+    // Full record, one field per line.
+    assert(parseMarker("boot=1798729000\nuptime=500\nwall=1798729500\n", marker));
+    assert(marker.boot == 1798729000 && marker.uptime == 500 && marker.wall == 1798729500);
+    // Older build: boot only. The uptime is unknown (-1).
+    assert(parseMarker("boot=1798729000\n", marker) && marker.boot == 1798729000 && marker.uptime == -1);
+    assert(parseMarker("boot=1798729000", marker) && marker.boot == 1798729000);
+    assert(!parseMarker("", marker));
+    assert(!parseMarker("boot=", marker));
+    assert(!parseMarker("boot=12x\n", marker));
+    assert(!parseMarker("launch=1798729000\n", marker));
+    assert(!parseMarker("uptime=500\n", marker));                    // no boot line
+    assert(!parseMarker("boot=1\nuptime=x\n", marker));
+    assert(!parseMarker("boot=1\nsomething=2\n", marker));
+    // The text written is the text read back.
+    BootReadings written = reading(1798729500, 500, 10);
+    assert(markerText(written) == "boot=1798729000\nuptime=500\nwall=1798729500\n");
 }
 
 static void markerFiles() {
@@ -52,46 +79,92 @@ static void markerFiles() {
     assert(mkdtemp(dir) != nullptr);
     const std::string path = std::string(dir) + "/worker-boot-launch.txt";
     std::string error;
-    long long value = 0;
-    assert(!readMarker(path, value));                     // missing: no record
-    assert(writeMarker(path, 1798729000, error));         // written and synced
-    assert(readMarker(path, value) && value == 1798729000);
-    assert(writeMarker(path, 1798800000, error));         // overwritten, not appended
-    assert(readMarker(path, value) && value == 1798800000);
-    FILE* bad = fopen(path.c_str(), "w");                 // unreadable content: no record
+    Marker marker;
+    assert(!readMarker(path, marker));                                 // missing: no record
+    assert(writeMarker(path, reading(1798729500, 500, 10), error));    // written and synced
+    assert(readMarker(path, marker) && marker.boot == 1798729000 && marker.uptime == 500);
+    assert(writeMarker(path, reading(1798800000, 1200, 10), error));   // overwritten, not appended
+    assert(readMarker(path, marker) && marker.uptime == 1200);
+    FILE* bad = fopen(path.c_str(), "w");                              // unreadable content: no record
     assert(bad);
     fputs("garbage\n", bad);
     fclose(bad);
-    assert(!readMarker(path, value));
+    assert(!readMarker(path, marker));
     unlink(path.c_str());
     rmdir(dir);
 }
 
-static void bootTimeFromClocks() {
-    // Two reads in the same boot agree; a boot time is never zero or negative.
-    long long first = 0, second = 0;
+static void clocksAreRead() {
+    // The real clocks must read without error; the values are only checked for plausibility here.
+    BootReadings now;
     std::string error;
-    assert(currentBootTime(first, error));
-    assert(currentBootTime(second, error));
-    assert(first > 0 && sameBoot(first, second));
+    assert(readBootClocks(0, now, error));
+    assert(now.wall > 0);
+    assert(now.uptime >= 0 && now.monotonic >= 0);
+}
+
+static void sanityRule() {
+    // Uptime counts time since boot, so it cannot be below the process age (a small slack allows rounding).
+    assert(bootFromReadings(1000, 500, 500, 300).trusted);
+    assert(bootFromReadings(1000, 302, 302, 300).trusted);
+    assert(bootFromReadings(1000, 298, 298, 300).trusted);             // within the 2 s slack
+    // Wrong clock: a CPU-time clock stays far below the wall time a process has existed.
+    assert(!bootFromReadings(1000, 9, 9, 140).trusted);
+    assert(!bootFromReadings(1000, 0, 0, 0).trusted);                   // uptime must be positive
+}
+
+static void wallClockStep() {
+    // Marker written 150 s into a boot.
+    const BootReadings writer = reading(1798729500, 500, 100);
+    const Marker marker = markerFrom(writer);
+    // Same boot, 150 s later, clock unchanged: this boot.
+    assert(markerState(true, marker, reading(1798729650, 650, 250)) == MarkerState::ThisBoot);
+    // The wall clock steps forward by 145 s while the uptime keeps counting: the boot estimate moves, so the
+    // marker is read as an earlier boot. This is the residual risk noted in TESTING.md.
+    assert(markerState(true, marker, reading(1798729650 + 145, 650, 250)) == MarkerState::EarlierBoot);
+    // A step inside the 30 s window is absorbed.
+    assert(markerState(true, marker, reading(1798729650 + 25, 650, 250)) == MarkerState::ThisBoot);
+    // The step is backward too.
+    assert(markerState(true, marker, reading(1798729650 - 145, 650, 250)) == MarkerState::EarlierBoot);
+}
+
+static void wrongClock() {
+    const BootReadings writer = reading(1798729500, 500, 100);
+    const Marker marker = markerFrom(writer);
+    // A CPU-time clock reads far below the process age: the marker cannot be placed, so it fails closed.
+    const BootReadings wrong = reading(1798729800, 40, 300);
+    assert(!wrong.trusted);
+    assert(markerState(true, marker, wrong) == MarkerState::Untrusted);
+    // Fail closed: with a marker the launch is refused.
+    assert(decideStart(false, markerState(true, marker, wrong) != MarkerState::Missing, false) ==
+           StartDecision::RefuseUntilReboot);
+    // No marker: nothing to fail closed on, so the first launch goes ahead.
+    assert(markerState(false, marker, wrong) == MarkerState::Missing);
+    assert(decideStart(false, false, false) == StartDecision::Launch);
 }
 
 static void rebootScenario() {
-    // The record written before the call blocks a second launch in the same boot only.
-    char dir[] = "/tmp/nsw-reboot-XXXXXX";
-    assert(mkdtemp(dir) != nullptr);
-    const std::string launch = std::string(dir) + "/worker-boot-launch.txt";
-    std::string error;
-    const long long bootA = 1798729000;
-    assert(writeMarker(launch, bootA, error));
-    long long recorded = 0;
-    assert(readMarker(launch, recorded));
-    const bool sameBootA = sameBoot(recorded, bootA);
-    assert(decideStart(false, sameBootA, false) == StartDecision::RefuseUntilReboot);
-    const long long bootB = bootA + 86400;                // after a reboot the boot time moves
-    assert(decideStart(false, sameBoot(recorded, bootB), false) == StartDecision::Launch);
-    unlink(launch.c_str());
-    rmdir(dir);
+    // The marker is written 500 s into the first boot.
+    const BootReadings writer = reading(1798729500, 500, 100);
+    const Marker marker = markerFrom(writer);
+    // A reboot: the uptime restarts, so the new uptime (50 s) is below the marker's uptime (500 s).
+    const BootReadings afterReboot = reading(1798729500 + 86400, 50, 40);
+    assert(afterReboot.trusted);
+    assert(markerState(true, marker, afterReboot) == MarkerState::EarlierBoot);
+    assert(decideStart(false, false, false) == StartDecision::Launch);
+    // The refusal does not persist across the reboot, even when the new uptime climbs past the old one.
+    const BootReadings later = reading(1798729500 + 86400 + 900, 600, 500);
+    assert(later.trusted);
+    assert(markerState(true, marker, later) == MarkerState::EarlierBoot);
+}
+
+static void oldFormatMarker() {
+    // An older build wrote the boot time alone (uptime -1). It is compared by boot time only.
+    Marker old;
+    old.boot = 1798729000;
+    old.uptime = -1;
+    assert(markerState(true, old, reading(1798729650, 650, 250)) == MarkerState::ThisBoot);
+    assert(markerState(true, old, reading(1798800000, 100, 50)) == MarkerState::EarlierBoot);
 }
 
 int main() {
@@ -99,8 +172,12 @@ int main() {
     sameBootWindow();
     markerParsing();
     markerFiles();
-    bootTimeFromClocks();
+    clocksAreRead();
+    sanityRule();
+    wallClockStep();
+    wrongClock();
     rebootScenario();
+    oldFormatMarker();
     std::puts("test_worker_start_decision: all checks passed");
     return 0;
 }

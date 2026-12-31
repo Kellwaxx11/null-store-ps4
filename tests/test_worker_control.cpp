@@ -109,11 +109,13 @@ void pauseResumeExit() {
     assert(queueLockFree(server.root));                   // the queue lock is released
 
     // The exit marker holds the current boot time.
-    long long recorded = 0, now = 0;
+    WorkerBoot::Marker recorded;
+    WorkerBoot::BootReadings now;
     std::string error;
     assert(WorkerBoot::readMarker(server.root + "/worker-boot-exit.txt", recorded));
-    assert(WorkerBoot::currentBootTime(now, error));
-    assert(WorkerBoot::sameBoot(recorded, now));
+    assert(WorkerBoot::readBootClocks(0, now, error));
+    assert(WorkerBoot::sameBoot(recorded.boot, now.boot));
+    assert(recorded.uptime >= 0);                         // this build records the uptime at exit
     unlink((server.root + "/worker-boot-exit.txt").c_str());
     unlink((server.root + "/queue-owner.lock").c_str());
     rmdir(server.root.c_str());
@@ -129,7 +131,7 @@ void legacyStopEndsLoop() {
     assert(command(server.port, PortalIPC::STOP));
     assert(finished(server));
     assert(server.result == 0);
-    long long recorded = 0;
+    WorkerBoot::Marker recorded;
     assert(WorkerBoot::readMarker(server.root + "/worker-boot-exit.txt", recorded));
     unlink((server.root + "/worker-boot-exit.txt").c_str());
     unlink((server.root + "/queue-owner.lock").c_str());

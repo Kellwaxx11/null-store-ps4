@@ -36,7 +36,7 @@ Include your PS4 firmware and HEN version, the steps you tried, and the exact me
 | Problem | Log |
 | --- | --- |
 | Torrent stays on connecting or fails | `torrent.log` |
-| Background Service cannot start | `service-setup.log` and `service.log`. Also `worker-boot-launch.txt` and `worker-boot-exit.txt` in `/data/null-store/`, which hold the boot time of the last launch and the last exit. |
+| Background Service cannot start | `service-setup.log` and `service.log`. Look for `boot clocks:` lines: they give wall time, clock 5 (uptime, used for the boot time), clock 4 (monotonic, for comparison), and process age. The clock 5 reading is unverified on the console. If `trusted=0`, the store refuses Start while a boot marker exists. Also `worker-boot-launch.txt` and `worker-boot-exit.txt` in `/data/null-store/`, which hold the boot time, uptime, and wall time of the last launch and the last exit. |
 | Black screen when opening the store or a game | `app.log`. Record the console clock time and whether the PS button responds. |
 | Trailer fails to play | `app.log` records the startup buffer, time spent waiting for a refill, and the number of stalls. |
 | PKG installation fails | `installer.log` or `installer-<uid>.log` |

@@ -10,6 +10,9 @@
 #include "service_log.h"
 #include "worker_boot_state.h"
 #include "sources.h"
+#ifndef PORTAL_HOST
+#include <orbis/libkernel.h>
+#endif
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <sys/socket.h>
@@ -31,10 +34,19 @@ enum AfterReply {NO_ACTION=0,AFTER_PAUSE,AFTER_RESUME,AFTER_EXIT};
 
 // Written at every exit of the worker, after the queue lock is released. The store reads it to refuse another
 // launch in the same boot (worker_boot_state.h).
+// Seconds since this process started. The boot clock check compares it with the uptime (worker_boot_state.h).
+static long long processAgeSeconds(){
+#ifdef PORTAL_HOST
+    return 0;
+#else
+    return static_cast<long long>(sceKernelGetProcessTime()/1000000ULL);
+#endif
+}
 static void recordWorkerExit(const std::string&root,const char*reason){
-    long long boot=0;std::string error;
-    if(!WorkerBoot::currentBootTime(boot,error)){SERVICE_LOG("server: exit marker skipped (%s): %s",reason,error.c_str());SERVICE_LOG_SYNC();return;}
-    if(WorkerBoot::writeMarker(root+"/worker-boot-exit.txt",boot,error))SERVICE_LOG("server: exit marker written (%s) boot=%lld",reason,boot);
+    WorkerBoot::BootReadings clock;std::string error;
+    if(!WorkerBoot::readBootClocks(processAgeSeconds(),clock,error)){SERVICE_LOG("server: exit marker skipped (%s): %s",reason,error.c_str());SERVICE_LOG_SYNC();return;}
+    SERVICE_LOG("server: boot clocks at exit (%s): %s",reason,WorkerBoot::describeBootReadings(clock).c_str());
+    if(WorkerBoot::writeMarker(root+"/worker-boot-exit.txt",clock,error))SERVICE_LOG("server: exit marker written (%s): %s",reason,WorkerBoot::describeBootReadings(clock).c_str());
     else SERVICE_LOG("server: exit marker write failed (%s): %s",reason,error.c_str());
     SERVICE_LOG_SYNC();
 }
@@ -44,6 +56,7 @@ int runPortalService(const std::string&root,DownloadFetch fetch,int port){
     using namespace PortalIPC;
     errno=0;int made=mkdir(root.c_str(),0777);int mkdirError=errno;
     SERVICE_LOG("server: mkdir root=%s => %d errno=%d",root.c_str(),made,mkdirError);
+    {std::string clockError;WorkerBoot::BootReadings startClock;if(WorkerBoot::readBootClocks(processAgeSeconds(),startClock,clockError))SERVICE_LOG("server: boot clocks at start: %s",WorkerBoot::describeBootReadings(startClock).c_str());else SERVICE_LOG("server: boot clocks at start unavailable: %s",clockError.c_str());SERVICE_LOG_SYNC();}
 
     errno=0;int ownership=open((root+"/queue-owner.lock").c_str(),O_RDWR|O_CREAT|O_NOFOLLOW|O_NONBLOCK,0666);int openError=errno;
     SERVICE_LOG("server: open queue lock => fd=%d errno=%d",ownership,openError);
