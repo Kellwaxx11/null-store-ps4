@@ -1,6 +1,8 @@
 // Start decision and boot markers for the packaged worker (src/worker_boot_state.h).
 // Host-only logic: the PS4 clocks are checked on the console, not here.
 #include "worker_boot_state.h"
+// assert() carries side effects in these tests: keep it live even when a build defines NDEBUG.
+#undef NDEBUG
 #include <cassert>
 #include <cstdio>
 #include <cstdlib>

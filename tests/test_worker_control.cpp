@@ -5,6 +5,8 @@
 #include "service_protocol.h"
 #include "worker_boot_state.h"
 #include <atomic>
+// assert() carries side effects in these tests: keep it live even when a build defines NDEBUG.
+#undef NDEBUG
 #include <cassert>
 #include <cstdio>
 #include <cstdlib>

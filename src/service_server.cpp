@@ -129,7 +129,10 @@ int runPortalService(const std::string&root,DownloadFetch fetch,int port){
             // The reply has gone out; only now does the worker act on the command (Itemzflow shuts down the same way).
             if(afterReply==AFTER_PAUSE){manager.pauseWorker();SERVICE_LOG("server: PAUSE: downloads paused; process, listener and heartbeat kept");SERVICE_LOG_SYNC();}
             else if(afterReply==AFTER_RESUME){manager.resumeWorker();SERVICE_LOG("server: RESUME: downloads resumed");SERVICE_LOG_SYNC();}
-            else if(afterReply==AFTER_EXIT){manager.pauseWorker();exitRequested=true;serviceQuit=1;SERVICE_LOG("server: EXIT: downloads paused; closing listener");SERVICE_LOG_SYNC();}
+            else if(afterReply==AFTER_EXIT){
+                // Pause stops every running transfer and keeps it on the list; the requeue saves those jobs as Queued,
+                // so the next start runs them. No job starts again during shutdown.
+                manager.pauseWorker();manager.requeueWorkerPausedForExit();exitRequested=true;serviceQuit=1;SERVICE_LOG("server: EXIT: downloads paused and saved as queued; closing listener");SERVICE_LOG_SYNC();}
         }
         SERVICE_LOG("server: stopping download manager");
         close(server);

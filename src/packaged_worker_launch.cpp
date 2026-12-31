@@ -182,11 +182,13 @@ bool portalStartPackagedWorker(std::string& error) {
     serviceSetupLog(false, "sceLncUtilLaunchApp returned raw=0x%08X after %llu us", static_cast<unsigned>(result),
                     static_cast<unsigned long long>(sceKernelGetProcessTime() - launchBegin));
     serviceSetupLog(false, "Packaged worker launch => 0x%08X", static_cast<unsigned>(result));
-    if (result < 0 && !portalWorkerRunning()) {
-        // The start record goes at once, so it cannot block the next Start for 120 s. The boot launch record stays:
-        // the next Start in this boot is refused, and the message says to restart the PS4.
+    if (result < 0) {
+        // Any negative return: the start record goes at once, so it cannot block the next Start for 120 s.
         if (unlink(attempt.c_str()) != 0 && errno != ENOENT)
             serviceSetupLog(false, "Could not remove the worker start record: errno=%d", errno);
+    }
+    if (result < 0 && !portalWorkerRunning()) {
+        // The boot launch record stays: the next Start in this boot is refused, and the message says to restart the PS4.
         char code[16];
         snprintf(code, sizeof code, "0x%08X", static_cast<unsigned>(result));
         error = std::string("PS4 could not launch Download Worker (") + code + "). Restart the PS4 before trying again.";
