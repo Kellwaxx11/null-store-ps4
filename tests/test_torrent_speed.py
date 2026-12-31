@@ -2,6 +2,7 @@
 import hashlib
 import os
 from pathlib import Path
+import re
 import socket
 import socketserver
 import struct
@@ -12,6 +13,7 @@ import time
 import unittest
 from test_torrent_transfer import ROOT, enc, exact
 
+MB = 1024 * 1024
 PAYLOAD = bytes((i * 7 + i // 31) % 256 for i in range(1024 * 1024))
 
 
@@ -91,3 +93,114 @@ class Speed(unittest.TestCase):
                                         env=env, capture_output=True, text=True, timeout=8)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertIn('Rate before first verified piece:', result.stdout)
+
+
+class SteadyPeer(socketserver.BaseRequestHandler):
+    """Serves each request at once, notes when it arrived, or takes requests and never answers them."""
+    def handle(self):
+        s, server = self.request, self.server
+        try:
+            s.settimeout(60)
+            hs = exact(s, 68)
+            if hs[28:48] != server.info_hash:
+                return
+            s.sendall(hs[:48] + server.peer_id)
+            bits = b'\xff' * ((server.count + 7) // 8)
+            s.sendall(struct.pack('>IB', len(bits) + 1, 5) + bits + struct.pack('>IB', 1, 1))
+            while True:
+                size = struct.unpack('>I', exact(s, 4))[0]
+                msg = exact(s, size)
+                if not msg or msg[0] != 6:
+                    continue
+                server.arrivals.append(time.monotonic())
+                if server.mute:
+                    continue
+                piece, offset, length = struct.unpack('>III', msg[1:13])
+                start = piece * server.plen + offset
+                time.sleep(server.delay)
+                s.sendall(struct.pack('>IBII', length + 9, 7, piece, offset) + server.payload[start:start + length])
+        except (EOFError, OSError):
+            pass
+
+
+def longest_gap(peer):
+    return max(b - a for a, b in zip(peer.arrivals, peer.arrivals[1:]))
+
+
+class Waiting(unittest.TestCase):
+    """One slow part, a drive or a peer, must not hold up the rest of the transfer."""
+    def fixture(self, folder, payload, plen, peers):
+        info = {'name': 'steady.bin', 'length': len(payload), 'piece length': plen, 'private': 1,
+                'pieces': b''.join(hashlib.sha1(payload[i:i + plen]).digest()
+                                   for i in range(0, len(payload), plen))}
+        servers, compact = [], b''
+        for number, (delay, mute) in enumerate(peers):
+            server = PeerServer(('127.0.0.1', 0), SteadyPeer)
+            server.info_hash, server.peer_id = hashlib.sha1(enc(info)).digest(), b'-STEAD%d-123456789012' % number
+            server.payload, server.plen, server.count = payload, plen, (len(payload) + plen - 1) // plen
+            server.delay, server.mute, server.arrivals = delay, mute, []
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            self.addCleanup(server.server_close)
+            self.addCleanup(server.shutdown)
+            servers.append(server)
+            compact += socket.inet_aton('127.0.0.1') + struct.pack('>H', server.server_address[1])
+        meta, tracker = folder / 'sample.torrent', folder / 'tracker'
+        meta.write_bytes(enc({'announce': 'http://127.0.0.1:1/announce', 'info': info}))
+        tracker.write_bytes(enc({'interval': 1800, 'peers': compact}))
+        return meta, tracker, servers
+
+    def run_driver(self, folder, meta, tracker, timeout, **env):
+        return subprocess.run([str(ROOT / 'build/torrent_driver'), str(meta), str(folder / 'out'), str(tracker), '0'],
+                              env=dict(os.environ, PORTAL_TORRENT_LOG='1', **env), capture_output=True, text=True,
+                              timeout=timeout)
+
+    def test_a_slow_flush_does_not_stop_the_transfer(self):
+        with tempfile.TemporaryDirectory() as folder:
+            p = Path(folder).resolve()
+            payload = PAYLOAD * 4
+            meta, tracker, (peer,) = self.fixture(p, payload, 262144, [(.01, False)])
+            result = self.run_driver(p, meta, tracker, 40, PORTAL_TEST_FSYNC_MS='800')
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual((p / 'out/steady.bin').read_bytes(), payload)
+            self.assertLess(longest_gap(peer), .7, result.stderr)
+            # The save ran while blocks kept arriving, not only before and after the transfer.
+            saves = re.findall(r'Resume saved: (\d+) verified pieces, (\d+) partial blocks', result.stderr)
+            self.assertTrue([1 for pieces, blocks in saves if int(pieces) < 16 and int(pieces) + int(blocks)], result.stderr)
+
+    def test_a_slow_flush_does_not_stop_a_download_of_the_store(self):
+        with tempfile.TemporaryDirectory() as folder:
+            p = Path(folder).resolve()
+            payload = PAYLOAD * 4
+            meta, tracker, (peer,) = self.fixture(p, payload, 262144, [(.01, False)])
+            result = subprocess.run([str(ROOT / 'build/queue_driver'), str(p / 'app'), str(meta), str(tracker), 'finish'],
+                                    env=dict(os.environ, PORTAL_TORRENT_LOG='1', PORTAL_TEST_FSYNC_MS='800'),
+                                    capture_output=True, text=True, timeout=40)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertLess(longest_gap(peer), .7, result.stderr)
+
+    def test_a_peer_that_sends_nothing_does_not_hold_the_full_window(self):
+        with tempfile.TemporaryDirectory() as folder:
+            p = Path(folder).resolve()
+            payload = PAYLOAD * 18
+            # Pieces this large leave room for one at a time, so the blocks the silent peer holds stop everything.
+            meta, tracker, (fast, mute) = self.fixture(p, payload, 9 * MB, [(.002, False), (0, True)])
+            started = time.monotonic()
+            result = self.run_driver(p, meta, tracker, 90)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(hashlib.sha1((p / 'out/steady.bin').read_bytes()).digest(), hashlib.sha1(payload).digest())
+            self.assertGreater(len(mute.arrivals), 0)
+            self.assertLess(time.monotonic() - started, 18, result.stderr)
+            # Only what the silent peer held is asked for twice.
+            self.assertLess(len(fast.arrivals), len(payload) // 16384 + 64)
+
+    def test_the_size_grows_inside_a_piece_and_is_whole_only_at_the_end(self):
+        with tempfile.TemporaryDirectory() as folder:
+            p = Path(folder).resolve()
+            meta, tracker, _ = self.fixture(p, PAYLOAD, MB, [(.03, False)])
+            result = self.run_driver(p, meta, tracker, 20, PORTAL_TORRENT_SIZE_LOG='1')
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            sizes = [int(line[5:].split('/')[0]) for line in result.stderr.splitlines() if line.startswith('size=')]
+            self.assertGreaterEqual(len({size for size in sizes if 0 < size < MB}), 2, sizes)
+            self.assertEqual(sizes, sorted(sizes))
+            verified = result.stderr.index('Piece 0 ok')
+            self.assertNotIn('size=%d/' % MB, result.stderr[:verified])

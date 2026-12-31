@@ -7,6 +7,7 @@
 /* All network calls and torrent transfers happen off the UI thread. */
 typedef bool (*DownloadFetch)(const std::string&,std::string&,size_t,const std::string&);
 struct DebridNet;
+namespace ns { struct TorrentSettings; }
 class DownloadManager {
     struct WorkerContext {
         DownloadManager* manager=0;
@@ -21,9 +22,10 @@ class DownloadManager {
     };
     static const int MAX_PARALLEL_DOWNLOADS=99;
     int activeLimit=2;
-    double limitReadAt=0;
+    double settingsReadAt=0;
+    bool uploads=true;
     bool spawnWorkerLocked();
-    void refreshLimitLocked();
+    void applySettingsLocked(const ns::TorrentSettings&);
     static void completed(void*);
     static void checked(void*,uint64_t,uint64_t);
     static void seeding(void*,uint64_t,uint64_t);

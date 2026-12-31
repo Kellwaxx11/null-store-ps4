@@ -5,6 +5,10 @@
 #include "../src/catalog.h"
 #include "../src/json_lite.h"
 
+#include <thread>
+#include <cstdlib>
+#include <chrono>
+#include <atomic>
 #include <cassert>
 #include <cstdio>
 #include <cstring>
@@ -357,6 +361,36 @@ int main()
         assert(readFile(dir + "/big.pkg.parts").empty());
         assert(s.done == big.size());
         if (!ignore) {
+            // Saving the finished parts must not hold up the connections that still receive data.
+            static std::atomic<long> longest;
+            longest = 0;
+            DebridNet paced = net;
+            paced.download = [](const std::string& url, uint64_t offset, uint64_t last,
+                                const std::function<bool(uint64_t, uint64_t)>& begin,
+                                const std::function<bool(const unsigned char*, size_t)>& write,
+                                const std::function<bool()>&, std::string&) {
+                const std::string& data = script->files.at(url);
+                if (!begin(offset, data.size())) return false;
+                const size_t step = 1024 * 1024;
+                for (size_t at = offset; at < last; at += step) {
+                    // The last part is short, so its checkpoint is written while the others go on.
+                    std::this_thread::sleep_for(std::chrono::milliseconds(offset ? 40 : 60));
+                    const auto started = std::chrono::steady_clock::now();
+                    if (!write(reinterpret_cast<const unsigned char*>(data.data() + at),
+                               std::min<size_t>(step, last - at))) return false;
+                    const long took = std::chrono::duration_cast<std::chrono::milliseconds>(
+                        std::chrono::steady_clock::now() - started).count();
+                    if (took > longest) longest = took;
+                }
+                return true;
+            };
+            remove((dir + "/big.pkg").c_str());
+            setenv("PORTAL_TEST_FSYNC_MS", "700", 1);
+            assert(debridRun(paced, debridConfig("build/debrid-test"), large, "build/debrid-test/state", dir, &cb) == 0);
+            unsetenv("PORTAL_TEST_FSYNC_MS");
+            assert(readFile(dir + "/big.pkg") == big && readFile(dir + "/big.pkg.parts").empty());
+            assert(longest < 350);
+
             // Reproduce the old console's oversized file and empty legacy bitmap.
             // A correct prefix needs no CDN request, even for the final short range.
             const std::string bigPath = dir + "/big.pkg";

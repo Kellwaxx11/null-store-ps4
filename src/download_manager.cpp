@@ -100,6 +100,7 @@ static bool removeDownloadFiles(const std::string& root, int id, const std::stri
 DownloadManager::DownloadManager(std::string p,DownloadFetch f,const DebridNet* net):root(p),fetch(f),debridNet(net?net:debridNetwork()){pthread_mutex_init(&mutex,0);pthread_cond_init(&changed,0);mkdir(root.c_str(),0777);mkdir((root+"/torrents").c_str(),0777);mkdir((root+"/downloads").c_str(),0777);
     int permissionError=repairSharedDownloadQueue(root);
     downloadQueue::load(root, jobs, nextId, loadError);
+    uploads = ns::torrentOptions(ns::loadTorrentSettings(root)).upload != 0;
 #ifndef PORTAL_HOST
     portalNetworkTrace("shared queue load: uid=%d jobs=%zu permission_errno=%d error=%s", getuid(), jobs.size(), permissionError, loadError.c_str());
 #else
@@ -146,7 +147,7 @@ bool DownloadManager::start() {
     saveStarted=true;
     pthread_mutex_lock(&mutex);
     activeLimit=ns::loadTorrentSettings(root).activeDownloads();
-    limitReadAt=secondsNow();
+    settingsReadAt=secondsNow();
     while (workerCount<activeLimit && spawnWorkerLocked()) {}
     activeLimit=workerCount;
     const bool ready=workerCount>0;
@@ -461,7 +462,7 @@ void DownloadManager::setPausedLocked(DownloadRow& job,bool pause) {
             job.peers=0;
         } else if (savedDebridDownload(metadataPath(root,job.id))) {
             job.phase="Debrid downloads are not seeded.";
-        } else if (!ns::torrentOptions(ns::loadTorrentSettings(root)).upload) {
+        } else if (!uploads) {
             job.phase="Uploads are off in the torrent client settings.";
         } else if (job.seed) {
             return;
@@ -563,13 +564,13 @@ bool DownloadManager::spawnWorkerLocked() {
     ++workerCount;
     return true;
 }
-void DownloadManager::refreshLimitLocked() {
-    double now = secondsNow();
-    if (quitting || now - limitReadAt < 2)
-        return;
-    limitReadAt = now;
-    int wanted = ns::loadTorrentSettings(root).activeDownloads();
-    if (wanted == activeLimit)
+// Settings changed in the store apply to a running queue. Their file is read without the lock: on a busy
+// drive that takes seconds, and transfers and the screen need the lock all the time.
+void DownloadManager::applySettingsLocked(const ns::TorrentSettings &settings) {
+    uploads = ns::torrentOptions(settings).upload != 0;
+    settingsReadAt = secondsNow();
+    const int wanted = settings.activeDownloads();
+    if (quitting || wanted == activeLimit)
         return;
     activeLimit = wanted;
     while (workerCount < activeLimit && spawnWorkerLocked()) {
@@ -584,7 +585,6 @@ int DownloadManager::stopped(void *p) {
     auto *m = w->manager;
     MutexLock lock(m->mutex);
     auto *j = m->findLocked(w->jobId);
-    m->refreshLimitLocked();
     bool stop;
     if (w->seeding) { // the download is complete and the files are shared: stop when the job goes away, the
                       // app quits or another download is waiting for a worker
@@ -782,7 +782,18 @@ void DownloadManager::cleanupLoop() {
             break;
         }
         if (!id) {
-            pthread_cond_wait(&changed,&mutex);
+            const double due=settingsReadAt+2-secondsNow();
+            if (due<=0 || due>2) {
+                pthread_mutex_unlock(&mutex);
+                const auto settings=ns::loadTorrentSettings(root);
+                pthread_mutex_lock(&mutex);
+                applySettingsLocked(settings);
+                continue;
+            }
+            struct timespec until;
+            clock_gettime(CLOCK_REALTIME,&until);
+            until.tv_sec+=2;
+            pthread_cond_timedwait(&changed,&mutex,&until);
             continue;
         }
         pthread_mutex_unlock(&mutex);
@@ -830,7 +841,6 @@ void DownloadManager::loop(WorkerContext*worker){for(;;){
         if (worker==&verifyContext) {
             if ((j=nextVerifyLocked())) break;
         } else {
-            refreshLimitLocked();
             if (worker->index<activeLimit) {
                 if ((j=nextQueuedLocked())) break;
                 if ((seed=(j=nextSeedLocked()))) break;

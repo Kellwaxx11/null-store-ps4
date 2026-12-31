@@ -5,6 +5,9 @@
 #include <cassert>
 #include <atomic>
 #include <ctime>
+#include <thread>
+#include <fcntl.h>
+#include <chrono>
 #include <filesystem>
 #include <unistd.h>
 #include <sys/stat.h>
@@ -45,6 +48,45 @@ static bool blockedFetch(const std::string& url, std::string&, size_t, const std
     while (!releaseFetches) delay(5);
     --blockedFetches;
     return false;
+}
+
+// Reading the settings can take seconds on a busy drive. A named pipe without a writer stands in for it.
+static void checkSettingsReadWithoutLock() {
+    char scratch[]="/tmp/nullstore-settings-XXXXXX";
+    assert(mkdtemp(scratch));
+    const std::string root=fs::canonical(scratch).string(), settings=root+"/torrent.txt";
+    std::vector<DownloadRow> rows;
+    {
+        DownloadManager manager(root,blockedFetch);
+        assert(manager.start());
+        assert(mkfifo(settings.c_str(),0600)==0);
+        std::atomic<long> longest{0};
+        for (int i=0; i<60; ++i) {
+            uint64_t stamp=0;
+            const auto started=std::chrono::steady_clock::now();
+            std::atomic<bool> returned{false};
+            std::thread rescue([&]{ // lets a blocked snapshot() return, so that the test fails instead of hanging
+                for (int j=0; j<100 && !returned; ++j) delay(10);
+                if (returned) return;
+                const int fd=open(settings.c_str(),O_WRONLY|O_NONBLOCK);
+                if (fd>=0) close(fd);
+            });
+            manager.snapshot(stamp,rows);
+            returned=true;
+            rescue.join();
+            const long took=std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now()-started).count();
+            if (took>longest) longest=took;
+            delay(40);
+        }
+        assert(longest<500);
+        // The reader must have been at it: a writer finds the other end open.
+        const int fd=open(settings.c_str(),O_WRONLY|O_NONBLOCK);
+        assert(fd>=0);
+        close(fd);
+        assert(unlink(settings.c_str())==0);
+    }
+    fs::remove_all(root);
 }
 
 static void checkDeletionWhileBusy() {
@@ -162,7 +204,7 @@ static void checkDeletionWhileBusy() {
     fs::remove_all(root);
 }
 
-int main(){replaceSources({});registerTestSource("one","https://example.org");registerTestSource("two","https://games2.example.org");auto links=parseDownloadLinks(fixedPage(),1);assert(links.size()==1);assert(links[0].url=="https://example.org/files/fixed.torrent");assert(links[0].title=="Sugar Rush Rescue.torrent");assert(parseDownloadLinks("<a class='dl__btn' href='https://evil.example/file.torrent'>No</a>",1).empty());
+int main(){checkSettingsReadWithoutLock();replaceSources({});registerTestSource("one","https://example.org");registerTestSource("two","https://games2.example.org");auto links=parseDownloadLinks(fixedPage(),1);assert(links.size()==1);assert(links[0].url=="https://example.org/files/fixed.torrent");assert(links[0].title=="Sugar Rush Rescue.torrent");assert(parseDownloadLinks("<a class='dl__btn' href='https://evil.example/file.torrent'>No</a>",1).empty());
     auto several=parseDownloadLinks("<div class='dl__title'>One</div><a class='dl__btn' href='/index.php?do=download&amp;id=1'>Get</a><div class='dl__title'>Two</div><a href='/uploads/two.torrent'>Get</a>",1);assert(several.size()==2&&several[0].url.find("&id=1")!=std::string::npos&&several[1].url.find("two.torrent")!=std::string::npos);
     char dir[]="/tmp/portal-download-tests-XXXXXX";assert(mkdtemp(dir));std::string root=dir;Game g;g.id=773;g.title="Generated catalog fixture";g.url="https://example.org/773-sugar-rush-rescue.html";uint64_t stamp=0;std::vector<DownloadRow>jobs;std::string why;
     {DownloadManager m(root,fetch);assert(m.enqueue(g,links[0],why));assert(!m.enqueue(g,links[0],why));assert(m.snapshot(stamp,jobs)&&jobs.size()==1);m.remove(jobs[0].id);assert(m.snapshot(stamp,jobs)&&jobs.empty());assert(m.enqueue(g,links[0],why));assert(m.snapshot(stamp,jobs)&&jobs.size()==1&&jobs[0].id==1);m.toggle(jobs[0].id);assert(m.snapshot(stamp,jobs)&&jobs[0].state==DownloadState::Paused);}

@@ -281,6 +281,7 @@ typedef struct {
 typedef struct {
     uint32_t idx, len, nblocks, ngot;
     uint8_t *buf, *got, *rq, *saved;
+    uint8_t (*sum)[20]; // hash of each saved block, so a checkpoint does not read it again
     int *from;
     uint8_t verifying; // handed to the hasher thread; its buffer is read-only until the result is collected
 } active_t;
@@ -319,8 +320,11 @@ struct resume_state {
     uint32_t nblocks, npeers;
     resume_peer peers[RESUME_PEERS];
     int valid, first_piece_saved, warned;
-    int64_t save_at;
+    int64_t save_at, saved_at;
+    uint64_t saved_blocks; // stats.blocks and g_nhave at the last good save: nothing new arrived while they are the same
+    uint32_t saved_have;
 };
+typedef struct checkpoint checkpoint_t;
 
 #define LOG tr_log
 
@@ -339,7 +343,12 @@ void tr_bfree(B *b);
 B *tr_bget(B *d, const char *key);
 B *tr_bparse(const uint8_t **p, const uint8_t *end, int depth);
 int tr_checkpoint_restore(torrent_t *t);
-int tr_checkpoint_save(torrent_t *t, int force);
+// checkpoint.c: take() and apply() belong to the network thread, store() does all the disk work on any thread.
+void tr_checkpoint_save(torrent_t *t);
+void tr_checkpoint_request(torrent_t *t, int64_t now);
+checkpoint_t *tr_checkpoint_take(torrent_t *t);
+void tr_checkpoint_store(torrent_t *t, checkpoint_t *cp);
+void tr_checkpoint_apply(torrent_t *t, checkpoint_t *cp, int stored);
 int tr_ci_eq(const char *a, const char *b, size_t n);
 int tr_component(char *out, size_t cap, B *b);
 void tr_conn_close(torrent_t *t, conn_t *c, int64_t now);
@@ -388,7 +397,8 @@ void tr_req_drop(conn_t *c, int i, int cancel);
 int tr_resolve(const char *host, uint32_t *ip, int rid);
 void tr_resume_free(resume_state *r);
 void tr_resume_init(torrent_t *t, const char *metainfo);
-int tr_resume_publish(torrent_t *t, const resume_block *blocks, uint32_t nb, const resume_peer *peers, uint32_t np);
+int tr_resume_publish(torrent_t *t, const uint8_t *have, const resume_block *blocks, uint32_t nb,
+                      const resume_peer *peers, uint32_t np);
 void tr_send_handshake(conn_t *c);
 int tr_send_wait(int fd, const void *b, size_t n, int timeout_ms);
 void tr_session_bind(torrent_session *s);
@@ -429,6 +439,8 @@ void tr_piece_result(torrent_t *t, int a, int status, int err, int64_t now);
 int tr_hasher_start(torrent_t *t);
 int tr_hasher_submit(torrent_t *t, int a);
 int tr_hasher_pending(void);
+int tr_hasher_save(checkpoint_t *cp);
+int tr_hasher_saving(void);
 void tr_hasher_collect(torrent_t *t, int64_t now);
 void tr_hasher_stop(torrent_t *t, int64_t now);
 

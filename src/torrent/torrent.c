@@ -11,7 +11,7 @@ int tr_finish_files(torrent_t *t) {
             return -1;
         }
     }
-    tr_checkpoint_save(t, 1);
+    tr_checkpoint_save(t);
     return 0;
 }
 

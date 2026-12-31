@@ -40,7 +40,11 @@ build/torrent_host/%.o: src/torrent/%.c $(TORRENT_HOST_DEPS)
 build/libtorrent_host.a: $(TORRENT_HOST_OBJS)
 	rm -f $@
 	$(HOST_AR) rcs $@ $^
-build/torrent_driver: tests/torrent_driver.c build/libtorrent_host.a
+# Flushes as slow as on a busy console drive, for the transfer tests.
+build/slow_disk.o: tests/slow_disk.c
+	@mkdir -p build
+	$(HOST_CC) -std=c11 -O1 -g -c $< -o $@
+build/torrent_driver: tests/torrent_driver.c build/slow_disk.o build/libtorrent_host.a
 	$(HOST_CC) -D_DEFAULT_SOURCE -std=c11 -O1 -g -fsanitize=address,undefined $^ -lpthread -o $@
 build/test_torrent_unit: tests/test_torrent_unit.c build/libtorrent_host.a $(TORRENT_HOST_DEPS)
 	$(HOST_CC) -D_DEFAULT_SOURCE -D_POSIX_C_SOURCE=200809L -std=c11 -O1 -g -fsanitize=address,undefined $< build/libtorrent_host.a -lpthread -o $@
@@ -51,8 +55,8 @@ build/test_torrent_socket: tests/test_torrent_socket.c src/torrent/net.c build/l
 DOWNLOAD_HEADERS := src/download_manager.h src/download_model.h src/download_queue.h src/queue_store.h src/debrid.h src/torrent.h src/thread_start.h src/service_protocol.h
 build/test_download_manager: tests/test_download_manager.cpp src/download_manager.cpp src/download_manager.h src/download_model.h src/queue_store.h $(DOWNLOAD_HEADERS) build/libtorrent_host.a
 	$(HOST_CXX) -DPORTAL_HOST -std=c++17 -O1 -g -fsanitize=address,undefined tests/test_download_manager.cpp src/download_manager.cpp src/debrid.cpp build/libtorrent_host.a -lpthread -o $@
-build/queue_driver: tests/queue_driver.cpp src/download_manager.cpp src/download_manager.h src/queue_store.h $(DOWNLOAD_HEADERS) build/libtorrent_host.a
-	$(HOST_CXX) -DPORTAL_HOST -std=c++17 -O1 -g -fsanitize=address,undefined tests/queue_driver.cpp src/download_manager.cpp src/debrid.cpp build/libtorrent_host.a -lpthread -o $@
+build/queue_driver: tests/queue_driver.cpp src/download_manager.cpp src/download_manager.h src/queue_store.h $(DOWNLOAD_HEADERS) build/slow_disk.o build/libtorrent_host.a
+	$(HOST_CXX) -DPORTAL_HOST -std=c++17 -O1 -g -fsanitize=address,undefined tests/queue_driver.cpp src/download_manager.cpp src/debrid.cpp build/slow_disk.o build/libtorrent_host.a -lpthread -o $@
 build/test_installer: tests/test_installer.cpp src/installer.cpp src/installer.h src/queue_store.h src/path_info.h src/install_log.h src/bgft_abi.h
 	$(HOST_CXX) -DPORTAL_HOST -std=c++17 -O1 -g -fsanitize=address,undefined tests/test_installer.cpp src/installer.cpp -lpthread -o $@
 test: build/controller-driver build/test_service_permissions build/test_sources build/test_sources_server build/test_qr build/torrent_driver build/test_torrent_unit build/test_torrent_socket build/test_download_manager build/queue_driver build/test_installer build/portal-service-host build/service-client-driver build/test_catalog
@@ -66,8 +70,8 @@ test: build/controller-driver build/test_service_permissions build/test_sources 
 	./build/test_download_manager
 	./build/test_installer
 	./build/test_catalog
-build/portal-service-host: src/service_main.cpp src/service_server.cpp src/service_protocol.cpp src/download_manager.cpp src/providers.h src/catalog.h src/download_model.h src/service_protocol.h src/service_server.h src/download_manager.h src/queue_store.h $(DOWNLOAD_HEADERS) build/libtorrent_host.a
-	$(HOST_CXX) -DPORTAL_HOST -std=c++17 -O1 -g -fsanitize=address,undefined src/service_main.cpp src/service_server.cpp src/service_protocol.cpp src/download_manager.cpp src/debrid.cpp build/libtorrent_host.a -lpthread -o $@
+build/portal-service-host: src/service_main.cpp src/service_server.cpp src/service_protocol.cpp src/download_manager.cpp src/providers.h src/catalog.h src/download_model.h src/service_protocol.h src/service_server.h src/download_manager.h src/queue_store.h $(DOWNLOAD_HEADERS) build/slow_disk.o build/libtorrent_host.a
+	$(HOST_CXX) -DPORTAL_HOST -std=c++17 -O1 -g -fsanitize=address,undefined src/service_main.cpp src/service_server.cpp src/service_protocol.cpp src/download_manager.cpp src/debrid.cpp build/slow_disk.o build/libtorrent_host.a -lpthread -o $@
 build/service-client-driver: tests/service_client_driver.cpp src/service_client.cpp src/service_client.h src/service_protocol.cpp src/service_protocol.h
 	$(HOST_CXX) -DPORTAL_HOST -std=c++17 -O1 -g -fsanitize=address,undefined tests/service_client_driver.cpp src/service_client.cpp src/service_protocol.cpp -lpthread -o $@
 build/test_sources: tests/test_sources.cpp src/sources.h src/source_model.h src/catalog.h
@@ -133,9 +137,9 @@ build/test_text_input: tests/test_text_input.cpp src/text_input_ps4.cpp src/text
 test: test-text-input
 test-text-input: build/test_text_input
 	./build/test_text_input
-build/test_debrid: tests/test_debrid.cpp src/debrid.cpp src/debrid.h src/json_lite.h src/catalog.h build/libtorrent_host.a
+build/test_debrid: tests/test_debrid.cpp src/debrid.cpp src/debrid.h src/json_lite.h src/catalog.h build/slow_disk.o build/libtorrent_host.a
 	@mkdir -p build
-	$(HOST_CXX) -DPORTAL_HOST -std=c++17 -O1 -g -fsanitize=address,undefined -Isrc tests/test_debrid.cpp src/debrid.cpp build/libtorrent_host.a -lpthread -o $@
+	$(HOST_CXX) -DPORTAL_HOST -std=c++17 -O1 -g -fsanitize=address,undefined -Isrc tests/test_debrid.cpp src/debrid.cpp build/slow_disk.o build/libtorrent_host.a -lpthread -o $@
 .PHONY: test-debrid
 test: test-debrid
 test-debrid: build/test_debrid

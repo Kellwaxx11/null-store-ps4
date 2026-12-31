@@ -2,6 +2,7 @@
 import hashlib, os, re, socket, struct, subprocess, tempfile, threading, time, unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest import mock
 import test_torrent_transfer as transfer_fixture
 ROOT=transfer_fixture.ROOT
 
@@ -277,6 +278,36 @@ class ServiceTests(unittest.TestCase):
                     except ConnectionResetError:pass
             self.assertIsNone(service.poll());self.assertEqual(rpc(port,u32(1)).n(),8)
             rpc(port,u32(9));self.assertEqual(service.wait(timeout=8),0)
+    def test_a_slow_flush_does_not_stop_a_download_of_the_worker(self):
+        import test_torrent_speed as speed
+        helper=speed.Waiting()
+        self.addCleanup(helper.doCleanups)
+        payload,seeds=speed.PAYLOAD*4,[]
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory).resolve()
+            with socket.socket() as sock:
+                sock.bind(('127.0.0.1',0))
+                port=sock.getsockname()[1]
+            steady=root/'steady'
+            steady.mkdir()
+
+            def prepare(app,meta,_):
+                source,tracker,peers=helper.fixture(steady,payload,262144,[(.01,False)])
+                meta.write_bytes(source.read_bytes())
+                (meta.parent/'tracker.bencode').write_bytes(tracker.read_bytes())
+                seeds.extend(peers)
+
+            with mock.patch.dict(os.environ,PORTAL_TEST_FSYNC_MS='800'):
+                self.fixture(root,port,prepare)
+            game=u32(773)+b''.join(string(s) for s in ('Generated test','','','https://example.org/773-test.html',''))
+            rpc(port,u32(5)+game+string('steady.torrent')+string('https://example.org/index.php?do=download&id=775')+
+                string((root/'sample.torrent').read_bytes()))
+            deadline=time.monotonic()+30
+            while queue(port)[0]['state']!=4 and time.monotonic()<deadline:
+                time.sleep(.05)
+            self.assertEqual(queue(port)[0]['state'],4)
+            self.assertLess(speed.longest_gap(seeds[0]),.7)
+
     def test_pause_resume_commands_are_idempotent(self):
         with tempfile.TemporaryDirectory() as d:
             root=Path(d).resolve()

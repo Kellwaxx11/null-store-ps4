@@ -2,17 +2,20 @@
 //
 // The network thread owns all torrent state. It hands the worker a finished piece's buffer (which nothing else
 // touches until the result is collected), the worker hashes it and writes it to the files, and the network thread
-// applies the outcome in tr_hasher_collect().
+// applies the outcome in tr_hasher_collect(). Checkpoints go through the same queue (checkpoint.c): jobs run in the order
+// they were handed over, so a save is finished before a piece it covers can be released.
 #include "internal.h"
 
 typedef struct {
     uint32_t idx, len;
     const uint8_t *buf;
+    checkpoint_t *save; // set for a checkpoint, NULL for a piece
 } hash_job;
 
 typedef struct {
     uint32_t idx;
     int status, err;
+    checkpoint_t *save;
 } hash_result;
 
 typedef struct {
@@ -24,7 +27,8 @@ typedef struct {
     hash_job *jobs;
     hash_result *results;
     int capacity, njobs, nresults;
-    int outstanding; // submitted and not yet collected
+    int outstanding; // pieces submitted and not yet collected
+    int saving;      // a checkpoint is queued or running; network thread only
     int quit;
 } hasher_t;
 
@@ -43,10 +47,16 @@ static void *hasher_thread(void *arg) {
         }
         hash_job job = h->jobs[0];
         memmove(h->jobs, h->jobs + 1, (size_t)(--h->njobs) * sizeof *h->jobs);
+        int quit = h->quit;
         pthread_mutex_unlock(&h->lock);
 
-        hash_result r = {job.idx, 0, 0};
-        r.status = tr_piece_store(h->torrent, job.idx, job.buf, job.len, &r.err);
+        hash_result r = {job.idx, 0, 0, job.save};
+        if (!job.save)
+            r.status = tr_piece_store(h->torrent, job.idx, job.buf, job.len, &r.err);
+        else if (!quit) { // the final save follows when the torrent stops
+            tr_checkpoint_store(h->torrent, job.save);
+            r.status = 1;
+        }
 
         pthread_mutex_lock(&h->lock);
         h->results[h->nresults++] = r;
@@ -58,7 +68,7 @@ int tr_hasher_start(torrent_t *t) {
     hasher_t *h = calloc(1, sizeof *h);
     if (!h)
         return -1;
-    h->capacity = act_cap;
+    h->capacity = act_cap + 1; // every active piece and one checkpoint
     h->jobs = calloc((size_t)h->capacity, sizeof *h->jobs);
     h->results = calloc((size_t)h->capacity, sizeof *h->results);
     h->session = tr_session_current();
@@ -92,12 +102,30 @@ int tr_hasher_submit(torrent_t *t, int a) {
         pthread_mutex_unlock(&h->lock);
         return 0;
     }
-    h->jobs[h->njobs++] = (hash_job){p->idx, p->len, p->buf};
+    h->jobs[h->njobs++] = (hash_job){p->idx, p->len, p->buf, NULL};
     h->outstanding++;
     pthread_cond_signal(&h->wake);
     pthread_mutex_unlock(&h->lock);
     p->verifying = 1;
     return 1;
+}
+
+// Hands a checkpoint to the worker, which then owns it until it is collected. 0: there is no worker to take it.
+int tr_hasher_save(checkpoint_t *cp) {
+    hasher_t *h = HASHER;
+    if (!h)
+        return 0;
+    pthread_mutex_lock(&h->lock);
+    h->jobs[h->njobs++] = (hash_job){0, 0, NULL, cp}; // one at a time, so its place is always free
+    pthread_cond_signal(&h->wake);
+    pthread_mutex_unlock(&h->lock);
+    h->saving = 1;
+    return 1;
+}
+
+int tr_hasher_saving(void) {
+    hasher_t *h = HASHER;
+    return h && h->saving;
 }
 
 int tr_hasher_pending(void) {
@@ -122,8 +150,14 @@ void tr_hasher_collect(torrent_t *t, int64_t now) {
         }
         hash_result r = h->results[0];
         memmove(h->results, h->results + 1, (size_t)(--h->nresults) * sizeof *h->results);
-        h->outstanding--;
+        if (!r.save)
+            h->outstanding--;
         pthread_mutex_unlock(&h->lock);
+        if (r.save) {
+            h->saving = 0;
+            tr_checkpoint_apply(t, r.save, r.status);
+            continue;
+        }
         int a = tr_act_find(r.idx);
         if (a < 0)
             continue;

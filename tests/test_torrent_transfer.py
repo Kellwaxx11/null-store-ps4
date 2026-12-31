@@ -104,7 +104,7 @@ class Transfers(unittest.TestCase):
             p=Path(d).resolve();meta,tr,server,payload=self.setup_transfer(p,dht=True);r=self.run_engine(meta,p/'out',tr);self.assertEqual(r.returncode,0,r.stdout+r.stderr);self.assertEqual((p/'out/generated-sample.bin').read_bytes(),payload)
     def test_app_kill_reopen_automatically_resumes(self):
         with tempfile.TemporaryDirectory() as d:
-            p=Path(d).resolve();meta,tr,server,payload=self.setup_transfer(p);server.block_delay=.025
+            p=Path(d).resolve();meta,tr,server,payload=self.setup_transfer(p);server.block_delay=.075 # leaves time to save the first piece
             command=[str(ROOT/'build/queue_driver'),str(p/'app-data'),str(meta),str(tr)]
             crashed=subprocess.run(command+['crash'],capture_output=True,text=True,timeout=25);self.assertEqual(crashed.returncode,0,crashed.stdout+crashed.stderr)
             partial=p/'app-data/downloads/1/generated-sample.bin';self.assertTrue(partial.exists());self.assertGreaterEqual(partial.stat().st_size,32768);self.assertLess(partial.stat().st_size,len(payload));server.requested.clear()

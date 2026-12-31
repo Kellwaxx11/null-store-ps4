@@ -948,7 +948,7 @@ struct Transfer {
         std::vector<char> taken(count, 0);
         std::vector<int> failures(count, 0);
         std::vector<uint64_t> inFlight(kStreams, 0);
-        bool stop = false, refused = false, failed = false, refreshing = false;
+        bool stop = false, refused = false, failed = false, refreshing = false, unsaved = false, saving = false;
         int running = 0, linkGeneration = 0;
 
         const auto stream = [&](int slot) {
@@ -1041,7 +1041,7 @@ struct Transfer {
                     guard.unlock();
                     if (!run.wait(retryDelay(failures[part]-1))) break;
                 }
-                std::lock_guard<Lock> guard(lock);
+                std::unique_lock<Lock> guard(lock);
                 inFlight[slot] = 0;
                 taken[part] = 0;
                 if (diskError) {
@@ -1050,8 +1050,19 @@ struct Transfer {
                 }
                 if (at == to && !diskError) {
                     parts[part] = '1';
-                    if (!durableReplace(partsPath, kRanges + parts, 0644)) {
-                        parts[part] = '0';
+                    unsaved = true;
+                }
+                // Written without the lock, or the other connections would wait for the drive as well.
+                // One connection writes, and it also saves the parts that others finish meanwhile.
+                while (unsaved && !saving && !failed) {
+                    saving = true;
+                    unsaved = false;
+                    const std::string content = kRanges + parts;
+                    guard.unlock();
+                    const bool saved = durableReplace(partsPath, content, 0644);
+                    guard.lock();
+                    saving = false;
+                    if (!saved) {
                         failed = true;
                         why = "Could not save the download checkpoint.";
                     }

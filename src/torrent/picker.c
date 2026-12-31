@@ -34,12 +34,14 @@ int tr_act_new(torrent_t *t, uint32_t idx) {
     p->got = calloc(p->nblocks, 1);
     p->rq = calloc(p->nblocks, 1);
     p->saved = calloc(p->nblocks, 1);
+    p->sum = malloc(p->nblocks * sizeof *p->sum);
     p->from = malloc(p->nblocks * sizeof(int));
-    if (!p->buf || !p->got || !p->rq || !p->saved || !p->from) {
+    if (!p->buf || !p->got || !p->rq || !p->saved || !p->sum || !p->from) {
         free(p->buf);
         free(p->got);
         free(p->rq);
         free(p->saved);
+        free(p->sum);
         free(p->from);
         LOG("Out of memory for piece buffer (%u bytes)", p->len);
         return -1;
@@ -56,6 +58,7 @@ void tr_act_free(int a) {
     free(p->got);
     free(p->rq);
     free(p->saved);
+    free(p->sum);
     free(p->from);
     memmove(&act[a], &act[a + 1], (size_t)(nact - a - 1) * sizeof *act);
     nact--;
@@ -67,7 +70,42 @@ static int conn_has_req(conn_t *c, uint32_t idx, uint32_t off) {
             return 1;
     return 0;
 }
-static int pick(torrent_t *t, conn_t *c, uint32_t *idx, uint32_t *off, uint32_t *len) {
+/* The window is full and every block in it is asked for, so one slow peer would hold up all the others until its requests
+   time out. Ask this peer too for the block that has waited longest, unless it is late itself; whoever sends the block
+   first ends the other request. */
+#define LATE_REQUEST_MS 5000
+static int pick_late(conn_t *c, int64_t now, uint32_t *idx, uint32_t *off, uint32_t *len) {
+    const preq_t *late = NULL;
+    int slot = -1;
+    if (c->snubbed)
+        return 0;
+    for (int i = 0; i < c->nrq; i++)
+        if (now - c->rq[i].sent >= LATE_REQUEST_MS)
+            return 0;
+    for (int k = 0; k < MAX_CONN; k++) {
+        const conn_t *o = &conns[k];
+        if (o == c || o->state != PS_ACTIVE || o->dead)
+            continue;
+        for (int i = 0; i < o->nrq; i++) {
+            const preq_t *r = &o->rq[i];
+            if (now - r->sent < LATE_REQUEST_MS || (late && r->sent >= late->sent) || !bit(c->bf, r->piece))
+                continue;
+            int a = tr_act_find(r->piece);
+            if (a < 0 || act[a].got[r->off / BLOCK] || act[a].rq[r->off / BLOCK] > 1)
+                continue;
+            late = r;
+            slot = a;
+        }
+    }
+    if (!late)
+        return 0;
+    *idx = late->piece;
+    *off = late->off;
+    *len = late->len;
+    act[slot].rq[late->off / BLOCK]++;
+    return 1;
+}
+static int pick(torrent_t *t, conn_t *c, int64_t now, uint32_t *idx, uint32_t *off, uint32_t *len) {
     for (int a = 0; a < nact; a++) {
         active_t *p = &act[a];
         if (!bit(c->bf, p->idx))
@@ -112,6 +150,8 @@ static int pick(torrent_t *t, conn_t *c, uint32_t *idx, uint32_t *off, uint32_t 
                     return 1;
                 }
         }
+    else if (nact >= act_cap)
+        return pick_late(c, now, idx, off, len);
     return 0;
 }
 void tr_fill_requests(torrent_t *t, conn_t *c, int64_t now) {
@@ -132,7 +172,7 @@ void tr_fill_requests(torrent_t *t, conn_t *c, int64_t now) {
         uint32_t i, o, l;
         if (opts.down_limit && down_tokens <= 0)
             break; /* the speed limit: asking again once the budget has refilled */
-        if (!pick(t, c, &i, &o, &l)) {
+        if (!pick(t, c, now, &i, &o, &l)) {
             c->pick_retry = now + 1000;
             break;
         }
@@ -214,9 +254,9 @@ static void piece_accepted(torrent_t *t, int a, int64_t now) {
     if (g_nhave == 1 || t->npieces <= 100 || g_nhave % (t->npieces / 100) == 0 || g_nhave == t->npieces)
         LOG("Piece %u ok (%u/%u pieces, %llu/%llu bytes)", idx, g_nhave, t->npieces, (unsigned long long)g_have_bytes,
             (unsigned long long)t->total);
-    if (t->resume && (!t->resume->first_piece_saved || now >= t->resume->save_at)) {
-        tr_checkpoint_save(t, 1);
+    if (t->resume && !t->resume->first_piece_saved) { // the first one is worth keeping at once
         t->resume->first_piece_saved = 1;
+        t->resume->save_at = now;
     }
     tr_report_now("Downloading", tr_active_peers());
     if (tr_stopped()) {

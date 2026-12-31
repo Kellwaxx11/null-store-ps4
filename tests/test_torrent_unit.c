@@ -30,6 +30,21 @@ int main(int argc,char**argv){
         session.ctx_callbacks=NULL;
         unlink(path);rmdir(logdir);
     }
+    {   /* Blocks saved while fewer torrents shared the piece buffers: what fits is restored, the rest is left out. */
+        char path[]="/tmp/nullstore-restore-XXXXXX";int fd=mkstemp(path);assert(fd>=0);
+        uint8_t data[4*BLOCK],have[2]={0},indexed[2]={0},flags[2]={0};for(size_t i=0;i<sizeof data;i++)data[i]=(uint8_t)(i*7+i/251);
+        assert(write(fd,data,sizeof data)==(ssize_t)sizeof data);
+        tfile_t file={.len=sizeof data,.fd=fd};resume_block blocks[2]={{.piece=0,.block=1},{.piece=1,.block=0}};
+        tr_sha1(data+BLOCK,BLOCK,blocks[0].hash);tr_sha1(data+2*BLOCK,BLOCK,blocks[1].hash);
+        resume_state resume={.indexed=indexed,.blocks=blocks,.nblocks=2,.valid=1};
+        torrent_t torrent={.total=sizeof data,.plen=2*BLOCK,.npieces=2,.files=&file,.nfiles=1,.have=have,.resume=&resume};
+        torrent_callbacks quiet={0};session.ctx_callbacks=&quiet;tr_init_locks();
+        active_t pieces[1];act=pieces;act_flag=flags;act_cap=1;nact=0;
+        assert(tr_checkpoint_restore(&torrent)==0);
+        assert(nact==1&&act[0].idx==0&&act[0].ngot==1&&act[0].got[1]&&act[0].saved[1]);
+        assert(!memcmp(act[0].sum[1],blocks[0].hash,20)&&!memcmp(act[0].buf+BLOCK,data+BLOCK,BLOCK));
+        tr_act_free(0);act=NULL;act_flag=NULL;act_cap=0;session.ctx_callbacks=NULL;close(fd);unlink(path);
+    }
     if(argc>1){FILE*f=fopen(argv[1],"rb");assert(f);fseek(f,0,SEEK_END);long n=ftell(f);rewind(f);uint8_t*data=malloc(n);assert(fread(data,1,n,f)==(size_t)n);fclose(f);const uint8_t*p=data;B*root=tr_bparse(&p,data+n,0);assert(root&&p==data+n);B*info=tr_bget(root,"info"),*files=tr_bget(info,"files"),*pieces=tr_bget(info,"pieces"),*pl=tr_bget(info,"piece length");assert(info&&pieces&&pieces->t=='s'&&pieces->n%20==0&&pl&&pl->i>0&&pl->i<=32*1024*1024);uint64_t size=0;if(files){assert(files->t=='l');for(size_t i=0;i<files->cnt;i++){B*len=tr_bget(files->v[i],"length");assert(len&&len->t=='i'&&len->i>=0);size+=len->i;}}else{B*len=tr_bget(info,"length");assert(len);size=len->i;}assert((size+pl->i-1)/pl->i==pieces->n/20);printf("Live portal metadata parsed: %llu bytes, %zu hashes; no payload transfer.\n",(unsigned long long)size,pieces->n/20);tr_bfree(root);free(data);}
     const char*bad[]={"i","i12","i-0e","i01e","i9223372036854775808e","i--1e","i1xe","9:abc","999999999999999999999999999999999:ab","d1:ai1e","d1:ai1e1:ai2ee","di1ei2ee","l","01:a","d1:bi1e1:ai2ee"};
     for(size_t i=0;i<sizeof bad/sizeof *bad;i++){const uint8_t*p=(const uint8_t*)bad[i];B*b=tr_bparse(&p,p+strlen(bad[i]),0);assert(!b);}

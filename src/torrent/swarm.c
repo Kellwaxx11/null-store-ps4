@@ -1,9 +1,23 @@
 // Swarm event loop.
 #include "internal.h"
 
+/* Verified pieces plus the blocks received for unfinished ones, so the size moves while a large piece arrives. Only the
+   last verified piece makes it whole. */
+static uint64_t received_bytes(void) {
+    uint64_t n = g_have_bytes;
+    if (g_nhave == g_t->npieces)
+        return n;
+    for (int a = 0; a < nact; a++) {
+        const active_t *p = &act[a];
+        n += (uint64_t)p->ngot * BLOCK;
+        if (p->got[p->nblocks - 1])
+            n -= BLOCK - blen(p, p->nblocks - 1);
+    }
+    return n < g_t->total ? n : g_t->total - 1;
+}
 void tr_report_now(const char *phase, unsigned peers) {
     if (callbacks && callbacks->progress)
-        callbacks->progress(callbacks->user, phase, g_have_bytes, g_t->total, peers);
+        callbacks->progress(callbacks->user, phase, received_bytes(), g_t->total, peers);
     if (callbacks && callbacks->traffic)
         callbacks->traffic(callbacks->user, stats.payload_bytes);
 }
@@ -79,6 +93,8 @@ static void refill_tokens(int64_t now) {
 
 /* Answer the blocks a peer asked for. Under an upload limit each peer gets one block per pass, so none starves the others. */
 static void serve_uploads(torrent_t *t, conn_t *c) {
+    if (tr_hasher_saving()) // a read can wait as long as the flush that is running; the requests stay queued
+        return;
     while (c->nup && c->wlen < 128 * 1024 && !c->dead && !c->am_choking && opts.upload) {
         if (opts.up_limit && up_tokens <= 0)
             break;
@@ -193,7 +209,7 @@ int tr_swarm(torrent_t *t) {
         goto cleanup;
     }
     resume_ready = 1;
-    tr_checkpoint_save(t, 1);
+    tr_checkpoint_save(t);
     if (tr_init_socket_transport()) {
         tr_fail("Socket transport probe failed; see torrent.log");
         goto cleanup;
@@ -242,8 +258,12 @@ int tr_swarm(torrent_t *t) {
     int cursor = 0;
     struct pollfd pfd[MAX_CONN + 1];
     int pmap[MAX_CONN + 1];
+    int64_t woke = 0;
     while (!g_halt && !io_failed) {
         int64_t now = tr_now_ms();
+        /* Nothing below may wait for the drive or a lock for long: every peer waits with it. */
+        if (woke && now - woke >= 1000)
+            LOG("Transfer loop was held up for %lldms", (long long)(now - woke));
         if (now - last_stop >= 50) {
             last_stop = now;
             if (tr_stopped()) {
@@ -252,7 +272,7 @@ int tr_swarm(torrent_t *t) {
                 break;
             }
         }
-        tr_checkpoint_save(t, 0);
+        tr_checkpoint_request(t, now);
         if (now - last_budget >= 60000) {
             last_budget = now;
             peer_log_budget += 20;
@@ -459,8 +479,13 @@ int tr_swarm(torrent_t *t) {
             LOG("poll failed: " EFMT, EARG(e));
             tr_sleep_ms(100);
         }
-        now = tr_now_ms();
+        woke = now = tr_now_ms();
+        const int was_saving = tr_hasher_saving();
         tr_hasher_collect(t, now);
+        if (was_saving && !tr_hasher_saving())
+            for (int k = 0; k < MAX_CONN; k++)
+                if (conns[k].state == PS_ACTIVE && !conns[k].dead)
+                    serve_uploads(t, &conns[k]); /* what peers asked for during the save; the next pass sends it */
         for (int i = 0; pr > 0 && i < np && !g_halt; i++) {
             if (!pfd[i].revents)
                 continue;
@@ -549,6 +574,8 @@ int tr_swarm(torrent_t *t) {
                served until the ratio or the time is reached, or stopped() says so. */
             if (!opts.seed_mode || tr_hasher_pending())
                 break;
+            if (!seed_start && tr_hasher_saving())
+                continue; /* the last save writes the same index */
             if (!seed_start) {
                 if (tr_finish_files(t))
                     break;
@@ -703,7 +730,7 @@ cleanup:
             pthread_join(th[i], NULL);
     tr_hasher_stop(t, tr_now_ms());
     if (resume_ready)
-        tr_checkpoint_save(t, 1);
+        tr_checkpoint_save(t);
     if (socket_compat)
         LOG("Compatibility shutdown: %d connector workers still completing kernel calls (no torrent state retained)",
             __atomic_load_n(&tr_connect_workers, __ATOMIC_ACQUIRE));

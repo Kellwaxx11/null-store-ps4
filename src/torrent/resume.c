@@ -155,7 +155,8 @@ bad:
 }
 /* Data is flushed before publishing the index. A crash leaves either the old
    checked index or the new one; a torn/corrupt index triggers a full scan. */
-int tr_resume_publish(torrent_t *t, const resume_block *blocks, uint32_t nb, const resume_peer *peers, uint32_t np) {
+int tr_resume_publish(torrent_t *t, const uint8_t *have, const resume_block *blocks, uint32_t nb,
+                      const resume_peer *peers, uint32_t np) {
     resume_state *r = t->resume;
     if (!r || !r->path[0])
         return -1;
@@ -172,7 +173,7 @@ int tr_resume_publish(torrent_t *t, const resume_block *blocks, uint32_t nb, con
     resume_put32(data + 48, np);
     tr_sha1((const uint8_t *)output_dir, strlen(output_dir), data + 52);
     uint8_t *p = data + RESUME_HEADER;
-    memcpy(p, t->have, t->npieces);
+    memcpy(p, have, t->npieces);
     p += t->npieces;
     for (uint32_t i = 0; i < nb; i++, p += 28) {
         resume_put32(p, blocks[i].piece);

@@ -32,6 +32,8 @@ All notable changes to NULL_store. The format follows [Keep a Changelog](https:/
 ### Changed
 - The BG worker no longer starts the PS4 SSL and HTTP libraries, which it does not use, and writes to disk less often.
 - Downloads saved by a BG worker that is not running are shown as view only until the worker is back.
+- Transfers continue while downloaded data is written to the disk, and the downloaded size updates more often. This
+  applies to direct torrents and Debrid downloads, in the store and in the BG worker.
 - Packages from a Debrid download can be installed only after their files passed the hash check.
 - Version numbers have three parts, such as 1.2.0. The package checks fail when the store in the package has another
   version.
@@ -59,6 +61,7 @@ All notable changes to NULL_store. The format follows [Keep a Changelog](https:/
   stays ready to install, and downloads that an earlier version left in that state are repaired on start.
 - A Debrid download with every byte on the console contacted the service again when resumed, and failed if the service
   refused. Its files are now checked on the console, without the service. Only damaged parts are downloaded again.
+- The store could freeze for seconds during a transfer because it read a settings file while the disk was busy.
 - Cross on a finished download could do nothing visible. The row now shows whether it is seeded, with peers, uploaded
   data and speed, and a message says why it cannot be seeded or that the BG worker needs an update.
 
