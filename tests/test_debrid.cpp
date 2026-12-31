@@ -121,6 +121,9 @@ DebridNet network()
             if (partial && !write(reinterpret_cast<const unsigned char*>(data.data() + offset), partial))
                 return false;
             script->stopRequested = true;
+            // A real cancel reaches the workers through the shared stop flag, which the main loop sets after it
+            // polls. Wait for that here, so the part is stopped (and kept partly done) and not retried.
+            for (int waited = 0; stopped && !stopped() && waited < 10000; ++waited) usleep(1000);
             why = "cancelled";
             return false;
         }
