@@ -2,8 +2,44 @@
 """Inspect real extracted PKG contents; a GP4 manifest is not proof of inclusion."""
 import argparse, hashlib, struct, subprocess, tempfile
 from pathlib import Path
+from package import RELEASE_VERSION, STORE_APP_VER
 ROOT=Path(__file__).resolve().parents[1]
 SERVICE_FILES=('compat-jb.prx','daemon.sfo','eboot.bin','sce_module/libc.prx','sce_module/libSceFios2.prx','GOLDHEN-SDK-LICENSE.txt','ITEMZFLOW-LICENSE.txt','cacert.pem','TLS-LICENSE.txt','TLS-PROVENANCE.txt')
+def verify_store_version(package):
+    """Read the actual store PARAM.SFO entry from the PKG directory."""
+    with package.open('rb') as stream:
+        header = stream.read(32)
+        if len(header) != 32 or header[:4] != b'\x7fCNT':
+            raise RuntimeError('Invalid store package header')
+        count, table = struct.unpack_from('>I4xI', header, 16)
+        stream.seek(table)
+        for _ in range(count):
+            entry = stream.read(32)
+            if len(entry) != 32:
+                raise RuntimeError('Truncated package directory')
+            kind, offset, size = struct.unpack_from('>I12xII', entry)
+            if kind == 0x1000:
+                stream.seek(offset)
+                sfo = stream.read(size)
+                break
+        else:
+            raise RuntimeError('Missing store PARAM.SFO')
+    if len(sfo) != size or len(sfo) < 20 or sfo[:4] != b'\x00PSF':
+        raise RuntimeError('Invalid store PARAM.SFO')
+    keys, values, fields = struct.unpack_from('<III', sfo, 8)
+    if not 20 + fields * 16 <= keys <= values <= len(sfo):
+        raise RuntimeError('Invalid store PARAM.SFO offsets')
+    info = {}
+    for i in range(fields):
+        key, fmt, length, capacity, offset = struct.unpack_from('<HHIII', sfo, 20 + i * 16)
+        if fmt == 0x204:
+            name = sfo[keys + key:values].split(b'\0', 1)[0]
+            info[name] = sfo[values + offset:values + offset + length].rstrip(b'\0')
+    for key, expected in ((b'TITLE_ID', 'NULL00001'), (b'APP_VER', STORE_APP_VER), (b'VERSION', STORE_APP_VER)):
+        if info.get(key) != expected.encode():
+            raise RuntimeError(f'Unexpected store {key.decode()}, expected {expected}')
+    print(f'Store v{RELEASE_VERSION} verified (PS4 {STORE_APP_VER}).')
+
 def verify_installer_self(data):
     if len(data)<32 or data[:4]!=b'\x4f\x15\x3d\x1d':
         raise RuntimeError('Invalid application SELF header')
@@ -63,6 +99,8 @@ def verify(folder,catalog=False):
     print('Bundled download worker, build ID and runtime files verified.')
 def main():
     p=argparse.ArgumentParser();p.add_argument('--catalog',action='store_true');p.add_argument('package',type=Path);p.add_argument('--tool',type=Path,required=True);args=p.parse_args()
+    if args.catalog:
+        verify_store_version(args.package)
     with tempfile.TemporaryDirectory(prefix='portal-pkg-verify-') as temporary:
         folder=Path(temporary)
         result=subprocess.run([str(args.tool.resolve()),'pkg_extract',str(args.package.resolve()),str(folder)],capture_output=True,text=True,timeout=90)

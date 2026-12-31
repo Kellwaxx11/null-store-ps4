@@ -20,6 +20,8 @@ All notable changes to NULL_store. The format follows [Keep a Changelog](https:/
 - An Ubuntu 24.04 toolbox/distrobox that matches CI (`make box-setup`, `box-test`, `box-package`), and `VERSION`.
 
 ### Changed
+- Version numbers have three parts, such as 1.2.0. The package checks fail when the store in the package has another
+  version.
 - Debrid downloads continue after an expired link or a temporary error of the service, can be cancelled at any point,
   and check every file against the hashes in the torrent. Only damaged parts are downloaded again.
 - The torrent engine is split into modules under `src/torrent` and no longer depends on NULL_store or the Orbis SDK.

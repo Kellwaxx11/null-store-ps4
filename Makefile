@@ -38,6 +38,9 @@ else ifeq ($(shell uname -s),Darwin)
   LLVM ?= /opt/homebrew/opt/llvm/bin
   PS4_LD ?= /opt/homebrew/opt/lld/bin/ld.lld
   FSELF := $(TOOLCHAIN)/bin/macos/create-fself-macos
+  # macOS can purge files from the default .NET temp cache while leaving
+  # its directory behind. Keep PkgTool's extracted runtime with this build.
+  export DOTNET_BUNDLE_EXTRACT_BASE_DIR ?= $(abspath build/pkgtool-cache)
 else
   HOST_OS := linux
   EXE :=
@@ -54,8 +57,8 @@ HOST_AR ?= ar
 PKGTOOL := $(TOOLCHAIN)/bin/$(HOST_OS)/PkgTool.Core$(EXE)
 
 # --- Package metadata -----------------------------------------------------------
-# The version of the package and of the store UI: ./VERSION (NN.NN) is the only place it is
-# set. make DEV=1 makes a dev build: NN.NN-dev.<UTC time>+<branch>.<hash>[.dirty].
+# The version of the package and of the store UI: ./VERSION is the only place it is
+# set. make DEV=1 makes a dev build: major.minor.patch-dev.<UTC time>+<branch>.<hash>[.dirty].
 export DEV
 APP_VERSION := $(shell $(PYTHON) tools/package.py version)
 export NULLSTORE_VERSION := $(APP_VERSION)
@@ -163,7 +166,7 @@ VERSION_STAMP := build/version.stamp
 $(VERSION_STAMP): FORCE
 	@mkdir -p build
 	@echo '$(APP_VERSION)' | cmp -s - $@ || echo '$(APP_VERSION)' > $@
-$(OBJ)/src/ui/StoreView.cpp.o: $(VERSION_STAMP)
+$(OBJ)/src/ui/StoreView.cpp.o $(OBJ)/src/app/Application.cpp.o $(OBJ)/src/installer_ps4.cpp.o: $(VERSION_STAMP)
 build/preview-tool$(EXE): $(VERSION_STAMP)
 
 # Vendored code is built without our warnings.

@@ -94,12 +94,12 @@ test-service-files: build/test_service_files build/test_file_info
 	./build/test_service_files
 	./build/test_file_info
 build/test_installer_ps4: tests/test_installer_ps4.cpp src/installer_ps4.cpp src/installer.h src/bgft_abi.h src/install_log.h src/worker_package.h
-	$(HOST_CXX) -std=c++17 -O1 -g -fsanitize=address,undefined -idirafter $(TOOLCHAIN)/include $< -o $@
+	$(HOST_CXX) -DNS_VERSION=\"$(APP_VERSION)\" -std=c++17 -O1 -g -fsanitize=address,undefined -idirafter $(TOOLCHAIN)/include $< -o $@
 build/test_installer_retry: tests/test_installer_retry.cpp src/installer.cpp src/installer.h src/bgft_abi.h src/queue_store.h
 	$(HOST_CXX) -DPORTAL_HOST -std=c++17 -O1 -g -fsanitize=address,undefined tests/test_installer_retry.cpp src/installer.cpp -lpthread -o $@
 test: test-installer-adapter
 build/test_startup_ps4: tests/test_startup_ps4.cpp src/startup_ps4.h src/install_log.h
-	$(HOST_CXX) -std=c++17 -O1 -g -fsanitize=address,undefined -idirafter $(TOOLCHAIN)/include $< -o $@
+	$(HOST_CXX) -DNS_VERSION=\"$(APP_VERSION)\" -std=c++17 -O1 -g -fsanitize=address,undefined -idirafter $(TOOLCHAIN)/include $< -o $@
 build/test_installer_progress: tests/test_installer_progress.cpp src/installer.cpp src/installer.h src/queue_store.h
 	$(HOST_CXX) -DPORTAL_HOST -std=c++17 -O1 -g -fsanitize=address,undefined tests/test_installer_progress.cpp src/installer.cpp -lpthread -o $@
 test-installer-adapter: build/test_installer_ps4 build/test_installer_retry build/test_startup_ps4 build/test_installer_progress
