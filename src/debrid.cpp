@@ -1156,6 +1156,32 @@ void markBadRange(void* opaque, const char* relative, uint64_t offset, uint64_t 
     for (uint64_t part = offset / kPart; part <= (offset + length - 1) / kPart; ++part) parts[part] = '0';
 }
 
+// How much is left once applyRepair() dropped the damaged parts.
+uint64_t undamagedBytes(const FileCheck& check, uint64_t total)
+{
+    for (const auto& item : check.repair) {
+        const uint64_t size = check.sizes.at(item.first);
+        for (size_t part = 0; part < item.second.size(); ++part)
+            if (item.second[part] == '0') total -= std::min(kPart, size - part * kPart);
+    }
+    return total;
+}
+
+// The record that lets a download be installed: the torrent's hash and its files.
+bool saveReceipt(const std::string& metainfo, const FileCheck& check, const std::string& receiptPath, const Run& run)
+{
+    char hash[41];
+    if (torrent_identity(reinterpret_cast<const unsigned char*>(metainfo.data()), metainfo.size(), hash) != 0) {
+        run.fail("Could not identify the verified torrent.");
+        return false;
+    }
+    std::string receipt = std::string(hash) + "\n";
+    for (const auto& file : check.sizes) receipt += file.first + "\t" + std::to_string(file.second) + "\n";
+    if (receiptPath.empty() || readFile(receiptPath) == receipt || durableReplace(receiptPath, receipt, 0644)) return true;
+    run.fail("Could not save the download verification record. Press X to retry.");
+    return false;
+}
+
 bool applyRepair(const FileCheck& check)
 {
     for (const auto& item : check.repair) {
@@ -1215,6 +1241,59 @@ std::string debridMagnet(const std::string& metainfo)
     if (!facts.name.empty()) magnet += "&dn=" + urlEncode(facts.name);
     for (const std::string& tracker : facts.trackers) magnet += "&tr=" + urlEncode(tracker);
     return magnet;
+}
+
+int debridVerify(const std::string& metainfo, const std::string& destination, const torrent_callbacks* callbacks,
+                 const std::string& receiptPath)
+{
+    const DebridNet offline;
+    const Run run{ offline, callbacks };
+    FileCheck check{destination, {}, {}};
+    const auto* metadata = reinterpret_cast<const unsigned char*>(metainfo.data());
+    if (torrent_list_files(metadata, metainfo.size(), recordFile, &check) != 0) {
+        run.fail("Cannot verify this torrent's file list. Check for invalid paths or duplicate file names.");
+        return -1;
+    }
+    // A missing or short file is damage; only a failing drive stops the check.
+    bool damaged = false;
+    uint64_t total = 0;
+    for (const auto& file : check.sizes) {
+        uint64_t have = 0;
+        if (!outputSize(destination + "/" + file.first, have)) {
+            run.fail("Could not read the downloaded files. Check the download drive and try again.");
+            return -1;
+        }
+        damaged = damaged || have != file.second;
+        total += file.second;
+    }
+    if (!damaged) {
+        const int verified = torrent_verify_files(metadata, metainfo.size(), openCheckedFile, markBadRange, &check, callbacks);
+        if (verified == 0) return saveReceipt(metainfo, check, receiptPath, run) ? 0 : -1;
+        if (verified == 1) return 1;
+        if (verified < 0) {
+            run.fail("Could not read the downloaded files. Check the download drive and try again.");
+            return -1;
+        }
+    }
+    if (callbacks->checked) callbacks->checked(callbacks->user, damaged ? 0 : undamagedBytes(check, total), total);
+    if ((unlink(receiptPath.c_str()) && errno != ENOENT) || !applyRepair(check)) {
+        run.fail("Could not prepare the damaged files for repair. Check the download drive and retry.");
+        return -1;
+    }
+    return DEBRID_DAMAGED;
+}
+
+bool debridFilesPresent(const std::string& metainfo, const std::string& destination)
+{
+    FileCheck check{destination, {}, {}};
+    if (torrent_list_files(reinterpret_cast<const unsigned char*>(metainfo.data()), metainfo.size(), recordFile, &check) != 0)
+        return false;
+    for (const auto& file : check.sizes) {
+        const std::string path = destination + "/" + file.first;
+        uint64_t have = 0;
+        if (!outputSize(path, have) || have != file.second || exists(path + ".parts")) return false;
+    }
+    return true;
 }
 
 int debridRun(const DebridNet& net, const DebridConfig& config, const std::string& metainfo,
@@ -1382,17 +1461,7 @@ int debridRun(const DebridNet& net, const DebridConfig& config, const std::strin
         check.repair.clear();
         const int verified = torrent_verify_files(metadata, metainfo.size(), openCheckedFile, markBadRange, &check, callbacks);
         if (verified == 0) {
-            char hash[41];
-            if (torrent_identity(metadata, metainfo.size(), hash) != 0) {
-                run.fail("Could not identify the verified torrent.");
-                return -1;
-            }
-            std::string receipt = std::string(hash) + "\n";
-            for (const auto& file : check.sizes) receipt += file.first + "\t" + std::to_string(file.second) + "\n";
-            if (!receiptPath.empty() && !durableReplace(receiptPath, receipt, 0644)) {
-                run.fail("Could not save the download verification record. Press X to retry.");
-                return -1;
-            }
+            if (!saveReceipt(metainfo, check, receiptPath, run)) return -1;
             run.report("Downloaded and verified from " + service, done, total, true);
             return 0;
         }

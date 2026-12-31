@@ -5,6 +5,10 @@ All notable changes to NULL_store. The format follows [Keep a Changelog](https:/
 ## [Unreleased]
 
 ### Added
+- Verify files: R3 on a finished download reads its files again and downloads only missing or damaged parts. It runs
+  only when asked. Stopping it before damage is found leaves the download ready to install.
+- Seeding by hand: Cross on a finished torrent starts or stops sharing it, in the store or in the BG worker. It
+  continues after a restart until stopped. A damaged piece is never sent to other people.
 - Download method setting: direct torrent, always through a Debrid service, or ask each time. Each download keeps the
   method it was started with.
 - The BG worker menu can update or repair an installed worker and start it afterwards. The store waits for the old
@@ -51,6 +55,12 @@ All notable changes to NULL_store. The format follows [Keep a Changelog](https:/
   sockets. It now waits before trying again.
 - Running out of memory or failing to start a thread stops one transfer instead of the BG worker or the store.
 - `service.log` could grow without a limit. It is now rotated at 1 MB.
+- A finished download could end up paused, could not be installed and went back to the queue when resumed. It now
+  stays ready to install, and downloads that an earlier version left in that state are repaired on start.
+- A Debrid download with every byte on the console contacted the service again when resumed, and failed if the service
+  refused. Its files are now checked on the console, without the service. Only damaged parts are downloaded again.
+- Cross on a finished download could do nothing visible. The row now shows whether it is seeded, with peers, uploaded
+  data and speed, and a message says why it cannot be seeded or that the BG worker needs an update.
 
 ## [1.1.0] - 2026-11-25
 

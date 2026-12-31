@@ -91,6 +91,13 @@ static void serve_uploads(torrent_t *t, conn_t *c) {
         blk[4] = 7;
         put32(blk + 5, r.piece);
         put32(blk + 9, r.off);
+        if (tr_prove_piece(t, r.piece) > 0) {
+            free(blk);
+            LOG("Seeding stopped: piece %u on disk does not match the torrent", r.piece);
+            tr_fail(TORRENT_SEED_DAMAGED);
+            io_failed = 1;
+            break;
+        }
         if (tr_io_range(t, (uint64_t)r.piece * t->plen + r.off, blk + 13, r.len, 0)) {
             free(blk);
             break;
@@ -221,7 +228,7 @@ int tr_swarm(torrent_t *t) {
             }
         pthread_attr_destroy(&attr);
     }
-    int64_t seed_start = 0, accept_retry_at = 0;
+    int64_t seed_start = 0, last_seed_report = 0, accept_retry_at = 0;
     int conn_share = conn_cap;
     int64_t start = tr_now_ms(), last_stop = 0, last_report = 0, last_status = start, last_choke = 0, last_opt = 0,
             last_rate = start, last_eval = 0, last_budget = start;
@@ -264,7 +271,8 @@ int tr_swarm(torrent_t *t) {
             for (size_t i = 0; i < ncands; i++)
                 if (cands[i].state == C_IDLE && cands[i].retry_at <= now)
                     eligible++;
-            need_peers = useful < MIN_USEFUL_PEERS && eligible < MIN_ELIGIBLE_PEERS;
+            /* A seed has nothing to fetch: the normal announce interval is enough. */
+            need_peers = g_nhave < t->npieces && useful < MIN_USEFUL_PEERS && eligible < MIN_ELIGIBLE_PEERS;
             st_left = t->total - g_have_bytes;
             st_up = g_up_bytes;
             pthread_mutex_unlock(&st_lock);
@@ -545,12 +553,23 @@ int tr_swarm(torrent_t *t) {
                 if (tr_finish_files(t))
                     break;
                 seed_start = now;
-                LOG("Download complete; seeding %s", opts.seed_mode == 1 ? "until the upload ratio is reached" : "for the chosen time");
+                LOG("Download complete; seeding %s", opts.seed_mode == 1   ? "until the upload ratio is reached"
+                                                     : opts.seed_mode == 2 ? "for the chosen time"
+                                                                           : "until stopped");
                 if (callbacks->completed)
                     callbacks->completed(callbacks->user);
             }
-            if (opts.seed_mode == 1 ? (uint64_t)g_up_bytes * 100 >= (uint64_t)opts.seed_value * t->total
-                                    : now - seed_start >= (int64_t)opts.seed_value * 60000) {
+            const uint64_t shared = opts.seed_uploaded + g_up_bytes;
+            const uint64_t spent = opts.seed_elapsed_ms + (uint64_t)(now - seed_start);
+            if (callbacks->seeding && (!last_seed_report || now - last_seed_report >= 1000)) {
+                last_seed_report = now;
+                callbacks->seeding(callbacks->user, shared, spent);
+            }
+            if (opts.seed_mode == 1   ? shared * 100 >= (uint64_t)opts.seed_value * t->total
+                : opts.seed_mode == 2 ? spent >= (uint64_t)opts.seed_value * 60000
+                                      : 0) {
+                if (callbacks->seeding)
+                    callbacks->seeding(callbacks->user, shared, spent);
                 LOG("Seeding finished: %llu bytes uploaded in %lld s", (unsigned long long)g_up_bytes,
                     (long long)((now - seed_start) / 1000));
                 break;
@@ -569,7 +588,7 @@ int tr_swarm(torrent_t *t) {
             char ph[200];
             if (seed_start)
                 snprintf(ph, sizeof ph, "Seeding: %u peers, %llu MB uploaded", peers,
-                         (unsigned long long)(g_up_bytes / (1024 * 1024)));
+                         (unsigned long long)((opts.seed_uploaded + g_up_bytes) / (1024 * 1024)));
             else if (g_last_block && now - g_last_block < 10000)
                 snprintf(ph, sizeof ph, "Downloading");
             else if (!known) {

@@ -380,6 +380,41 @@ int main()
             assert(debridRun(net, debridConfig("build/debrid-test"), large, "build/debrid-test/state", dir, &cb) == 0);
             assert(readFile(dir + "/big.pkg") == big);
             assert(s.requestedOffsets == std::vector<uint64_t>{32u * 1024 * 1024});
+
+            // Verifying a finished download only reads its files; damage is handed to the next run.
+            static int reports;
+            static uint64_t left;
+            reports = 0;
+            cb.checked = [](void*, uint64_t have, uint64_t total) {
+                assert(total == 70u * 1024 * 1024 + 123);
+                left = have;
+                ++reports;
+            };
+            s.requestedOffsets.clear();
+            const size_t verifyCalls = s.calls.size();
+            const std::string proof = readFile(receipt);
+            assert(debridVerify(large, dir, &cb, receipt) == 0);
+            assert(reports == 0 && s.calls.size() == verifyCalls && readFile(receipt) == proof);
+            // Files that are all here need no service to become a finished download.
+            assert(remove(receipt.c_str()) == 0 && debridFilesPresent(large, dir));
+            assert(debridVerify(large, dir, &cb, receipt) == 0);
+            assert(reports == 0 && s.calls.size() == verifyCalls && readFile(receipt) == proof);
+            assert(writeFile(bigPath + ".parts", "ranges-v1\n010") && !debridFilesPresent(large, dir));
+            assert(remove((bigPath + ".parts").c_str()) == 0);
+            damaged = fopen(bigPath.c_str(), "r+b");
+            assert(damaged && fseek(damaged, 40 * 1024 * 1024, SEEK_SET) == 0);
+            assert(fputc(255, damaged) == 255 && fclose(damaged) == 0);
+            assert(debridVerify(large, dir, &cb, receipt) == DEBRID_DAMAGED);
+            // Only the part with the damage is lost.
+            assert(reports == 1 && left == big.size() - 32u * 1024 * 1024);
+            assert(s.calls.size() == verifyCalls && readFile(receipt).empty() && !debridFilesPresent(large, dir));
+            assert(debridRun(net, debridConfig("build/debrid-test"), large, "build/debrid-test/state", dir, &cb, receipt) == 0);
+            assert(readFile(bigPath) == big && !readFile(receipt).empty());
+            assert(s.requestedOffsets == std::vector<uint64_t>{32u * 1024 * 1024});
+            assert(remove(bigPath.c_str()) == 0);
+            assert(debridVerify(large, dir, &cb, receipt) == DEBRID_DAMAGED && reports == 2 && left == 0);
+            assert(debridRun(net, debridConfig("build/debrid-test"), large, "build/debrid-test/state", dir, &cb, receipt) == 0);
+            assert(readFile(bigPath) == big);
         }
         remove((dir + "/big.pkg").c_str());
     }

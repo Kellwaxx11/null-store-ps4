@@ -39,7 +39,7 @@ void ServiceClient::toggle(int id) {
     if (queueReady) {
         for (const auto& job : jobs) if (job.id == id) {
             Writer w;
-            w.u32(job.state == DownloadState::Active || job.state == DownloadState::Queued ? PAUSE : RESUME);
+            w.u32(job.state == DownloadState::Active || job.state == DownloadState::Queued || seedingDownload(job) ? PAUSE : RESUME);
             w.u32(id);
             push(w);
             break;
@@ -62,6 +62,16 @@ void ServiceClient::cancel(int id) {
     if (queueReady) {
         Writer w;
         w.u32(CANCEL);
+        w.u32(id);
+        push(w);
+    } else notice = "Open Downloads and press L3 to set up the BG worker.";
+    pthread_mutex_unlock(&mutex);
+}
+void ServiceClient::verify(int id) {
+    pthread_mutex_lock(&mutex);
+    if (queueReady) {
+        Writer w;
+        w.u32(VERIFY);
         w.u32(id);
         push(w);
     } else notice = "Open Downloads and press L3 to set up the BG worker.";
@@ -115,7 +125,7 @@ void ServiceClient::dispatch(std::string packet) {
     Writer request{std::move(packet)};
     Reader command(request.bytes);
     const auto op = command.u32();
-    if (op == PAUSE || op == RESUME || op == CANCEL || op == REMOVE || op == REMOVE_DELETE) {
+    if (op == PAUSE || op == RESUME || op == CANCEL || op == REMOVE || op == REMOVE_DELETE || op == VERIFY) {
         // A second button press can be queued before the previous removal
         // reaches the UI. Older workers still accept edits during deletion.
         const int id = static_cast<int>(command.u32());
@@ -137,6 +147,8 @@ void ServiceClient::dispatch(std::string packet) {
             why = "To use this download method, open Downloads and press L3 to update the BG worker.";
         else if (why == "Unsupported service command" && op == ENQUEUE_FOLDER)
             why = "To use this folder, open Downloads and press L3 to update the BG worker.";
+        else if (why == "Unsupported service command" && op == VERIFY)
+            why = "To verify files, open Downloads and press L3 to update the BG worker.";
         notice = why;
         if (op == DISCOVER && pendingGame.id == discoveryId) {
             sourceError = why;

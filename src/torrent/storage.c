@@ -60,6 +60,8 @@ int tr_recheck(torrent_t *t) {
     uint8_t *buf = malloc(t->plen), h[20];
     if (!buf)
         return -1;
+    if (t->resume && opts.full_check)
+        t->resume->valid = 0;
     int indexed = t->resume && t->resume->valid;
     uint64_t work = 0, checked = 0, read_bytes = 0;
     unsigned rejected = 0;
@@ -98,6 +100,34 @@ int tr_recheck(torrent_t *t) {
         (long long)(tr_now_ms() - start), tr_stopped() ? " (stopped)" : "");
     free(buf);
     return tr_stopped() ? -1 : 0;
+}
+
+/* seed_only: every piece is offered, and hashed before its first byte leaves. */
+int tr_assume_complete(torrent_t *t) {
+    t->unproven = malloc(t->npieces);
+    if (!t->unproven)
+        return -1;
+    memset(t->unproven, 1, t->npieces);
+    memset(t->have, 1, t->npieces);
+    return 0;
+}
+int tr_prove_piece(torrent_t *t, uint32_t i) {
+    if (!t->unproven || !t->unproven[i])
+        return 0;
+    uint32_t n = tr_piece_len(t, i);
+    uint8_t h[20], *buf = malloc(n);
+    if (!buf)
+        return -1;
+    int bad = tr_io_range(t, (uint64_t)i * t->plen, buf, n, 0);
+    if (!bad) {
+        tr_sha1(buf, n, h);
+        bad = memcmp(h, t->hashes + (size_t)i * 20, 20) != 0;
+    }
+    free(buf);
+    if (bad)
+        return 1;
+    t->unproven[i] = 0;
+    return 0;
 }
 
 // Checks a finished piece against its hash and writes it out. Safe to call from the hasher thread: it only reads the

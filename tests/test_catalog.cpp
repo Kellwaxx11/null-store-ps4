@@ -342,6 +342,56 @@ int main(){
     ui.jobs.clear();ui.action(BACK);
     // Download queue: Settings stays closed, only finished downloads install, Square cancels and deletes.
     ui.action(TAB_PREV);assert(ui.tab==TAB_DOWNLOADS);ui.action(SETTINGS);assert(!ui.settings&&ui.torrentSettings&&ui.dialogOpen()&&ui.tab==TAB_DOWNLOADS&&ui.torrentSelected==0);ui.action(CONFIRM);assert(ui.torrent.activeDownloads()==3);ui.action(SETTINGS);assert(!ui.torrentSettings&&!ui.settings&&ui.tab==TAB_DOWNLOADS);ui.torrent=TorrentSettings();saveTorrentSettings("build/test-data",ui.torrent);ui.action(SEARCH);assert(!ui.installPicker);
+    // Cross on a finished download always gets an answer.
+    {
+        const auto jobs = ui.jobs;
+        const auto queueState = ui.queueState;
+        const int selected = ui.jobSelected;
+        DownloadRow done;
+        done.id = 7;
+        done.state = DownloadState::Complete;
+        done.phase = "Complete";
+        const auto press = [&](DownloadQueueState state, const char* phase) {
+            done.phase = phase;
+            ui.jobs = {done};
+            ui.jobSelected = 0;
+            ui.queueState = state;
+            ui.notice.clear();
+            ui.seedRequested(1000);
+            ui.updateSeedRequest(1000);
+            assert(ui.notice.empty());
+        };
+        const uint64_t late = 1000 + StoreState::kSeedReplyMicros;
+        press(DownloadQueueState::Ready, "Complete");
+        ui.jobs[0].phase = "Waiting to seed";
+        ui.updateSeedRequest(2000);
+        ui.updateSeedRequest(late);
+        assert(ui.notice.empty());
+        press(DownloadQueueState::Ready, "Complete");
+        ui.jobs[0].phase = "Debrid downloads are not seeded.";
+        ui.updateSeedRequest(2000);
+        assert(ui.notice == "Debrid downloads are not seeded.");
+        // Pressed again: the reason was already there, and it may have been solved in the meantime.
+        press(DownloadQueueState::Ready, "Uploads are off in the torrent client settings.");
+        ui.updateSeedRequest(late - 1);
+        assert(ui.notice.empty());
+        ui.updateSeedRequest(late);
+        assert(ui.notice == "Uploads are off in the torrent client settings.");
+        // A worker from before seeding ignores the request.
+        press(DownloadQueueState::WorkerUpdate, "Complete");
+        ui.updateSeedRequest(late);
+        assert(ui.notice == "To seed downloads, open Downloads and press L3 to update the BG worker.");
+        // Stopping needs no answer, and neither does a download that was removed.
+        press(DownloadQueueState::Ready, "Seeding: 2 peers, 5 MB uploaded");
+        ui.updateSeedRequest(late);
+        press(DownloadQueueState::Ready, "Complete");
+        ui.jobs.clear();
+        ui.updateSeedRequest(late);
+        assert(ui.notice.empty());
+        ui.jobs = jobs;
+        ui.queueState = queueState;
+        ui.jobSelected = selected;
+    }
     // Recovery requires a separate start action, but it uses the usual labels.
     {
         const char* started = "BG worker started. You can close NULL_store.";

@@ -75,7 +75,7 @@ inline std::string serialize(const std::vector<DownloadRow>& jobs) {
     std::string s;
     for (const auto& j : jobs) {
         s += std::to_string(j.id)+"\t"+std::to_string(j.gameId)+"\t"+field(j.title)+"\t"+field(j.url)+"\t"+
-            std::to_string(int(j.state))+"\t"+std::to_string(j.done)+"\t"+std::to_string(j.total)+"\t"+
+            std::to_string(int(j.verify ? DownloadState::Complete : j.state))+"\t"+std::to_string(j.done)+"\t"+std::to_string(j.total)+"\t"+
             field(j.error)+"\t"+field(j.page)+"\t"+field(j.infoHash)+"\t"+(j.removed?"1":"0")+"\t"+
             (j.deleteFiles?"1":"0")+"\t"+field(j.outputDir)+"\n";
     }
@@ -274,7 +274,17 @@ inline bool load(const std::string& root, std::vector<DownloadRow>& jobs, int& n
         auto& row = item.second;
         if (!healthy) {
             row.deleteFiles = false;
+            // Every piece of a finished download was hashed before it was saved as
+            // Complete. Keep it installable; the user can verify its files by hand.
+            if (!row.removed && row.state == DownloadState::Complete && row.total && row.done == row.total &&
+                !row.infoHash.empty() && !row.outputDir.empty()) {
+                nextId = std::max(nextId, row.id + 1);
+                jobs.push_back(std::move(row));
+                continue;
+            }
             row.state = row.removed ? DownloadState::Cancelled : DownloadState::Paused;
+            // A count from a damaged queue proves nothing: only a new check may finish the download.
+            if (row.total && row.done >= row.total) row.done = row.total - 1;
             row.error = row.outputDir.empty() ? "Recovered torrent. Select its original download location in Settings, then press X." :
                 "Recovered saved queue. Press X to check the files and resume.";
             row.phase = "Recovered download";

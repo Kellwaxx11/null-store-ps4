@@ -60,6 +60,27 @@ void showQueue(StoreState& ui)
     ui.jobs.push_back(failed);
 }
 
+void showSeeding(StoreState& ui)
+{
+    showQueue(ui);
+    ui.jobs.clear();
+    DownloadRow job = sampleJob(1, "Shared sample", DownloadState::Complete, 700000000, 700000000);
+    job.phase = "Seeding: 3 peers, 128 MB uploaded";
+    job.rate = 1800000;
+    job.peers = 3;
+    ui.jobs.push_back(job);
+    job = sampleJob(2, "Sample waiting for its turn", DownloadState::Complete, 700000000, 700000000);
+    job.phase = "Waiting to seed";
+    ui.jobs.push_back(job);
+    ui.jobs.push_back(sampleJob(3, "Finished sample", DownloadState::Complete, 700000000, 700000000));
+    job = sampleJob(4, "Finished through a Debrid service", DownloadState::Complete, 47490859008, 47490859008);
+    job.phase = "Debrid downloads are not seeded.";
+    ui.jobs.push_back(job);
+    job = sampleJob(5, "Finished with uploads turned off", DownloadState::Complete, 700000000, 700000000);
+    job.phase = "Uploads are off in the torrent client settings.";
+    ui.jobs.push_back(job);
+}
+
 void showInstallError(StoreState& ui)
 {
     showQueue(ui);
@@ -168,6 +189,7 @@ const std::vector<Scene>& scenes()
              ui.sources = { { "Base game (v1.00)", "" }, { "Update (v1.05)", "" }, { "DLC pack", "" } };
          } },
         { "downloads", showQueue },
+        { "downloads-seeding", showSeeding },
         { "downloads-worker-update", [](StoreState& ui) {
              showQueue(ui);
              ui.queueState = DownloadQueueState::WorkerUpdate;

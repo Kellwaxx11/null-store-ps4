@@ -210,6 +210,7 @@ void tr_free_torrent(torrent_t *t) {
     free(t->trackers);
     free(t->files);
     free(t->have);
+    free(t->unproven);
     tr_resume_free(t->resume);
     tr_bfree(t->root);
     memset(t, 0, sizeof *t);
@@ -419,23 +420,27 @@ int tr_load_torrent(torrent_t *t, const uint8_t *data, size_t len) {
     t->have = calloc(t->npieces, 1);
     if (!t->have)
         return -1;
-    if (tr_mkpath(output_dir))
+    if (!opts.seed_only && tr_mkpath(output_dir))
         return -1;
     for (size_t i = 0; i < t->nfiles; i++) {
         char dir[1100];
         strcpy(dir, t->files[i].path);
         char *sl = strrchr(dir, '/');
         *sl = 0;
-        if (tr_mkpath(dir))
+        if (!opts.seed_only && tr_mkpath(dir))
             return -1;
-        int flags = O_RDWR | O_CREAT;
+        int flags = opts.seed_only ? O_RDONLY : O_RDWR | O_CREAT;
 #ifdef O_NOFOLLOW
         flags |= O_NOFOLLOW;
 #endif
         t->files[i].fd = open(t->files[i].path, flags, 0666);
         struct stat st;
         if (t->files[i].fd < 0 || portalDescriptorInfo(t->files[i].fd, &st) || !S_ISREG(st.st_mode)) {
-            tr_fail("Cannot open download file");
+            tr_fail(opts.seed_only ? TORRENT_SEED_DAMAGED : "Cannot open download file");
+            return -1;
+        }
+        if (opts.seed_only && (uint64_t)st.st_size != t->files[i].len) {
+            tr_fail(TORRENT_SEED_DAMAGED);
             return -1;
         }
     }

@@ -13,7 +13,7 @@ class ServiceClient {
     bool setupRequested=false,setupReplacement=false,stopRequested=false,quietStop=false,setupBusy=false,launchBusy=false;
     static void* entry(void*);void loop();bool call(const PortalIPC::Writer&,std::string&,std::string&);void push(const PortalIPC::Writer&);
 public:
-    ServiceClient(std::string);~ServiceClient();bool start();void discover(const Game&);bool takeSources(std::vector<TorrentLink>&,std::string&,std::string&);bool enqueue(const Game&,const TorrentLink&,const std::string&metadata,std::string&why,int provider=-1);void toggle(int);void cancel(int);void remove(int,bool deleteFiles=false);bool takeNotice(std::string&);std::string connectionStatus();void setup(bool replacement = false);void stopService(bool quiet=false);bool isConnected();bool setupInProgress();
+    ServiceClient(std::string);~ServiceClient();bool start();void discover(const Game&);bool takeSources(std::vector<TorrentLink>&,std::string&,std::string&);bool enqueue(const Game&,const TorrentLink&,const std::string&metadata,std::string&why,int provider=-1);void toggle(int);void cancel(int);void verify(int);void remove(int,bool deleteFiles=false);bool takeNotice(std::string&);std::string connectionStatus();void setup(bool replacement = false);void stopService(bool quiet=false);bool isConnected();bool setupInProgress();
     bool snapshot(uint64_t&, std::vector<DownloadRow>&, DownloadQueueState* state = nullptr);
     bool hasQueue();
     void workerStatus(bool& running, bool& current);

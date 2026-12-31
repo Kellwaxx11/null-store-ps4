@@ -94,6 +94,8 @@ int tr_checkpoint_restore(torrent_t *t) {
 }
 int tr_checkpoint_save(torrent_t *t, int force) {
     resume_state *r = t->resume;
+    if (opts.seed_only) /* nothing changes on disk while sharing finished files */
+        return 0;
     if (!r || !r->path[0] || io_failed)
         return -1;
     int64_t now = tr_now_ms();

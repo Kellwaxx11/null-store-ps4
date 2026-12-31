@@ -299,10 +299,17 @@ void Application::handleInput()
     // everywhere else.
     if (pad_.pressed(BtnCross)) {
         if (ui.tab == TAB_DOWNLOADS && !ui.dialogOpen()) {
-            if (ui.canEditQueue() && ui.selectedJob()) downloads_->toggle(ui.selectedJob());
+            if (ui.canEditQueue() && ui.selectedJob()) {
+                ui.seedRequested(sceKernelGetProcessTime());
+                downloads_->toggle(ui.selectedJob());
+            }
         } else {
             ui.action(CONFIRM);
         }
+    }
+    // R3 checks a finished download piece by piece and repairs what is damaged.
+    if (pad_.pressed(BtnR3) && ui.tab == TAB_DOWNLOADS && !ui.dialogOpen() && ui.canEditQueue() && ui.finishedJob()) {
+        downloads_->verify(ui.finishedJob());
     }
     if (pad_.pressed(BtnOptions)) {
         ui.action(SETTINGS); // Settings on the catalogue, the torrent client on the Downloads tab
@@ -606,6 +613,7 @@ void Application::syncWorkers()
         if (ui.queueState != previousQueueState)
             portalNetworkTrace("queue view: state=%d visible=%zu", int(ui.queueState), ui.jobs.size());
     }
+    ui.updateSeedRequest(sceKernelGetProcessTime());
 
     // Title IDs the cover cache read from the sources' game pages, passed on
     // to the same games in the other sources.

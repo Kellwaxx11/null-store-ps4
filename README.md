@@ -60,6 +60,8 @@ Select **Play trailer** and press **X**, or press **L3** on the game page. On se
 | In Downloads | Control |
 | --- | --- |
 | Pause or resume the highlighted transfer | **X** |
+| Seed a finished torrent, or stop seeding | **X** |
+| Verify the files of a finished download | **R3** |
 | Remove a transfer and choose whether to keep its files | **Square** |
 | Install a package from a completed transfer | **Triangle**, select a compatible `.pkg`, then **X** |
 | Open the **BG worker** menu | **L3** |
@@ -69,6 +71,12 @@ Select **Play trailer** and press **X**, or press **L3** on the game page. On se
 **If a direct torrent is waiting for seeds**, leave it running. It keeps looking for peers. When both slots are busy and another download is queued, a torrent can give up its slot after 10 minutes without peers or 30 minutes without data. It keeps its progress and retries automatically. Press **X** to pause it. For the same behavior in the background, update the BG worker from **Downloads → L3**.
 
 **To remove a download**, press **Square** and choose whether to keep its files. **Remove and delete files** also deletes the download folder and its saved progress. The entry disappears when the queue accepts the request. If the download is active, the app waits for it to stop writing before deleting its files. If deletion fails, the entry returns with an error. Update the BG worker to **01.07** to process removals while both download slots are busy.
+
+**A finished download stays ready to install.** Once every piece has been checked, pausing, resuming or seeding does not change that. A Debrid download that has all its data but was never marked as finished is checked on the console when the queue starts, without contacting the service.
+
+**To verify a finished download**, highlight it and press **R3**. Use this if an installation keeps failing. The store reads every file again, which can take a while for a large game, and downloads only missing or damaged parts. Nothing is verified unless you ask for it. Press **X** to stop. If no damage was found by then, the download is still ready to install.
+
+**To seed a finished torrent**, highlight it and press **X**. Other people can then download it from you until you press **X** again. To share every torrent after it finishes, use **Settings → Torrent client**. Uploading must be turned on there. Downloads made through a Debrid service are not seeded. The row shows **Seeding** with the number of peers and the data uploaded, or the reason why it is not shared. To verify or seed in the background, update the BG worker from **Downloads → L3**.
 
 **To change where future downloads go**, open **Options → Download location** from the catalogue. Choose a drive, open a folder and select the current folder. Existing transfers keep their original locations.
 
@@ -139,7 +147,7 @@ NULL_store uses the console language for its menus. The languages available insi
 
 NULL_store is a BitTorrent client for listings from third-party sites. This project publishes the app with its optional BG worker. It does not host, store or distribute game files through this repository or a NULL_store server.
 
-The app saves downloads on your PS4 and may upload pieces of those files to other BitTorrent peers during a transfer. **Settings → Torrent client** turns uploading off, limits speeds and connections, and can keep sharing a finished download until an upload ratio or a time is reached; sharing after the download is off by default. Check your local laws and only download or share content you have permission to use.
+The app saves downloads on your PS4 and may upload pieces of those files to other BitTorrent peers during a transfer. **Settings → Torrent client** turns uploading off, limits speeds and connections, and can keep sharing a finished download until an upload ratio or a time is reached. Sharing after the download is off by default. You can also start and stop it for one torrent in **Downloads**. Check your local laws and only download or share content you have permission to use.
 
 ## Source and building
 

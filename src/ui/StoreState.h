@@ -751,6 +751,45 @@ struct StoreState {
     }
 
     int selectedJob() { return jobs.empty() ? 0 : jobs[std::min(jobSelected, int(jobs.size()) - 1)].id; }
+    int finishedJob() const {
+        if (jobs.empty()) return 0;
+        const DownloadRow& job = jobs[std::min(jobSelected, int(jobs.size()) - 1)];
+        return job.state == DownloadState::Complete ? job.id : 0;
+    }
+
+    // Cross on a finished download: the row shows that seeding started, a notice says why it did not.
+    static constexpr uint64_t kSeedReplyMicros = 3000000;
+    int seedRequestJob = 0;
+    std::string seedRequestPhase;
+    uint64_t seedRequestDeadline = 0;
+
+    void seedRequested(uint64_t now)
+    {
+        seedRequestJob = 0;
+        if (!finishedJob() || seedingDownload(jobs[std::min(jobSelected, int(jobs.size()) - 1)])) return;
+        seedRequestJob = finishedJob();
+        seedRequestPhase = jobs[std::min(jobSelected, int(jobs.size()) - 1)].phase;
+        seedRequestDeadline = now + kSeedReplyMicros;
+    }
+
+    void updateSeedRequest(uint64_t now)
+    {
+        if (!seedRequestJob) return;
+        const auto job = std::find_if(jobs.begin(), jobs.end(),
+                                      [this](const DownloadRow& row) { return row.id == seedRequestJob; });
+        if (job == jobs.end() || job->state != DownloadState::Complete || seedingDownload(*job)) {
+            seedRequestJob = 0;
+            return;
+        }
+        // The same reason as before may be an old answer, so give the worker time to change it.
+        const bool late = now >= seedRequestDeadline;
+        if (seedingRefused(*job) && (late || job->phase != seedRequestPhase)) notice = job->phase;
+        else if (!late) return;
+        else if (queueState == DownloadQueueState::WorkerUpdate)
+            notice = "To seed downloads, open Downloads and press L3 to update the BG worker.";
+        else notice = "Could not start seeding. Check the network and try again.";
+        seedRequestJob = 0;
+    }
 
     static bool downloadMatches(const DownloadRow& job, const Game& game)
     {

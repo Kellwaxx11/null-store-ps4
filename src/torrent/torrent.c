@@ -3,6 +3,8 @@
 
 /* Every piece is verified: make the files whole on disk. Nonzero on failure. */
 int tr_finish_files(torrent_t *t) {
+    if (opts.seed_only)
+        return 0;
     for (size_t i = 0; i < t->nfiles; i++) {
         if (ftruncate(t->files[i].fd, t->files[i].len) || fsync(t->files[i].fd)) {
             tr_fail("Could not flush completed files to disk");
@@ -16,10 +18,12 @@ int tr_finish_files(torrent_t *t) {
 static int download(torrent_t *t) {
     LOG("Torrent: %s, %llu bytes, %u pieces of %u bytes, %u files, %u trackers", t->name, (unsigned long long)t->total,
         t->npieces, t->plen, (unsigned)t->nfiles, (unsigned)t->ntrackers);
-    if (tr_recheck(t))
+    if (opts.seed_only ? tr_assume_complete(t) : tr_recheck(t))
         return -1;
     g_nhave = tr_count_have(t);
     g_have_bytes = tr_have_bytes(t);
+    if (callbacks->checked)
+        callbacks->checked(callbacks->user, g_have_bytes, t->total);
     LOG("Existing data: %u/%u pieces verified", g_nhave, t->npieces);
     uint64_t left = t->total - g_have_bytes;
     struct statvfs fs;
@@ -44,7 +48,14 @@ static int download(torrent_t *t) {
             LOG("STORAGE statvfs failed path=%s errno=%d (%s)", output_dir, storageError, strerror(storageError));
         }
     }
-    if (g_nhave < t->npieces) {
+    if (g_nhave == t->npieces && opts.seed_mode) {
+        int r = tr_swarm(t); /* already complete: share the files, whatever happens to the network */
+        if (opts.seed_only && (r || io_failed)) {
+            if (!last_error[0])
+                tr_fail("Could not start seeding. Check the network and try again.");
+            return -1;
+        }
+    } else if (g_nhave < t->npieces) {
         int r = tr_swarm(t);
         if ((tr_stopped() || g_stopped) && g_nhave != t->npieces)
             return 1; /* stopped while seeding is not a stop: the download finished */
@@ -73,15 +84,17 @@ int torrent_run(const char *metainfo, const char *destination, const torrent_cal
     for (int i = 0; i < 3; i++)
         rids[i] = -1;
     callbacks = cb;
-    opts = (torrent_options){1, 0, 0, MAX_CONN, 1, 1, 0, 0, 0, 10, 30}; /* upload, no limits, DHT, forwarding, plain first, no seeding */
+    opts = (torrent_options){1, 0, 0, MAX_CONN, 1, 1, 0, 0, 0, 10, 30, 0, 0, 0, 0}; /* upload, no limits, DHT, forwarding, plain first, no seeding */
     if (cb && cb->options) {
         opts = *cb->options;
         if (opts.max_conn < 1 || opts.max_conn > MAX_CONN)
             opts.max_conn = MAX_CONN;
         if (opts.encryption < 0 || opts.encryption > 3)
             opts.encryption = 0;
-        if (opts.seed_mode < 0 || opts.seed_mode > 2 || !opts.seed_value || !opts.upload)
+        if (opts.seed_mode < 0 || opts.seed_mode > 3 || (opts.seed_mode != 3 && !opts.seed_value) || !opts.upload)
             opts.seed_mode = 0;
+        if (opts.seed_only && !opts.seed_mode)
+            opts.seed_only = 0;
         if (!opts.no_peers_minutes)
             opts.no_peers_minutes = 10;
         if (!opts.stall_minutes)

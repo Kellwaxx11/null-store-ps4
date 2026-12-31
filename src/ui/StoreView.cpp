@@ -707,12 +707,6 @@ void StoreView::drawDownloads(StoreState& s)
                      ui::baseline(r_, kHintCenter, kFontLabel), kFontLabel, kMuted) +
              32.0f;
     }
-    if (s.canEditQueue()) {
-        r_.textFit(tr("New downloads: ") + tr(s.downloadLocationName()), x,
-                   ui::baseline(r_, kHintCenter, kFontLabel), kFontLabel, kDim, 420.0f);
-    } else if (count) {
-        r_.text(tr("View only"), x, ui::baseline(r_, kHintCenter, kFontLabel), kFontLabel, kMuted);
-    }
     // What the controller does depends on the download under the cursor:
     // only a finished one can be installed.
     std::vector<Hint> hints;
@@ -723,19 +717,34 @@ void StoreView::drawDownloads(StoreState& s)
             hints.push_back({ { Key::Cross }, tr("Pause / Resume") });
         } else {
             hints.push_back({ { Key::Triangle }, tr("Install") });
+            hints.push_back({ { Key::Cross }, seedingDownload(job) ? tr("Stop seeding") : tr("Seed") });
+            hints.push_back({ { Key::R3 }, tr("Verify files") });
         }
         hints.push_back({ { Key::Square }, finished ? tr("Delete") : tr("Cancel") });
     }
     hints.push_back({ { Key::Options }, tr("Torrent client") });
     hints.push_back({ { Key::L3 }, tr("BG worker") });
     hints.push_back({ { Key::Circle }, tr("Back") });
+    if (s.canEditQueue()) {
+        // A finished download has more buttons to show, so the folder gets what they leave.
+        const float room = kContentRight - ui::hintsWidth(r_, hints, kKeySize) - 32.0f - x;
+        if (room >= 160.0f) {
+            r_.textFit(tr("New downloads: ") + tr(s.downloadLocationName()), x,
+                       ui::baseline(r_, kHintCenter, kFontLabel), kFontLabel, kDim, std::min(room, 420.0f));
+        }
+    } else if (count) {
+        r_.text(tr("View only"), x, ui::baseline(r_, kHintCenter, kFontLabel), kFontLabel, kMuted);
+    }
     ui::hintsUntil(r_, kContentRight, kHintTop, hints, kKeySize);
 }
 
 void StoreView::drawJob(const DownloadRow& job, const std::string& title, const Rect& rect, bool focused,
                         DownloadQueueState queueState)
 {
-    const Color tone = stateColor(job.state);
+    const bool seeding = seedingDownload(job);
+    const bool finished = job.state == DownloadState::Complete;
+    const Color tone = seeding ? kAccent : stateColor(job.state);
+    const std::string label = tr(seeding ? "Seeding" : stateName(job.state));
     ui::surface(r_, rect, kRowRadius, focused);
     if (focused) {
         ui::selectionReflection(r_, rect, kRowRadius, reflection_, 1.0f);
@@ -743,8 +752,8 @@ void StoreView::drawJob(const DownloadRow& job, const std::string& title, const 
     const float left = rect.x + 28.0f;
     const float right = rect.right() - 28.0f;
 
-    const float badge = ui::chipWidth(r_, tr(stateName(job.state)));
-    ui::chip(r_, right - badge, rect.y + 14.0f, tr(stateName(job.state)), tone, Color(0, 0, 0, 0));
+    const float badge = ui::chipWidth(r_, label);
+    ui::chip(r_, right - badge, rect.y + 14.0f, label, tone, Color(0, 0, 0, 0));
     r_.textFit(title, left, rect.y + 42.0f, 28, kText, rect.w - 56.0f - badge - 24.0f);
 
     const double fraction = job.total ? std::min(1., double(job.done) / job.total) : 0;
@@ -757,15 +766,19 @@ void StoreView::drawJob(const DownloadRow& job, const std::string& title, const 
     }
     std::string stats = bytesText(job.done) + " / " + (job.total ? bytesText(job.total) : tr("size pending")) +
                         kDot + std::to_string(int(fraction * 100)) + "%";
-    if (queueState != DownloadQueueState::Saved) {
+    // A finished download only transfers while it is seeded, and its status text counts those peers.
+    if (queueState != DownloadQueueState::Saved && (!finished || seeding)) {
         stats += kDot + bytesText((uint64_t)job.rate) + "/s";
-        if (!viaDebrid) stats += kDot + trf("{0} peers", std::to_string(job.peers));
+        if (!viaDebrid && !seeding) stats += kDot + trf("{0} peers", std::to_string(job.peers));
     }
     const float used = r_.textFit(stats, left, rect.y + 100.0f, kFontLabel, kText, 900.0f);
     // Saved history may contain stale edit prompts from the last live update.
     if (queueState == DownloadQueueState::Saved) return;
     const bool failed = !job.error.empty();
-    textFitRight(trMessage(failed ? job.error : job.phase), right, rect.y + 100.0f, kFontSmall, failed ? kError : kMuted,
+    // The label already says that it is complete.
+    const std::string detail = failed ? job.error : finished && job.phase == stateName(job.state) ? "Not seeding" : job.phase;
+    textFitRight(trMessage(detail), right, rect.y + 100.0f, kFontSmall,
+                 failed ? kError : seeding ? kAccentBright : seedingRefused(job) ? kWarning : kMuted,
                  rect.w - 56.0f - used - 40.0f);
 }
 
@@ -878,7 +891,10 @@ void StoreView::drawInstallPicker(const StoreState& s)
         dialogHints(frame, {{{Key::Circle}, tr("Cancel")}});
         return;
     }
-    const char* instruction = !worker ? tr("Choose a package. Install the base game before updates or DLC.") :
+    const bool failedInstall = !worker && s.installSelected < int(s.packages.size()) &&
+                               s.packages[s.installSelected].state == InstallState::Error;
+    const char* instruction = failedInstall ? tr("If this keeps failing, close this window and press R3 to verify the files.") :
+                              !worker ? tr("Choose a package. Install the base game before updates or DLC.") :
                               s.showWorkerWarning ? tr("Users reported crashes on PS4 14.02 in earlier versions. Use in-app downloads.") :
                               installed ? tr("Close this window, then press L3 to start the BG worker.") :
                               s.startAfterWorkerUpdate && s.workerRunning ? tr("Confirm to stop, update and restart the BG worker.") :

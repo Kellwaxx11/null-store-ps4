@@ -2,6 +2,7 @@
 // after their parts were filled in by the engine.
 #include "../src/ui/I18n.h"
 
+#include "../src/torrent.h"
 #include <cassert>
 #include <iostream>
 #include <string>
@@ -64,7 +65,21 @@ int main()
                                   "New installation", "Start a new installation?", "Retry",
                                   "Users reported crashes on PS4 14.02 in earlier versions. Use in-app downloads.",
                                   "Not installed.", "Running.", "BG worker started.",
-                                  "BG worker is starting. Try again shortly.", "BG worker removed. Your downloads are saved."}) {
+                                  "BG worker is starting. Try again shortly.", "BG worker removed. Your downloads are saved.",
+                                  "Seed", "Stop seeding", "Verify files", "Seeding: 3 peers, 12 MB uploaded", "Waiting to seed",
+                                  "Finished seeding. Thank you for sharing.", "Debrid downloads are not seeded.",
+                                  "Uploads are off in the torrent client settings.",
+                                  "Could not start seeding. Check the network and try again.",
+                                  "If this keeps failing, close this window and press R3 to verify the files.",
+                                  "Waiting to verify files", "Preparing the file check", "Stopping the file check",
+                                  "Files verified. No damage found.", "Files repaired and verified.",
+                                  "Damaged files found. Downloading the affected parts again.", TORRENT_SEED_DAMAGED,
+                                  "The torrent metadata is missing. Verify the files to restore it.",
+                                  "Could not start the file check. Try again.",
+                                  "Could not read the downloaded files. Check the download drive and try again.",
+                                  "Could not prepare the damaged files for repair. Check the download drive and retry.",
+                                  "Not enough memory for this transfer. Lower the active downloads in Settings and retry.",
+                                  "To verify files, open Downloads and press L3 to update the BG worker."}) {
             const auto translated = trMessage(label);
             assert(!translated.empty() && translated != label);
         }

@@ -56,5 +56,14 @@ int debridRun(const DebridNet& net, const DebridConfig& config, const std::strin
               const std::string& statePath, const std::string& destination, const torrent_callbacks* callbacks,
               const std::string& receiptPath = {});
 
+// Hashes the files of a finished download without contacting the service: 0 intact and recorded in the
+// receipt, 1 stopped, -1 the files could not be read, DEBRID_DAMAGED when debridRun() has to repair them.
+// Then callbacks->checked is called and the receipt removed before the damaged parts are marked.
+enum { DEBRID_DAMAGED = 2 };
+int debridVerify(const std::string& metainfo, const std::string& destination, const torrent_callbacks* callbacks,
+                 const std::string& receiptPath);
+// Every file is on the drive at its full size, so only its hashes are left to check.
+bool debridFilesPresent(const std::string& metainfo, const std::string& destination);
+
 // For tests: the magnet link of a torrent (its info hash, name and trackers).
 std::string debridMagnet(const std::string& metainfo);

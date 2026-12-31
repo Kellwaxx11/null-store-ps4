@@ -14,10 +14,15 @@ typedef struct {
     int dht;               /* 1: look peers up in the DHT */
     int port_forward;      /* 1: ask the router for the listening port (NAT-PMP/UPnP) */
     int encryption;        /* 0: plain first, encrypted when a peer needs it; 1: encrypted first; 2: encrypted only; 3: never */
-    int seed_mode;         /* after the download: 0 stop, 1 until the upload ratio is reached, 2 for a time */
+    int seed_mode;         /* after the download: 0 stop, 1 until the upload ratio is reached, 2 for a time, 3 until stopped */
     uint32_t seed_value;   /* seed_mode 1: ratio in hundredths; seed_mode 2: minutes */
     uint32_t no_peers_minutes; /* give up when no peer is known after this long, 0 is 10 */
     uint32_t stall_minutes;    /* give up when peers are known but send no data for this long, 0 is 30 */
+    int full_check;            /* 1: hash every piece on disk, even those missing from the resume index */
+    int seed_only;             /* 1: share finished files. They are opened read-only and never downloaded again.
+                                  Each piece is hashed when a peer first asks for it instead of all of them up front. */
+    uint64_t seed_uploaded;    /* bytes uploaded and time spent in earlier seeding runs, counted against the limit */
+    uint64_t seed_elapsed_ms;
 } torrent_options;
 /* Concurrent calls keep independent torrent/network state. HTTP results must be malloc-owned. */
 typedef struct {
@@ -37,6 +42,11 @@ typedef struct {
     /* Optional: called once, from the engine's thread, when every piece is verified and the files are flushed.
        With seeding on, torrent_run keeps serving peers after this call until the seeding limit or stopped(). */
     void (*completed)(void *);
+    /* Optional: called once after the saved files were checked, before any peer is contacted.
+       have is less than total when a piece is missing or damaged and will be downloaded. */
+    void (*checked)(void *, uint64_t have, uint64_t total);
+    /* Optional: called while seeding with the totals to store for the next run. */
+    void (*seeding)(void *, uint64_t uploaded, uint64_t elapsed_ms);
     /* Optional. While idle, return nonzero to release this slot for another job.
        Without a request to yield, keep discovering peers indefinitely. */
     int (*yield_if_idle)(void *);
@@ -57,6 +67,7 @@ int torrent_verify_files(const unsigned char*, size_t, torrent_file_open, torren
 /* torrent_run: 0 completed, 1 stopped, TORRENT_YIELDED can be retried, -1 failed.
    Stopping and yielding retain the files. A later run rechecks saved pieces. */
 enum { TORRENT_YIELDED = 2 };
+#define TORRENT_SEED_DAMAGED "A downloaded file is missing or damaged. Verify the files to repair it."
 int torrent_run(const char *metainfo, const char *destination, const torrent_callbacks *callbacks);
 #ifdef __cplusplus
 }

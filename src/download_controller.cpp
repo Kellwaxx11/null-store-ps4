@@ -123,6 +123,7 @@ void DownloadController::toggle(int id) {
     }
     pthread_mutex_unlock(&mutex);
 }
+void DownloadController::verify(int id){MutexLock lock(mutex);if(local)local->verify(id);else remote.verify(id);}
 void DownloadController::cancel(int id){pthread_mutex_lock(&mutex);if(local)local->cancel(id);else remote.cancel(id);pthread_mutex_unlock(&mutex);}
 void DownloadController::remove(int id, bool deleteFiles) {
     pthread_mutex_lock(&mutex);

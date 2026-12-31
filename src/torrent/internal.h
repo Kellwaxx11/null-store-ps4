@@ -175,6 +175,7 @@ typedef struct {
     tfile_t *files;
     size_t nfiles;
     uint8_t *have;
+    uint8_t *unproven; /* seed_only: pieces not hashed yet in this run */
     uint32_t nhave;
     char **trackers;
     size_t ntrackers;
@@ -379,6 +380,8 @@ void tr_piece_done(torrent_t *t, int a, int64_t now);
 uint32_t tr_piece_len(torrent_t *t, uint32_t i);
 int tr_quitting(void);
 int tr_recheck(torrent_t *t);
+int tr_assume_complete(torrent_t *t);
+int tr_prove_piece(torrent_t *t, uint32_t i);
 void tr_report(torrent_t *t, const char *phase, unsigned peers);
 void tr_report_now(const char *phase, unsigned peers);
 void tr_req_drop(conn_t *c, int i, int cancel);
