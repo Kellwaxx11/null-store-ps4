@@ -11,6 +11,15 @@
 // The system's application id for the worker, used to refuse a start while an old instance is still listed.
 extern "C" int workerAppId(const char*) __asm__("sceLncUtilGetAppId");
 
+// Every query of the worker's application id goes through here, so service-setup.log shows the raw value
+// before and after each call. Each line is fsynced by serviceSetupLog.
+static uint32_t workerInstanceLogged(const char* when) {
+    serviceSetupLog(false, "worker instance %s: querying NULL00003", when);
+    const uint32_t raw = static_cast<uint32_t>(workerAppId("NULL00003"));
+    serviceSetupLog(false, "worker instance %s: NULL00003 raw=0x%08X", when, static_cast<unsigned>(raw));
+    return raw;
+}
+
 bool portalWorkerRunning() {
     PortalIPC::Writer w;
     w.u32(PortalIPC::PING);
@@ -60,7 +69,7 @@ bool portalStartPackagedWorker(std::string& error) {
     if (!portalWorkerRunning()) {
         // A previous instance that the system still lists would collide with this start, so it is refused.
         // The worker's own id is NULL00003; PRTS00001 is the rooted service and is not checked here.
-        const uint32_t listed = static_cast<uint32_t>(workerAppId("NULL00003"));
+        const uint32_t listed = workerInstanceLogged("before start");
         if ((listed & 0xff000000u) == 0x60000000u) {
             error = "The previous worker is still listed by the PS4. Wait a moment, then try again.";
             serviceSetupLog(false, "Worker launch blocked: instance 0x%08X still listed", static_cast<unsigned>(listed));
@@ -100,13 +109,19 @@ bool portalStartPackagedWorker(std::string& error) {
         params.LaunchAppCheck_flag = LaunchApp_None;
         const char* arguments[] = { kWorkerStartArgument, nullptr };
         serviceSetupLog(false, "Calling PS4 launcher for the foreground user");
+        serviceSetupLog(false, "sceLncUtilLaunchApp begin: NULL00003 user=%u", params.user_id);
+        const uint64_t launchBegin = sceKernelGetProcessTime();
         const int result = sceLncUtilLaunchApp("NULL00003", arguments, &params);
+        serviceSetupLog(false, "sceLncUtilLaunchApp returned raw=0x%08X after %llu us", static_cast<unsigned>(result),
+                        static_cast<unsigned long long>(sceKernelGetProcessTime() - launchBegin));
         serviceSetupLog(false, "Packaged worker launch => 0x%08X", static_cast<unsigned>(result));
         if (result < 0 && !portalWorkerRunning()) {
             char code[16];
             snprintf(code, sizeof code, "0x%08X", static_cast<unsigned>(result));
             error = std::string("PS4 could not launch Download Worker (") + code +
                     "). Keep NULL_store open to download.";
+            serviceSetupLog(false, "Worker launch failed: raw=0x%08X; start record kept at %s", static_cast<unsigned>(result),
+                            attempt.c_str());
             return false;
         }
         const uint64_t deadline = sceKernelGetProcessTime() + 15000000;
@@ -128,24 +143,27 @@ bool portalStartPackagedWorker(std::string& error) {
 }
 
 // The system's application ids are used the same way for the rooted service (service_start_ps4.cpp).
-extern "C" int workerKillApp(uint32_t) __asm__("sceLncUtilKillApp");
+// OpenOrbis SystemService.h line 19: sceSystemServiceKillApp(appid, opt, method, reason). Used only after the
+// 0x60000000-range check in portalEndStoppedWorker, with the same argument pattern the daemon writeup documents.
+extern "C" int workerKillApp(uint32_t, int32_t, int32_t, int32_t) __asm__("sceSystemServiceKillApp");
 
 // After a worker STOP, the system can still list the worker's application instance as running, and it then
 // refuses to uninstall the worker. If that instance is still there, it is ended with the same system call the
 // rooted service uses. Each step is logged to service-setup.log.
 void portalEndStoppedWorker() {
-    const char* title = "NULL00003";
-    const uint32_t id = static_cast<uint32_t>(workerAppId(title));
+    const uint32_t id = workerInstanceLogged("before uninstall");
     if ((id & 0xff000000u) != 0x60000000u) {
         serviceSetupLog(false, "worker instance before uninstall: none (0x%08X)", static_cast<unsigned>(id));
         return;
     }
-    const int result = workerKillApp(id);
+    const int result = workerKillApp(id, -1, 0, 0);
     serviceSetupLog(false, "worker instance 0x%08X before uninstall: kill => 0x%08X", static_cast<unsigned>(id),
                     static_cast<unsigned>(result));
+    uint32_t after = id;
     for (int i = 0; i < 30; i++) {
-        if (static_cast<uint32_t>(workerAppId(title)) != id) break;
+        after = workerInstanceLogged("after kill");
+        if (after != id) break;
         sceKernelUsleep(100000);
     }
-    serviceSetupLog(false, "worker instance after kill: 0x%08X", static_cast<unsigned>(workerAppId(title)));
+    serviceSetupLog(false, "worker instance after kill: 0x%08X", static_cast<unsigned>(after));
 }

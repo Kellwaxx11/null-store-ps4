@@ -30,6 +30,8 @@ void serviceLogReopen(){
     fsync(serviceLogFd);
 }
 
+// Forces the lifecycle lines written so far to the disk, so a crash cannot lose them.
+void serviceLogSync(){if(serviceLogFd>=0)fsync(serviceLogFd);}
 void serviceLog(const char *format,...){
     int saved=errno;
     if(serviceLogFd<0)serviceLogReopen();

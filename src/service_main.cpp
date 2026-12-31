@@ -22,7 +22,7 @@ int main(int argc,char**argv){if(argc<2)return 1;return runPortalService(argv[1]
 static void serviceEarlyStartup() __attribute__((constructor));
 static void serviceEarlyStartup(){serviceLogReopen();serviceLogInstallCrashHandlers();serviceLog("early constructor reached; entering C++ runtime, pid=%d uid=%d",getpid(),getuid());}
 #endif
-static void serviceAtExit(){serviceLog("C runtime exit handler reached");}
+static void serviceAtExit(){serviceLog("C runtime exit handler reached");serviceLogSync();}
 #ifdef NULLSTORE_PACKAGED_WORKER
 extern "C" uint32_t sceKernelLoadStartModule(const char*,size_t,const void*,uint32_t,void*,void*);
 extern "C" int32_t sceKernelDlsym(int32_t,const char*,void**);
@@ -33,6 +33,7 @@ int runPackagedWorker(){
 int main(){
 #endif
     serviceLog("main entered; pid=%d uid=%d",getpid(),getuid());
+    serviceLogSync();
     if(atexit(serviceAtExit)!=0)serviceLog("could not register C runtime exit marker");
 #ifdef NULLSTORE_PACKAGED_WORKER
     serviceLog("Packaged worker started by request from the Downloads menu or service setup");
@@ -67,6 +68,7 @@ int main(){
     serviceLog("service server begin; root=%s port=17941",root);
     int result=runPortalService(root,portalNetworkFetch);
     serviceLog("service server returned=%d errno=%d",result,errno);
+    serviceLogSync();
     return result;
 }
 #endif
