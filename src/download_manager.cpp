@@ -51,24 +51,10 @@ static DebridConfig jobDebridConfig(const std::string& root, const std::string& 
     return debridConfig(root);
 }
 static std::string metadataPath(const std::string& root, int id) { return root + "/torrents/" + std::to_string(id) + ".torrent"; }
-static bool hasReceipt(const std::string& path, const DownloadRow& job) {
-    std::string hash;
-    std::map<std::string, uint64_t> files;
-    return readDebridReceipt(path, hash, files) && hash == job.infoHash;
-}
-static bool everyByteArrived(const DownloadRow& job) {
+// Downloaded means every byte arrived, whatever the transfer does next. Damage that is found takes
+// the affected bytes away again, so nothing else has to be asked: no service, no check of the files.
+static bool downloaded(const DownloadRow& job) {
     return job.total && job.done == job.total && !job.infoHash.empty() && !isDiagnosticTorrent(job.url);
-}
-// Downloaded means every piece passed its hash, whatever the transfer does next. Debrid
-// files are hashed after they arrive, so for those only the receipt counts.
-static bool downloaded(const std::string& root, const DownloadRow& job) {
-    const auto path = metadataPath(root, job.id);
-    return everyByteArrived(job) && (!savedDebridDownload(path) || hasReceipt(path, job));
-}
-// The rest: a Debrid service sent every byte, but the files were never compared with their hashes.
-static bool unproven(const std::string& root, const DownloadRow& job) {
-    const auto path = metadataPath(root, job.id);
-    return everyByteArrived(job) && savedDebridDownload(path) && !hasReceipt(path, job);
 }
 enum { SEED_AUTO = 1, SEED_MANUAL = 2 };
 static const double kSeedRetrySeconds = 60;
@@ -108,14 +94,10 @@ DownloadManager::DownloadManager(std::string p,DownloadFetch f,const DebridNet* 
 #endif
     for (auto& job : jobs) {
         // Older versions could leave a finished download paused.
-        if (!job.removed && job.state == DownloadState::Paused && downloaded(root, job)) finishLocked(job);
+        if (!job.removed && job.state == DownloadState::Paused && downloaded(job)) finishLocked(job);
         if (job.removed || job.state != DownloadState::Complete) continue;
         const auto path = metadataPath(root, job.id);
         if (!savedDebridDownload(path)) readSeedMark(path, job);
-        else if (!hasReceipt(path, job)) {
-            job.state = DownloadState::Paused;
-            job.phase = "Press X to verify this saved Debrid download before installing.";
-        }
     }
 }
 void DownloadManager::quit() {
@@ -157,18 +139,6 @@ bool DownloadManager::start() {
     const bool sources=ready && !startThread(&sourceWorker,sourceEntry,this);
     if (sources && !startThread(&cleanupWorker,cleanupEntry,this)) {
         started=true;
-        // Only the check of these files is missing. It needs neither the service nor the user.
-        pthread_mutex_lock(&mutex);
-        bool queued=false;
-        for (auto& job : jobs)
-            if (!job.removed && !job.deleteFiles && (job.state==DownloadState::Paused || job.state==DownloadState::Failed) &&
-                unproven(root,job)) queued=queueCheckLocked(job) || queued;
-        if (queued) {
-            ++version;
-            saveLocked();
-            pthread_cond_broadcast(&changed);
-        }
-        pthread_mutex_unlock(&mutex);
         return true;
     }
     pthread_mutex_lock(&mutex);
@@ -428,7 +398,7 @@ void DownloadManager::remove(int id,bool deleteFiles) {
             job->phase=active ? "Stopping before deleting downloaded files" : "Waiting to delete downloaded files";
         } else {
             job->removed=true;
-            job->state=job->state==DownloadState::Complete || (job->verify && !unproven(root,*job)) ? DownloadState::Complete : DownloadState::Cancelled;
+            job->state=job->state==DownloadState::Complete || job->verify ? DownloadState::Complete : DownloadState::Cancelled;
             job->phase="Removed from Downloads; files kept";
         }
         job->verify=false;
@@ -481,16 +451,16 @@ void DownloadManager::setPausedLocked(DownloadRow& job,bool pause) {
         job.state=DownloadState::Pausing;
         job.phase=job.verify ? "Stopping the file check" : "Pausing; keeping downloaded pieces";
     } else if (pause && job.state==DownloadState::Queued) {
-        if (job.verify ? !unproven(root,job) : downloaded(root,job)) finishLocked(job);
+        if (job.verify || downloaded(job)) finishLocked(job);
         else {
             job.verify=false;
             job.state=DownloadState::Paused;
             job.phase="Paused";
         }
     } else if (!pause && (job.state==DownloadState::Paused || job.state==DownloadState::Failed || job.state==DownloadState::Cancelled)) {
-        // A failed job may have lost files, so only that one is checked again.
-        if (job.state!=DownloadState::Failed && downloaded(root,job)) finishLocked(job);
-        else if (!unproven(root,job) || !queueCheckLocked(job)) {
+        // A failed job may have lost files, so runJob() looks for them first.
+        if (job.state!=DownloadState::Failed && downloaded(job)) finishLocked(job);
+        else {
             job.state=DownloadState::Queued;
             job.phase="Queued for resume";
             job.error.clear();
@@ -634,7 +604,7 @@ void DownloadManager::checked(void *p, uint64_t have, uint64_t total) {
     auto *m = w->manager;
     MutexLock lock(m->mutex);
     auto *j = m->findLocked(w->jobId);
-    if (w->seeding || have == total || !j || (!w->intact && !j->verify))
+    if (w->seeding || have == total || !j)
         return;
     if (j->verify && w->intact)
         j->phase = "Damaged files found. Downloading the affected parts again.";
@@ -858,7 +828,7 @@ void DownloadManager::loop(WorkerContext*worker){for(;;){
     const bool verifying=j->verify;
     worker->jobId=id;
     worker->seeding=seed;
-    worker->intact=seed || (verifying && !unproven(root,*j)) || downloaded(root,*j);
+    worker->intact=seed || verifying || downloaded(*j);
     worker->overLimit=worker->halted=false;
     worker->seedError.clear();
     worker->rateTime=secondsNow();
@@ -913,13 +883,8 @@ void DownloadManager::loop(WorkerContext*worker){for(;;){
             if (!passed) j->error=why;
             else if (verifying && !j->seed)
                 j->phase=undamaged ? "Files verified. No damage found." : "Files repaired and verified.";
-        } else if (undamaged && (j->state==DownloadState::Active || j->state==DownloadState::Pausing)) {
-            // The first check of these files did not reach the end, so it proved nothing yet.
-            j->verify=false;
-            j->state=result<0 && !quitting && j->state==DownloadState::Active ? DownloadState::Failed : DownloadState::Paused;
-            j->phase=stateName(j->state);
         } else if (j->state==DownloadState::Pausing) {
-            if (worker->intact) finishLocked(*j);
+            if (worker->intact || downloaded(*j)) finishLocked(*j);
             else {
                 j->state=DownloadState::Paused;
                 j->phase="Paused";
@@ -1075,15 +1040,12 @@ int DownloadManager::runJob(WorkerContext* worker,const DownloadRow& job) {
             return -1;
         }
         if (debrid.service && (job.verify || debridFilesPresent(meta,dest))) {
+            if (worker->intact && !job.verify) return 0; // finished before, and nobody asked for a check
             // The files are already here: only a repair needs the service.
-            const bool finished=worker->intact;
-            const int checked=debridVerify(meta,dest,&cb,path+".verified");
-            if (checked!=DEBRID_DAMAGED) return checked;
-            if (job.verify && !finished) {
-                // Nobody asked for this check, so the user decides about downloading again.
-                error(worker,"Some files are damaged. Press X to download them again.");
-                return 1;
-            }
+            const int verified=debridVerify(meta,dest,&cb,path+".verified");
+            if (verified!=DEBRID_DAMAGED) return verified;
+        } else if (debrid.service && worker->intact) {
+            checked(worker,0,job.total); // files are gone, so this is a download again
         }
         if (debrid.service && (!debrid.enabled() || !net)) {
             error(worker,"The saved Debrid provider needs its API key in Settings. Press X to retry after setting it.");

@@ -77,14 +77,23 @@ static std::string metadataPath(const std::string& root, int job)
     return root + "/torrents/" + std::to_string(job) + ".torrent";
 }
 
+// A Debrid transfer keeps its checkpoint next to the file until every part has arrived.
+static bool unfinishedDebridFile(const std::string& path)
+{
+    struct stat info{};
+    return portalPathInfo((path + ".parts").c_str(), &info) == 0;
+}
+
+// The record of a check lists the files that belong to the download and their sizes. It is not needed to
+// install: a finished download is checked only when the user asks for it.
 static bool verifiedForInstall(const std::string& root, int job, const InstallPackage& pkg)
 {
     if (job <= 0 || !savedDebridDownload(metadataPath(root, job))) return true;
-    const auto dir = downloadJobDirFromFile(root, job, pkg.path);
     std::string hash;
     std::map<std::string,uint64_t> verified;
-    if (dir.empty() || pkg.path != dir + "/" + pkg.name ||
-        !readDebridReceipt(metadataPath(root, job), hash, verified)) return false;
+    if (!readDebridReceipt(metadataPath(root, job), hash, verified)) return !unfinishedDebridFile(pkg.path);
+    const auto dir = downloadJobDirFromFile(root, job, pkg.path);
+    if (dir.empty() || pkg.path != dir + "/" + pkg.name) return false;
     const auto file = verified.find(pkg.name);
     return file != verified.end() && file->second == pkg.bytes;
 }
@@ -100,13 +109,10 @@ std::vector<InstallPackage> scanPackages(const std::string& root, int job, const
     }
     int entries = 0;
     installLog("scan packages begin: job=%d path=%s", job, downloadDir.c_str());
-    if (savedDebridDownload(metadataPath(root, job))) {
-        std::string hash;
-        std::map<std::string,uint64_t> verified;
-        if (!readDebridReceipt(metadataPath(root, job), hash, verified)) {
-            error = "Resume this Debrid download to verify its files before installing.";
-            return packages;
-        }
+    std::string hash;
+    std::map<std::string,uint64_t> verified;
+    const bool debrid = savedDebridDownload(metadataPath(root, job));
+    if (debrid && readDebridReceipt(metadataPath(root, job), hash, verified)) {
         for (const auto& file : verified) {
             const auto& name = file.first;
             if (packages.size() >= 128) break;
@@ -120,7 +126,12 @@ std::vector<InstallPackage> scanPackages(const std::string& root, int job, const
             pkg.jobId = job;
             packages.push_back(std::move(pkg));
         }
-    } else scanDir(downloadDir, job, packages, error, 0, entries);
+    } else {
+        scanDir(downloadDir, job, packages, error, 0, entries);
+        if (debrid) packages.erase(std::remove_if(packages.begin(), packages.end(), [](const InstallPackage& pkg) {
+            return unfinishedDebridFile(pkg.path);
+        }), packages.end());
+    }
     std::sort(packages.begin(), packages.end(), [](const InstallPackage& a, const InstallPackage& b) {
         return lower(a.name) < lower(b.name);
     });

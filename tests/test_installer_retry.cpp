@@ -107,7 +107,9 @@ static void run(const std::string& root, const std::string& path, const std::str
         const auto torrents = root + "/torrents";
         const auto transport = torrents + "/1.torrent.transport";
         assert(mkdir(torrents.c_str(), 0700) == 0 && durableReplace(transport, "1\n"));
-        assertRejected(); // A Debrid receipt is now required, even after the initial scan.
+        assert(durableReplace(path + ".parts", "1"));
+        assertRejected(); // Its Debrid transfer started again after the initial scan.
+        assert(unlink((path + ".parts").c_str()) == 0);
         assert(unlink(transport.c_str()) == 0 && rmdir(torrents.c_str()) == 0);
         assert(attempts == 0);
         refuse = true;

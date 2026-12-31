@@ -56,8 +56,9 @@ static bool checkedJob(const DownloadRow& job) {
            job.state != DownloadState::Pausing;
 }
 
-// Every byte came from a Debrid service, but an earlier version lost the proof that they were checked.
-static void testUnprovenDebridDownload(const std::string& root) {
+// Every byte came from a Debrid service, but there is no record of a check. That is the user's business:
+// the download is finished, and only the user can start a check.
+static void testUncheckedDebridDownload(const std::string& root) {
     const std::string metadata = std::string("d4:infod6:lengthi1e4:name1:x12:piece lengthi1e6:pieces20:") +
         "\x11\xf6\xad\x8e\xc5\x2a\x29\x84\xab\xaa\xfd\x7c\x3b\x51\x65\x03\x78\x5c\x20\x72" + "ee";
     char hash[41];
@@ -82,64 +83,77 @@ static void testUnprovenDebridDownload(const std::string& root) {
         assert(saveQueue(root + "/downloads.tsv", downloadQueue::serialize({row}), 0644));
         providerCalls = 0;
     };
-    for (const auto state : {DownloadState::Paused, DownloadState::Failed, DownloadState::Complete}) {
-        // It finishes by itself, even when the service refuses the key.
+    const std::string receipt = std::string(hash) + "\nx\t1\n";
+    for (const auto state : {DownloadState::Paused, DownloadState::Complete}) {
+        prepare(state, "x");
+        DownloadManager manager(root, fetch, &net);
+        // Installable at once, before any thread runs.
+        assert(waitFor(manager, checkedJob).state == DownloadState::Complete);
+        assert(manager.start());
+        manager.setPaused(1, false);
+        manager.setPaused(1, true);
+        usleep(100000);
+        auto job = waitFor(manager, checkedJob);
+        assert(job.state == DownloadState::Complete && job.error.empty() && job.done == 1);
+        assert(job.phase != "Files verified. No damage found." && readFile(path + ".verified").empty());
+        // The check runs when the user asks for it, and good files need no service.
+        manager.verify(1);
+        job = waitFor(manager, checkedJob);
+        assert(job.state == DownloadState::Complete && job.phase == "Files verified. No damage found.");
+        assert(readFile(path + ".verified") == receipt && providerCalls == 0 && runs == 1);
+    }
+    for (const auto state : {DownloadState::Cancelled, DownloadState::Failed}) {
+        // Resumed by hand it is finished as well, whatever the service would answer.
         prepare(state, "x");
         DownloadManager manager(root, fetch, &net);
         assert(manager.start());
+        assert(waitFor(manager, checkedJob).state == state);
+        manager.setPaused(1, false);
         const auto job = waitFor(manager, checkedJob);
         assert(job.state == DownloadState::Complete && job.error.empty() && job.done == 1);
-        assert(job.phase == "Files verified. No damage found.");
-        assert(readFile(path + ".verified") == std::string(hash) + "\nx\t1\n");
-        manager.setPaused(1, false);
-        manager.setPaused(1, true);
-        assert(waitFor(manager, checkedJob).state == DownloadState::Complete);
-        assert(providerCalls == 0 && runs == 1);
+        assert(readFile(path + ".verified").empty() && providerCalls == 0);
     }
     {
-        // Resuming it by hand checks the files first as well.
-        prepare(DownloadState::Cancelled, "x");
+        // A failed download whose files are gone starts again.
+        prepare(DownloadState::Failed, "x");
+        assert(unlink((folder + "/x").c_str()) == 0);
         DownloadManager manager(root, fetch, &net);
         assert(manager.start());
-        assert(waitFor(manager, checkedJob).state == DownloadState::Cancelled);
         manager.setPaused(1, false);
-        assert(waitFor(manager, checkedJob).state == DownloadState::Complete && providerCalls == 0);
+        const auto job = waitFor(manager, checkedJob);
+        assert(job.state == DownloadState::Failed && job.done == 0 && providerCalls > 0);
     }
     {
-        // Damage is reported, and nothing is downloaded before the user asks for it.
-        prepare(DownloadState::Paused, "y");
+        // A check that finds damage takes the bytes away and fetches them again.
+        prepare(DownloadState::Complete, "y");
         DownloadManager manager(root, fetch, &net);
         assert(manager.start());
-        auto job = waitFor(manager, checkedJob);
-        assert(job.state == DownloadState::Paused && job.done == 0 && providerCalls == 0);
-        assert(job.error == "Some files are damaged. Press X to download them again.");
+        manager.verify(1);
+        const auto job = waitFor(manager, checkedJob);
+        assert(job.state == DownloadState::Failed && job.done == 0 && providerCalls > 0);
         assert(readFile(path + ".verified").empty());
-        manager.setPaused(1, false);
-        job = waitFor(manager, checkedJob);
-        assert(job.state == DownloadState::Failed && providerCalls > 0);
     }
     {
-        // Files that cannot be read are not a finished download either.
-        prepare(DownloadState::Paused, "x");
+        // Files that cannot be read are no proof of damage.
+        prepare(DownloadState::Complete, "x");
         assert(unlink((folder + "/x").c_str()) == 0 && mkdir((folder + "/x").c_str(), 0777) == 0);
         DownloadManager manager(root, fetch, &net);
         assert(manager.start());
+        manager.verify(1);
         const auto job = waitFor(manager, checkedJob);
-        assert(job.state == DownloadState::Failed && !job.error.empty() && job.done == 1 && providerCalls == 0);
+        assert(job.state == DownloadState::Complete && !job.error.empty() && job.done == 1 && providerCalls == 0);
         assert(rmdir((folder + "/x").c_str()) == 0);
     }
+    prepare(DownloadState::Complete, "x");
     for (int turn = 0; turn < 40; ++turn) {
-        // Stopping the check before it ends proves nothing, and the next one starts from the files again.
-        prepare(DownloadState::Paused, "x");
+        // Stopping the check at any moment changes nothing.
         DownloadManager manager(root, fetch, &net);
         assert(manager.start());
+        manager.verify(1);
         usleep(turn % 10 * 100);
         manager.setPaused(1, true);
         const auto job = waitFor(manager, checkedJob);
-        assert(job.done == 1 && job.error.empty());
-        assert((job.state == DownloadState::Complete) == !readFile(path + ".verified").empty());
-        manager.setPaused(1, false);
-        assert(waitFor(manager, checkedJob).state == DownloadState::Complete && providerCalls == 0);
+        assert(job.state == DownloadState::Complete && job.done == 1 && job.error.empty() && providerCalls == 0);
     }
 }
 
@@ -174,8 +188,8 @@ int main() {
         DownloadManager manager(root, fetch);
         assert(waitFor(manager, settled).state == DownloadState::Complete);
     }
-    testUnprovenDebridDownload(root);
+    testUncheckedDebridDownload(root);
     std::string cleanup = "rm -rf '" + root + "'";
     assert(system(cleanup.c_str()) == 0);
-    puts("Pausing a download as it finishes keeps it installable, and complete Debrid files need no service.");
+    puts("Pausing a download as it finishes keeps it installable, and complete Debrid files need no service and no check.");
 }

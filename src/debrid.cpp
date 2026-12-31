@@ -1477,6 +1477,8 @@ int debridRun(const DebridNet& net, const DebridConfig& config, const std::strin
             return 0;
         }
         if (verified == 1) return 1;
+        // From here on the download is not complete any more, whatever stops the repair.
+        if (verified > 0 && callbacks->checked) callbacks->checked(callbacks->user, undamagedBytes(check, total), total);
         if (verified < 0 || !applyRepair(check)) {
             run.fail("Could not verify the saved download. Check the download drive and retry.");
             return -1;

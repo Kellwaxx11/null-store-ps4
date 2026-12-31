@@ -72,7 +72,7 @@ Select **Play trailer** and press **X**, or press **L3** on the game page. On se
 
 **To remove a download**, press **Square** and choose whether to keep its files. **Remove and delete files** also deletes the download folder and its saved progress. The entry disappears when the queue accepts the request. If the download is active, the app waits for it to stop writing before deleting its files. If deletion fails, the entry returns with an error. Update the BG worker to **01.07** to process removals while both download slots are busy.
 
-**A finished download stays ready to install.** Once every piece has been checked, pausing, resuming or seeding does not change that. A Debrid download that has all its data but was never marked as finished is checked on the console when the queue starts, without contacting the service.
+**A finished download stays ready to install.** Once every piece has been checked, pausing, resuming or seeding does not change that. This also applies to a Debrid download that has all its data, even if the service is no longer available.
 
 **To verify a finished download**, highlight it and press **R3**. Use this if an installation keeps failing. The store reads every file again, which can take a while for a large game, and downloads only missing or damaged parts. Nothing is verified unless you ask for it. Press **X** to stop. If no damage was found by then, the download is still ready to install.
 

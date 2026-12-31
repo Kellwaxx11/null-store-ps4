@@ -117,12 +117,12 @@ class FinishedDownloads(unittest.TestCase):
         self.assert_installable()
         self.assertEqual(self.peer.requested, [])
 
-    def test_complete_debrid_files_finish_without_the_service(self):
+    def test_complete_debrid_files_need_no_service_and_no_check(self):
         self.finish()
         self.stop()
         saved = self.app / 'downloads.tsv'
         for state in (PAUSED, FAILED):
-            # What an earlier version left behind: every byte, but no proof, and a service that cannot be used.
+            # What an earlier version left behind: every byte, no record of a check, and a service that is unusable.
             row = saved.read_text().split('\n', 1)[1].split('\t')
             row[4] = str(state)
             saved.write_text(with_checksum('\t'.join(row)))
@@ -130,6 +130,12 @@ class FinishedDownloads(unittest.TestCase):
             receipt = self.app / 'torrents/1.torrent.verified'
             receipt.unlink(missing_ok=True)
             self.start()
+            if state == FAILED:
+                self.command(RESUME)
+                self.wait_for(lambda job: job['state'] == COMPLETE)
+            self.assert_installable()
+            self.assertFalse(receipt.exists(), 'nobody asked for a check')
+            self.command(VERIFY)
             self.wait_for(lambda job: job['phase'] == 'Files verified. No damage found.')
             self.assert_installable()
             self.assertRegex(receipt.read_text(), rf'\A[0-9a-f]{{40}}\ngenerated-sample\.bin\t{len(self.payload)}\n\Z')

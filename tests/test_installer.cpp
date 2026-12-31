@@ -24,7 +24,14 @@ int main(){char dir[]="/tmp/portal-installer-tests-XXXXXX";assert(mkdtemp(dir));
     assert(durableReplace(transfer+".debrid","1\nremote-id\n"));
     assert(durableReplace(stale,package()));
     error.clear();
-    assert(scanPackages(root,5,error).empty() && error.find("verify")!=std::string::npos);
+    // Without a record of a check the download is installable all the same: every byte arrived.
+    assert(scanPackages(root,5,error).size()==2);
+    // A file with a transfer checkpoint next to it is still incomplete.
+    assert(durableReplace(stale+".parts","1\n"));
+    error.clear();
+    const auto complete=scanPackages(root,5,error);
+    assert(complete.size()==1 && complete.front().path==path);
+    assert(unlink((stale+".parts").c_str())==0);
     assert(durableReplace(transfer+".verified",std::string(40,'a')+"\nbase.pkg\t4096\n"));
     error.clear();
     const auto verified=scanPackages(root,5,error);

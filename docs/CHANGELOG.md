@@ -34,7 +34,7 @@ All notable changes to NULL_store. The format follows [Keep a Changelog](https:/
 - Downloads saved by a BG worker that is not running are shown as view only until the worker is back.
 - Transfers continue while downloaded data is written to the disk, and the downloaded size updates more often. This
   applies to direct torrents and Debrid downloads, in the store and in the BG worker.
-- Packages from a Debrid download can be installed only after their files passed the hash check.
+- Packages from a Debrid download can be installed only when the download has finished.
 - Version numbers have three parts, such as 1.2.0. The package checks fail when the store in the package has another
   version.
 - Debrid downloads continue after an expired link or a temporary error of the service, can be cancelled at any point,
@@ -60,7 +60,7 @@ All notable changes to NULL_store. The format follows [Keep a Changelog](https:/
 - A finished download could end up paused, could not be installed and went back to the queue when resumed. It now
   stays ready to install, and downloads that an earlier version left in that state are repaired on start.
 - A Debrid download with every byte on the console contacted the service again when resumed, and failed if the service
-  refused. Its files are now checked on the console, without the service. Only damaged parts are downloaded again.
+  refused. It now counts as finished and can be installed, without the service and without a check.
 - A download could not start when the source site was busy for a moment, and the message blamed the internet
   connection. The store now asks the site again for up to 30 seconds. It also reads a game page and its torrent file
   once instead of twice when the download is started from the details.
