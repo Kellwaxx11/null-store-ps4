@@ -74,8 +74,10 @@ static int conn_has_req(conn_t *c, uint32_t idx, uint32_t off) {
    time out. Ask this peer too for the block that has waited longest, unless it is late itself; whoever sends the block
    first ends the other request. */
 #define LATE_REQUEST_MS 5000
+#define QUIET_PEER_MS 1500
 static int pick_late(conn_t *c, int64_t now, uint32_t *idx, uint32_t *off, uint32_t *len) {
     const preq_t *late = NULL;
+    conn_t *owner = NULL;
     int slot = -1;
     if (c->snubbed)
         return 0;
@@ -83,22 +85,31 @@ static int pick_late(conn_t *c, int64_t now, uint32_t *idx, uint32_t *off, uint3
         if (now - c->rq[i].sent >= LATE_REQUEST_MS)
             return 0;
     for (int k = 0; k < MAX_CONN; k++) {
-        const conn_t *o = &conns[k];
+        conn_t *o = &conns[k];
         if (o == c || o->state != PS_ACTIVE || o->dead)
             continue;
+        // A proven sender has run out of work. Don't wait for a whole slow queue
+        // if its owner hasn't delivered even a single block in that time.
+        int quiet = c->got && now - o->last_block >= QUIET_PEER_MS;
+        int wait = quiet ? QUIET_PEER_MS : LATE_REQUEST_MS;
         for (int i = 0; i < o->nrq; i++) {
             const preq_t *r = &o->rq[i];
-            if (now - r->sent < LATE_REQUEST_MS || (late && r->sent >= late->sent) || !bit(c->bf, r->piece))
+            if (now - r->sent < wait || (late && r->sent >= late->sent) || !bit(c->bf, r->piece))
                 continue;
             int a = tr_act_find(r->piece);
             if (a < 0 || act[a].got[r->off / BLOCK] || act[a].rq[r->off / BLOCK] > 1)
                 continue;
             late = r;
+            owner = o;
             slot = a;
         }
     }
     if (!late)
         return 0;
+    stats.late_requests++;
+    // Keep just one probe outstanding after the rescue. A valid block restores the window.
+    if (now - owner->last_block >= QUIET_PEER_MS)
+        owner->snubbed = 1;
     *idx = late->piece;
     *off = late->off;
     *len = late->len;
@@ -158,6 +169,10 @@ void tr_fill_requests(torrent_t *t, conn_t *c, int64_t now) {
     if (c->dead || c->state != PS_ACTIVE || c->peer_choking || !c->am_interested || now < c->pick_retry)
         return;
     int target = 16 + (int)(c->rate * 1.5 / BLOCK);
+    // Before the first two-second rate sample, grow by one request per delivered
+    // block once the peer has returned a full initial window.
+    if (!c->rate_mark && c->got >= 16 * BLOCK)
+        target = 16 + (int)(c->got / BLOCK);
     if (target > MAX_REQ)
         target = MAX_REQ;
     if (target > c->reqq)

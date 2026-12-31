@@ -40,6 +40,8 @@ All notable changes to NULL_store. The format follows [Keep a Changelog](https:/
   applies to direct torrents and Debrid downloads, in the store and in the BG worker.
 - An active download shows its size in tenths of a megabyte, also past the first gigabyte, where it could stand still for
   minutes on a slow connection.
+- Torrents ask a new peer for more data sooner and hand the requests of a silent peer to another one after a second or
+  two.
 - Packages from a Debrid download can be installed only when the download has finished.
 - Version numbers have three parts, such as 1.2.0. The package checks fail when the store in the package has another
   version.

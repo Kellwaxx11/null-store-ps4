@@ -3,6 +3,7 @@ import hashlib
 import os
 from pathlib import Path
 import re
+import select
 import socket
 import socketserver
 import struct
@@ -34,11 +35,19 @@ class BatchedPeer(socketserver.BaseRequestHandler):
                 if msg and msg[0] == 6:
                     pending.append(struct.unpack('>III', msg[1:13]))
                     self.server.largest_batch = max(self.server.largest_batch, len(pending))
+                    if not self.server.batch:
+                        # One round trip per flight, regardless of how many requests are pipelined.
+                        if len(pending) == 1:
+                            time.sleep(self.server.delay)
+                        if select.select([s], [], [], 0)[0]:
+                            continue
+                        self.server.flights.append(len(pending))
                     if len(pending) >= self.server.batch:
                         for piece, offset, length in pending:
                             start = piece * self.server.plen + offset
-                            data = PAYLOAD[start:start + length]
-                            time.sleep(self.server.delay)
+                            data = self.server.payload[start:start + length]
+                            if self.server.batch:
+                                time.sleep(self.server.delay)
                             s.sendall(struct.pack('>IBII', len(data) + 9, 7, piece, offset) + data)
                         pending.clear()
         except (EOFError, OSError):
@@ -51,11 +60,12 @@ class PeerServer(socketserver.ThreadingTCPServer):
 
 
 class Speed(unittest.TestCase):
-    def fixture(self, folder, batch, plen, delay):
-        info = {'name': 'throughput.bin', 'length': len(PAYLOAD), 'piece length': plen,
-                'pieces': b''.join(hashlib.sha1(PAYLOAD[i:i + plen]).digest()
-                                   for i in range(0, len(PAYLOAD), plen))}
+    def fixture(self, folder, batch, plen, delay, payload=PAYLOAD):
+        info = {'name': 'throughput.bin', 'length': len(payload), 'piece length': plen,
+                'pieces': b''.join(hashlib.sha1(payload[i:i + plen]).digest()
+                                   for i in range(0, len(payload), plen))}
         server = PeerServer(('127.0.0.1', 0), BatchedPeer)
+        server.payload, server.flights = payload, []
         server.info_hash = hashlib.sha1(enc(info)).digest()
         server.batch, server.plen, server.delay, server.largest_batch = batch, plen, delay, 0
         threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -66,6 +76,20 @@ class Speed(unittest.TestCase):
         compact = socket.inet_aton('127.0.0.1') + struct.pack('>H', server.server_address[1])
         tracker.write_bytes(enc({'interval': 1800, 'peers': compact}))
         return meta, tracker, server
+
+    def test_fast_replies_grow_the_window_during_the_first_piece(self):
+        with tempfile.TemporaryDirectory() as folder:
+            p = Path(folder).resolve()
+            payload = PAYLOAD * 4
+            meta, tracker, peer = self.fixture(p, batch=0, plen=len(payload), delay=.12, payload=payload)
+            started = time.monotonic()
+            result = subprocess.run([str(ROOT / 'build/torrent_driver'), str(meta), str(p / 'out'), str(tracker), '0'],
+                                    capture_output=True, text=True, timeout=15)
+            elapsed = time.monotonic() - started
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual((p / 'out/throughput.bin').read_bytes(), payload)
+            self.assertLessEqual(max(peer.flights), 64)
+            self.assertLessEqual(len(peer.flights), 9, (peer.flights, elapsed))
 
     def test_starts_with_sixteen_requests_before_any_reply(self):
         for compat in (False, True):
@@ -192,6 +216,19 @@ class Waiting(unittest.TestCase):
             self.assertLess(time.monotonic() - started, 18, result.stderr)
             # Only what the silent peer held is asked for twice.
             self.assertLess(len(fast.arrivals), len(payload) // 16384 + 64)
+
+    def test_silent_peer_does_not_keep_getting_a_full_queue(self):
+        with tempfile.TemporaryDirectory() as folder:
+            p = Path(folder).resolve()
+            payload = PAYLOAD * 27
+            meta, tracker, (fast, mute) = self.fixture(p, payload, 9 * MB, [(.001, False), (0, True)])
+            result = self.run_driver(p, meta, tracker, 40)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual((p / 'out/steady.bin').read_bytes(), payload)
+            self.assertGreaterEqual(len(mute.arrivals), 16)
+            self.assertLess(longest_gap(fast), 3.5, (longest_gap(fast), len(mute.arrivals)))
+            self.assertLess(len(mute.arrivals), 32)
+            self.assertRegex(result.stderr, r'Swarm end: .* [1-9]\d* late requests')
 
     def test_the_size_grows_inside_a_piece_and_is_whole_only_at_the_end(self):
         with tempfile.TemporaryDirectory() as folder:

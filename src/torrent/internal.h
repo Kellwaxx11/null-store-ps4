@@ -69,7 +69,7 @@ typedef struct {
     struct {
         unsigned attempts, ok, refused, timeout, unreach, other, hs_fail;
         unsigned handshakes, choked_out, idle_out, incoming, hashfail, self, banned;
-        uint64_t blocks, payload_bytes;
+        uint64_t blocks, payload_bytes, late_requests;
     } stats;
 } torrent_session;
 

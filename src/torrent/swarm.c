@@ -639,12 +639,19 @@ int tr_swarm(torrent_t *t) {
         }
         if (now - last_status >= (now - start < 60000 ? 5000 : 30000)) {
             last_status = now;
-            unsigned peers = 0, half = 0, unchoked = 0;
+            unsigned peers = 0, half = 0, unchoked = 0, sending = 0, queued = 0, window = 0;
             for (int k = 0; k < MAX_CONN; k++) {
                 if (conns[k].state == PS_ACTIVE) {
                     peers++;
-                    if (!conns[k].peer_choking)
+                    if (conns[k].last_block && now - conns[k].last_block < 5000)
+                        sending++;
+                    if (!conns[k].peer_choking) {
                         unchoked++;
+                        if (conns[k].am_interested) {
+                            queued += conns[k].nrq;
+                            window += conns[k].request_window;
+                        }
+                    }
                 } else if (conns[k].state)
                     half++;
             }
@@ -661,10 +668,11 @@ int tr_swarm(torrent_t *t) {
                 stats.ok, stats.attempts, stats.refused, stats.timeout, stats.unreach, stats.other, stats.hs_fail,
                 stats.choked_out, stats.incoming, stats.hashfail);
             LOG("Transport: %s; %u completed handshakes, %llu payload blocks / %llu bytes, %d connector workers "
-                "(process total)",
+                "(process total), %u senders in 5s, %u/%u requests in flight, %llu late requests",
                 socket_compat ? "compatibility" : "descriptor nonblocking", stats.handshakes,
                 (unsigned long long)stats.blocks, (unsigned long long)stats.payload_bytes,
-                __atomic_load_n(&tr_connect_workers, __ATOMIC_ACQUIRE));
+                __atomic_load_n(&tr_connect_workers, __ATOMIC_ACQUIRE), sending, queued, window,
+                (unsigned long long)stats.late_requests);
             LOG("Trackers: %s | %s", ts, ds);
         }
         int64_t quiet = now - (g_last_block > start ? g_last_block : start);
@@ -737,9 +745,9 @@ cleanup:
     if (g_stopped)
         LOG("Swarm stop completed after %lld ms", (long long)(tr_now_ms() - shutdown_start));
     LOG("Swarm end: %u/%u pieces, %llu blocks received, %llu bytes uploaded, %u peers known, %u handshakes, %u hash "
-        "fails%s",
+        "fails, %llu late requests%s",
         g_nhave, t->npieces, (unsigned long long)stats.blocks, (unsigned long long)g_up_bytes, (unsigned)ncands,
-        stats.handshakes, stats.hashfail, g_stopped ? " (stopped)" : "");
+        stats.handshakes, stats.hashfail, (unsigned long long)stats.late_requests, g_stopped ? " (stopped)" : "");
     __atomic_sub_fetch(&running_swarms, 1, __ATOMIC_ACQ_REL);
     if (act)
         for (int a = nact - 1; a >= 0; a--)
