@@ -214,7 +214,7 @@ void tr_free_torrent(torrent_t *t) {
     tr_bfree(t->root);
     memset(t, 0, sizeof *t);
 }
-int tr_load_torrent(torrent_t *t, const uint8_t *data, size_t len) {
+static int parse_torrent(torrent_t *t, const uint8_t *data, size_t len, const char *directory) {
     memset(t, 0, sizeof *t);
     const uint8_t *p = data;
     t->root = tr_bparse(&p, data + len, 0);
@@ -254,7 +254,7 @@ int tr_load_torrent(torrent_t *t, const uint8_t *data, size_t len) {
             tr_fail("Invalid torrent file size");
             return -1;
         }
-        int pos = snprintf(f->path, sizeof f->path, "%s/%s", output_dir, t->name);
+        int pos = snprintf(f->path, sizeof f->path, "%s/%s", directory, t->name);
         if (pos < 0 || (size_t)pos >= sizeof f->path)
             return -1;
         if (fl) {
@@ -292,6 +292,113 @@ int tr_load_torrent(torrent_t *t, const uint8_t *data, size_t len) {
         tr_fail("Piece hashes do not match torrent size");
         return -1;
     }
+    return 0;
+}
+
+int torrent_list_files(const unsigned char*data,size_t length,torrent_file_visitor visit,void*user) {
+    torrent_session context = {0}, *previous = tr_session_current();
+    tr_session_bind(&context);
+    torrent_t torrent;
+    int result = parse_torrent(&torrent, data, length, "");
+    for (size_t i = 0; !result && i < torrent.nfiles; ++i)
+        result = visit(user, torrent.files[i].path + 1, torrent.files[i].len);
+    tr_free_torrent(&torrent);
+    tr_session_bind(previous);
+    return result;
+}
+
+int torrent_verify_files(const unsigned char *data, size_t length, torrent_file_open open_file,
+                         torrent_bad_range bad_range, void *user, const torrent_callbacks *cb) {
+    torrent_session context = {0}, *previous = tr_session_current();
+    tr_session_bind(&context);
+    torrent_t torrent;
+    int result = parse_torrent(&torrent, data, length, "");
+    tr_session_bind(previous);
+    const size_t chunk = 256 * 1024;
+    uint8_t *buffer = result ? NULL : malloc(chunk);
+    if (!buffer) {
+        tr_free_torrent(&torrent);
+        return -1;
+    }
+
+    size_t file = 0;
+    int fd = -1, mismatch = 0;
+    uint64_t offset = 0;
+    unsigned last_percent = 101;
+    for (uint32_t piece = 0; piece < torrent.npieces && !result; ++piece) {
+        sha1_t hash;
+        sha1_init(&hash);
+        size_t first_file = file;
+        uint64_t first_byte = offset;
+        uint64_t end = offset + tr_piece_len(&torrent, piece);
+        while (offset < end && !result) {
+            if (cb->stopped && cb->stopped(cb->user)) {
+                result = 1;
+                break;
+            }
+            tfile_t *part = &torrent.files[file];
+            if (offset == part->off + part->len) {
+                if (fd >= 0)
+                    close(fd);
+                fd = -1;
+                ++file;
+                continue;
+            }
+            if (fd < 0) {
+                struct stat info;
+                fd = open_file(user, part->path + 1);
+                if (fd < 0 || portalDescriptorInfo(fd, &info) || !S_ISREG(info.st_mode) || info.st_size < 0 ||
+                    (uint64_t)info.st_size != part->len) {
+                    result = -1;
+                    break;
+                }
+            }
+            uint64_t left = part->off + part->len - offset;
+            if (left > end - offset)
+                left = end - offset;
+            size_t count = left < chunk ? (size_t)left : chunk;
+            ssize_t got = pread(fd, buffer, count, (off_t)(offset - part->off));
+            if (got < 0 && errno == EINTR)
+                continue;
+            if (got <= 0) {
+                result = -1;
+                break;
+            }
+            sha1_update(&hash, buffer, (size_t)got);
+            offset += (uint64_t)got;
+        }
+        if (result)
+            break;
+        uint8_t digest[20];
+        sha1_final(&hash, digest);
+        if (memcmp(digest, torrent.hashes + 20 * (size_t)piece, sizeof digest)) {
+            mismatch = 1;
+            for (size_t i = first_file; i <= file && first_byte < end; ++i) {
+                tfile_t *part = &torrent.files[i];
+                uint64_t limit = part->off + part->len < end ? part->off + part->len : end;
+                if (first_byte < limit)
+                    bad_range(user, part->path + 1, first_byte - part->off, limit - first_byte);
+                first_byte = limit;
+            }
+        }
+        unsigned percent = (unsigned)(offset * 100 / torrent.total);
+        if (cb->progress && percent != last_percent) {
+            char phase[64];
+            snprintf(phase, sizeof phase, "Verifying download: %u%%", percent);
+            cb->progress(cb->user, phase, torrent.total, torrent.total, 0);
+            last_percent = percent;
+        }
+    }
+    if (fd >= 0)
+        close(fd);
+    free(buffer);
+    tr_free_torrent(&torrent);
+    return result ? result : mismatch ? 2 : 0;
+}
+
+int tr_load_torrent(torrent_t *t, const uint8_t *data, size_t len) {
+    if (parse_torrent(t, data, len, output_dir)) return -1;
+    B *info = tr_bget(t->root, "info");
     B *an = tr_bget(t->root, "announce");
     if (an && an->t == 's' && add_tracker(t, an->s, an->n))
         return -1;

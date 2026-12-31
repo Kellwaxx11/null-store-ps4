@@ -18,6 +18,7 @@ struct PortalRequest {
     std::vector<std::string> headers; // "Name: value"
     std::string body;                 // sent with POST and PUT
     std::string referer;
+    std::function<bool()> stopped;
 };
 
 // Any method. True when an answer arrived, whatever its status (an API
@@ -38,5 +39,5 @@ struct PortalStream {
     std::function<bool(const unsigned char*, size_t)> write;
     std::function<bool()> stopped;
 };
-// True when the file arrived (or was already complete: a 416 answer to the range).
+// True when the response body arrived. A rejected range is reported as an error.
 bool portalSocketDownload(const std::string& url, PortalStream& stream, std::string& why);

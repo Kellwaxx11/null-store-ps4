@@ -44,6 +44,17 @@ typedef unsigned char *(*torrent_preview_fetch)(void*,const char*,size_t*);
 int torrent_swarm_preview(const unsigned char*,size_t,torrent_preview_fetch,void*,int*,int*);
 uint64_t torrent_metadata_size(const unsigned char*,size_t);
 int torrent_identity(const unsigned char*,size_t,char out[41]);
+/* Paths are relative, including the torrent's root name. */
+typedef int (*torrent_file_visitor)(void*, const char*, uint64_t);
+int torrent_list_files(const unsigned char*, size_t, torrent_file_visitor, void*);
+typedef int (*torrent_file_open)(void*, const char*);
+typedef void (*torrent_bad_range)(void*, const char*, uint64_t, uint64_t);
+/* 0 verified, 1 stopped, 2 hash mismatch, -1 invalid metadata or file I/O. */
+int torrent_verify_files(const unsigned char*, size_t, torrent_file_open, torrent_bad_range, void*,
+                         const torrent_callbacks*);
+/* torrent_run: 0 completed, 1 stopped, TORRENT_YIELDED can be retried, -1 failed.
+   Stopping and yielding retain the files. A later run rechecks saved pieces. */
+enum { TORRENT_YIELDED = 2 };
 int torrent_run(const char *metainfo, const char *destination, const torrent_callbacks *callbacks);
 #ifdef __cplusplus
 }

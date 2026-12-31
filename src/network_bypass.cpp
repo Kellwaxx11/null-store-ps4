@@ -693,13 +693,14 @@ bool exchangeOnce(const dusk::net::Url& url, const Exchange& ex, const std::func
 
 // Follows redirects; a 301, 302 or 303 turns a POST into a GET.
 bool exchange(const std::string& url, Exchange ex, const std::function<bool(const Head&)>& onHead, const Sink& sink,
-              const std::function<void()>& restart, int& status)
+              const std::function<void()>& restart, int& status, std::string* failure=nullptr)
 {
     std::string current = url;
     for (int hop = 0; hop < 6; hop++) {
         dusk::net::Url parsed;
         if (!dusk::net::parseUrl(current, parsed) || (parsed.scheme != "https" && parsed.scheme != "http")) {
-            portalNetworkTrace("%s failed url=%.120s hop=%d reason=invalid_url", ex.method.c_str(), current.c_str(), hop);
+            portalNetworkTrace("%s failed hop=%d reason=invalid_url", ex.method.c_str(), hop);
+            if (failure) *failure = "invalid_url";
             return false;
         }
         std::string why, location;
@@ -710,6 +711,7 @@ bool exchange(const std::string& url, Exchange ex, const std::function<bool(cons
         }
         restart();
         if (location.empty()) {
+            if (failure) *failure = why;
             portalNetworkTrace("%s failed host=%s hop=%d reason=%s status=%d", ex.method.c_str(), parsed.host.c_str(),
                                hop, why.c_str(), status);
             return false;
@@ -726,7 +728,8 @@ bool exchange(const std::string& url, Exchange ex, const std::function<bool(cons
         }
         current = next;
     }
-    portalNetworkTrace("%s failed url=%.120s reason=redirect_limit", ex.method.c_str(), current.c_str());
+    portalNetworkTrace("%s failed reason=redirect_limit", ex.method.c_str());
+    if (failure) *failure = "redirect_limit";
     return false;
 }
 
@@ -763,6 +766,7 @@ bool portalSocketRequest(const std::string& url, const PortalRequest& request, s
     ex.headers = &request.headers;
     ex.body = request.method == "GET" ? nullptr : &request.body;
     ex.referer = request.referer;
+    ex.cancel = &request.stopped;
     return exchange(url, ex, [](const Head&) { return true; }, keep(out, cap), [&out] { out.clear(); }, status);
 }
 
@@ -775,7 +779,7 @@ bool portalSocketDownload(const std::string& url, PortalStream& stream, std::str
     ex.longTransfer = true;
     ex.cancel = &stream.stopped;
     int status = 0;
-    bool refused = false;
+    std::string rangeError;
     const auto onHead = [&](const Head& head) {
         uint64_t start = 0, total = 0;
         const auto length = head.headers.find("content-length");
@@ -784,31 +788,38 @@ bool portalSocketDownload(const std::string& url, PortalStream& stream, std::str
             // "bytes 100-199/200"
             const auto range = head.headers.find("content-range");
             if (range == head.headers.end()) {
-                refused = true;
+                rangeError = "invalid_content_range";
                 return false;
             }
-            const char* text = range->second.c_str();
-            const char* bytes = strstr(text, "bytes ");
-            start = strtoull(bytes ? bytes + 6 : text, nullptr, 10);
-            const char* slash = strchr(text, '/');
-            total = slash && slash[1] != '*' ? strtoull(slash + 1, nullptr, 10) : 0;
+            unsigned long long first=0,last=0,size=0;
+            int parsed=0;
+            const auto& value=range->second;
+            if (sscanf(value.c_str(), "bytes %llu-%llu/%llu%n", &first, &last, &size, &parsed)!=3 ||
+                static_cast<size_t>(parsed)!=value.size() || first!=stream.offset || last<first || last>=size ||
+                (stream.end && last>=stream.end) || (body && body!=last-first+1)) {
+                rangeError = "invalid_content_range";
+                return false;
+            }
+            start=first;
+            total=size;
         } else if (head.status == 200) {
+            if (stream.end) {
+                rangeError = "range_ignored";
+                return false;
+            }
             total = body; // the whole file, from its first byte
-        } else if (head.status == 416 && stream.offset > 0) {
-            // Nothing after the offset: the file is complete.
-            refused = !stream.begin(stream.offset, stream.offset);
-            return false;
         } else {
-            refused = true;
             return false;
         }
         if (!stream.begin(start, total)) {
-            refused = true;
+            rangeError = "range_rejected";
             return false;
         }
         return true;
     };
-    const bool ok = exchange(url, ex, onHead, stream.write, [] {}, status);
-    why = ok ? "" : status == 416 && !refused ? "complete" : "http " + std::to_string(status);
-    return ok || (status == 416 && !refused);
+    why.clear();
+    const bool ok = exchange(url, ex, onHead, stream.write, [] {}, status, &why);
+    if (!ok && !rangeError.empty()) why=rangeError;
+    else if (!ok && status && (why.empty() || why=="http_status")) why="http "+std::to_string(status);
+    return ok;
 }

@@ -388,6 +388,16 @@ void tr_session_bind(torrent_session *s);
 torrent_session *tr_session_current(void);
 unsigned tr_session_random(void);
 int tr_setup_trackers(torrent_t *t, int priv);
+typedef struct {
+    uint32_t h[5];
+    uint64_t len;
+    uint8_t buf[64];
+    size_t n;
+} sha1_t;
+
+void sha1_init(sha1_t *c);
+void sha1_update(sha1_t *c, const uint8_t *d, size_t l);
+void sha1_final(sha1_t *c, uint8_t out[20]);
 void tr_sha1(const uint8_t *d, size_t l, uint8_t out[20]);
 void tr_sleep_ms(int ms);
 ssize_t tr_sock_send(int fd, const void *b, size_t n);

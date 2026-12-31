@@ -18,6 +18,8 @@ All notable changes to NULL_store. The format follows [Keep a Changelog](https:/
 - An Ubuntu 24.04 toolbox/distrobox that matches CI (`make box-setup`, `box-test`, `box-package`), and `VERSION`.
 
 ### Changed
+- Debrid downloads continue after an expired link or a temporary error of the service, can be cancelled at any point,
+  and check every file against the hashes in the torrent. Only damaged parts are downloaded again.
 - The torrent engine is split into modules under `src/torrent` and no longer depends on NULL_store or the Orbis SDK.
 - Pieces are verified and written on a worker thread; hashing is faster and lost requests are given back sooner.
 - `torrent_run` returns 2 when it gives up waiting for peers or data (files kept, retry later).
@@ -27,6 +29,8 @@ All notable changes to NULL_store. The format follows [Keep a Changelog](https:/
   page of the source holds nothing else.
 - The packaged BG worker could not open network connections because the console refuses `fcntl` there. DNS and HTTPS
   sockets now use the socket option for PS4, and an error names the step that failed.
+- A Debrid part is written only when the range the service answers with is exactly the one that was asked for.
+- A failed request no longer writes its address to the network log, because Debrid links work without a login.
 
 ## [1.1.0] - 2026-11-25
 

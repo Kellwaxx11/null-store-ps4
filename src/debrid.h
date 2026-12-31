@@ -24,7 +24,7 @@
 struct DebridNet {
     // Any method; true when an answer arrived, whatever its status.
     std::function<bool(const std::string& method, const std::string& url, const std::vector<std::string>& headers,
-                       const std::string& body, std::string& out, int& status)>
+                       const std::string& body, std::string& out, int& status, const std::function<bool()>& stopped)>
         request;
     // A GET of the bytes from `offset` up to `end` (exclusive; 0: the rest),
     // straight to `write` (see PortalStream). Safe to call from several threads.
@@ -35,6 +35,8 @@ struct DebridNet {
         download;
     // Waits a little (tests do not wait).
     std::function<void(int milliseconds)> sleep;
+    std::function<void(const char* operation, int status)> trace;
+    std::function<void(size_t fileIndex, uint64_t previousSize, uint64_t manifestSize)> recoveredSize;
 };
 
 struct DebridConfig {
@@ -43,7 +45,7 @@ struct DebridConfig {
     bool enabled() const { return service > 0 && !key.empty(); }
 };
 
-DebridConfig debridConfig(const std::string& dataRoot);
+DebridConfig debridConfig(const std::string& dataRoot, int service = -1);
 const char* debridServiceName(int service);
 
 // Like torrent_run(): 0 when every file arrived, 1 when stopped with the files
@@ -51,7 +53,8 @@ const char* debridServiceName(int service);
 // transfer's id at the service, so a resumed download does not add the
 // torrent again.
 int debridRun(const DebridNet& net, const DebridConfig& config, const std::string& metainfo,
-              const std::string& statePath, const std::string& destination, const torrent_callbacks* callbacks);
+              const std::string& statePath, const std::string& destination, const torrent_callbacks* callbacks,
+              const std::string& receiptPath = {});
 
 // For tests: the magnet link of a torrent (its info hash, name and trackers).
 std::string debridMagnet(const std::string& metainfo);

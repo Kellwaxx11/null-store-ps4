@@ -7,6 +7,7 @@
 #ifndef PORTAL_HOST
 #include "network_ps4.h"
 #include "network_bypass.h"
+#include <orbis/libkernel.h>
 #include <time.h>
 #endif
 #include <sys/stat.h>
@@ -19,9 +20,9 @@
 static const DebridNet* debridNetwork(){
 #ifndef PORTAL_HOST
     static const DebridNet net=[]{DebridNet n;
-        n.request=[](const std::string&method,const std::string&url,const std::vector<std::string>&headers,const std::string&body,std::string&out,int&status){PortalRequest r;r.method=method;r.headers=headers;r.body=body;return portalSocketRequest(url,r,out,4*1024*1024,status);};
+        n.request=[](const std::string&method,const std::string&url,const std::vector<std::string>&headers,const std::string&body,std::string&out,int&status,const std::function<bool()>&stopped){PortalRequest r;r.method=method;r.headers=headers;r.body=body;r.stopped=stopped;return portalSocketRequest(url,r,out,4*1024*1024,status);};
         n.download=[](const std::string&url,uint64_t offset,uint64_t end,const std::function<bool(uint64_t,uint64_t)>&begin,const std::function<bool(const unsigned char*,size_t)>&write,const std::function<bool()>&stopped,std::string&why){PortalStream s;s.offset=offset;s.end=end;s.begin=begin;s.write=write;s.stopped=stopped;return portalSocketDownload(url,s,why);};
-        n.sleep=[](int ms){struct timespec t={ms/1000,(long)(ms%1000)*1000000L};nanosleep(&t,0);};
+        n.sleep=[](int ms){sceKernelUsleep(ms*1000);};
         return n;}();
     return &net;
 #else
