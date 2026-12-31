@@ -60,6 +60,9 @@ class DownloadManager {
     static void traffic(void*,uint64_t);
 public:
     DownloadManager(std::string,DownloadFetch,const DebridNet* = nullptr);~DownloadManager();
+    // Tells every thread to end. What is unfinished stays queued for the next start. The destructor waits for them.
+    void quit();
+   
     const std::string& startupError()const{return loadError;}
     bool start();void discover(const Game&);bool takeSources(std::vector<TorrentLink>&,std::string&,std::string&);
     bool enqueue(const Game&,const TorrentLink&,std::string&,const std::string& metadata="",const std::string& destination="",int provider=-1);void toggle(int);void setPaused(int,bool);void cancel(int);void verify(int);void remove(int,bool deleteFiles=false);bool snapshot(uint64_t&,std::vector<DownloadRow>&);

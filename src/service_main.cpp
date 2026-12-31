@@ -45,7 +45,7 @@ int main(){
     if(!networkReady)return 11;
     const char*root=nullStoreDataRoot();
     serviceLog("service server begin; root=%s port=17941",root);
-    int result=runPortalService(root,portalNetworkFetch);
+    int result=runPortalService(root,portalNetworkFetch,17941,nullptr,portalNetworkInterrupt);
     serviceLog("service server returned=%d errno=%d",result,errno);
     return result;
 }

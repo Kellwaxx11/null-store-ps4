@@ -61,6 +61,9 @@ All notable changes to NULL_store. The format follows [Keep a Changelog](https:/
   stays ready to install, and downloads that an earlier version left in that state are repaired on start.
 - A Debrid download with every byte on the console contacted the service again when resumed, and failed if the service
   refused. Its files are now checked on the console, without the service. Only damaged parts are downloaded again.
+- A download could not start when the source site was busy for a moment, and the message blamed the internet
+  connection. The store now asks the site again for up to 30 seconds. It also reads a game page and its torrent file
+  once instead of twice when the download is started from the details.
 - The store could freeze for seconds during a transfer because it read a settings file while the disk was busy.
 - Cross on a finished download could do nothing visible. The row now shows whether it is seeded, with peers, uploaded
   data and speed, and a message says why it cannot be seeded or that the BG worker needs an update.

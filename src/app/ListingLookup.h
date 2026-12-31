@@ -4,6 +4,9 @@
 #include <atomic>
 #include <pthread.h>
 
+// The page and the torrent file the details have just read are used for the download, else the site is asked.
+bool fetchForDownload(const std::string& url, std::string& out, size_t cap, const std::string& referer);
+
 // One bounded metadata request at a time. Only the main thread starts or takes a result.
 class ListingLookup {
 public:

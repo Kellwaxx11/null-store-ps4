@@ -118,11 +118,13 @@ DownloadManager::DownloadManager(std::string p,DownloadFetch f,const DebridNet* 
         }
     }
 }
-DownloadManager::~DownloadManager() {
-    pthread_mutex_lock(&mutex);
+void DownloadManager::quit() {
+    MutexLock lock(mutex);
     quitting=true;
     pthread_cond_broadcast(&changed);
-    pthread_mutex_unlock(&mutex);
+}
+DownloadManager::~DownloadManager() {
+    quit();
     if (started) {
         for (int i=0;i<workerCount;++i) pthread_join(workers[i],0);
         if (verifierStarted) pthread_join(verifyWorker,0);
@@ -759,7 +761,7 @@ void DownloadManager::sourceLoop(){for(;;){pthread_mutex_lock(&mutex);while(!dis
 #ifndef PORTAL_HOST
 portalNetworkTrace("game-page start game=%d source=%d",g.id,source);
 #endif
-bool ok=source&&fetch(g.url,s,4*1024*1024,table->origin(source)+"/");auto found=ok?parseDownloadLinksWith(*table,s,source):std::vector<TorrentLink>{};std::string result=!ok?"Could not read the game page. Check internet and retry.":found.empty()?"No public torrent link found on this game page.":"ok";
+bool ok=source&&fetch(g.url,s,4*1024*1024,table->origin(source)+"/");auto found=ok?parseDownloadLinksWith(*table,s,source):std::vector<TorrentLink>{};std::string result=!ok?"The source site did not answer. It may be busy. Try again in a moment.":found.empty()?"No public torrent link found on this game page.":"ok";
 #ifndef PORTAL_HOST
 portalNetworkTrace("game-page fetched game=%d source=%d ok=%d bytes=%zu links=%zu result=%s",g.id,source,ok?1:0,s.size(),found.size(),result.c_str());
 #endif
@@ -982,7 +984,7 @@ int DownloadManager::runJob(WorkerContext* worker,const DownloadRow& job) {
               "Restore this catalogue source in Settings to fetch the torrent file.");
     } else if (safe && meta.empty() && !stopped(worker)) {
         if (!fetch(job.url, meta, 8 * 1024 * 1024, job.page)) {
-            error(worker, "Could not reach the torrent source. Press X to retry.");
+            if (!stopped(worker)) error(worker, "Could not reach the torrent source. Press X to retry.");
             meta.clear();
         } else {
             char hash[41];

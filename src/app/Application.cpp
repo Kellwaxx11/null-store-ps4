@@ -129,6 +129,10 @@ Application::Application() = default;
 
 Application::~Application()
 {
+    // Nobody waits for a busy site any more. The queue knows first, so that the
+    // download it was asked for is not saved as failed.
+    if (downloads_) downloads_->quit();
+    portalNetworkInterrupt();
     // The view and the covers hold textures: release them before the renderer.
     view_.reset();
     trailer_.reset();
@@ -172,7 +176,7 @@ bool Application::init()
     firmware.Size = sizeof(firmware);
     const auto firmwareResult = sceKernelGetSystemSwVersion(&firmware);
     ui_->showWorkerWarning = isFirmware1402(firmwareResult, firmware.VersionString);
-    downloads_ = std::make_unique<DownloadController>(data_, portalNetworkFetch);
+    downloads_ = std::make_unique<DownloadController>(data_, fetchForDownload);
 
 
     if (!renderer_.init(createRenderBackend(), kWidth, kHeight, std::string(kAssets) + "/font.ttf")) {
@@ -182,9 +186,9 @@ bool Application::init()
     installLog("Startup display ready");
     covers_ = std::make_unique<CoverCache>(renderer_, kAssets, data_);
     covers_->setOfficialArt(ui_->officialArt);
-    covers_->enableDownloads(portalNetworkFetch);
+    covers_->enableDownloads(portalNetworkFetchOnce);
     art_ = std::make_unique<GameArt>(renderer_, data_);
-    art_->enableDownloads(portalNetworkFetch);
+    art_->enableDownloads(portalNetworkFetchOnce);
     trailer_ = std::make_unique<TrailerPlayer>(data_);
     view_ = std::make_unique<StoreView>(renderer_, *covers_, *art_, kAssets);
 

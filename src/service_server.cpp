@@ -28,7 +28,7 @@
 static volatile sig_atomic_t serviceQuit=0;
 static void quitService(int sig){serviceQuit=sig;}
 
-int runPortalService(const std::string&root,DownloadFetch fetch,int port,const DebridNet* debrid){
+int runPortalService(const std::string&root,DownloadFetch fetch,int port,const DebridNet* debrid,void (*stopping)()){
     using namespace PortalIPC;
     errno=0;int made=mkdir(root.c_str(),0777);int mkdirError=errno;
     SERVICE_LOG("server: mkdir root=%s => %d errno=%d",root.c_str(),made,mkdirError);
@@ -154,6 +154,8 @@ int runPortalService(const std::string&root,DownloadFetch fetch,int port,const D
             close(fd);
         }
         SERVICE_LOG("server: stopping download manager (shutdown reason=%d)",(int)serviceQuit);
+        manager.quit();
+        if(stopping)stopping();
         close(server);
     }
     flock(ownership,LOCK_UN);close(ownership);

@@ -748,14 +748,32 @@ Sink keep(std::string& out, size_t cap)
 
 } // namespace
 
-bool portalSocketFetch(const std::string& url, std::string& out, size_t cap, const std::string& referer)
+bool portalSocketFetch(const std::string& url, std::string& out, size_t cap, const std::string& referer,
+                       FetchAnswer& answer)
 {
     out.clear();
+    answer = {};
     Exchange ex;
     ex.referer = referer;
     int status = 0;
-    return exchange(url, ex, [](const Head& head) { return head.status == 200; }, keep(out, cap),
-                    [&out] { out.clear(); }, status);
+    std::string why;
+    const auto onHead = [&answer](const Head& head) {
+        const auto wait = head.headers.find("retry-after"); // seconds; the form with a date reads as 0
+        if (wait != head.headers.end()) {
+            answer.retryAfter = static_cast<int>(std::min(3600L, std::max(0L, strtol(wait->second.c_str(), nullptr, 10))));
+        }
+        return head.status == 200;
+    };
+    if (exchange(url, ex, onHead, keep(out, cap), [&out] { out.clear(); }, status, &why)) {
+        return true;
+    }
+    // A connection lost on the way, before or after the head, may work the next time.
+    const auto began = [&why](const char* text) { return why.compare(0, strlen(text), text) == 0; };
+    const bool lost = began("connect_failed") || began("tls_error") || began("send_request") || began("header_read") ||
+                      began("header_timeout") || began("body_read") || began("body_timeout");
+    answer.status = lost ? 0 : status;
+    answer.final = !lost && why != "http_status";
+    return false;
 }
 
 bool portalSocketRequest(const std::string& url, const PortalRequest& request, std::string& out, size_t cap,

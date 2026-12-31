@@ -11,7 +11,7 @@ class DownloadController {
     std::vector<DownloadRow>visibleJobs;std::string localError;
     bool setupReplacement = false, historyUnavailable = false;
 public:
-    DownloadController(std::string,DownloadFetch);~DownloadController();bool start();void discover(const Game&);bool takeSources(std::vector<TorrentLink>&,std::string&,std::string&);bool enqueue(const Game&,const TorrentLink&,std::string&,int provider=-1);void toggle(int);void cancel(int);void verify(int);void remove(int,bool deleteFiles=false);bool takeNotice(std::string&);std::string connectionStatus();void setup(bool replacement = false);void stopService();bool stopForMaintenance(std::string&);bool ownsQueue();
+    DownloadController(std::string,DownloadFetch);~DownloadController();void quit();bool start();void discover(const Game&);bool takeSources(std::vector<TorrentLink>&,std::string&,std::string&);bool enqueue(const Game&,const TorrentLink&,std::string&,int provider=-1);void toggle(int);void cancel(int);void verify(int);void remove(int,bool deleteFiles=false);bool takeNotice(std::string&);std::string connectionStatus();void setup(bool replacement = false);void stopService();bool stopForMaintenance(std::string&);bool ownsQueue();
     bool snapshot(uint64_t&, std::vector<DownloadRow>&, DownloadQueueState* state = nullptr);
     bool startingWorker();
     void workerStatus(bool& running, bool& current) { remote.workerStatus(running, current); }

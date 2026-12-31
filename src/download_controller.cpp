@@ -35,7 +35,8 @@ static std::vector<DownloadRow> readSavedHistory(const std::string& root) {
 }
 
 DownloadController::DownloadController(std::string r,DownloadFetch f):root(r),fetch(f),remote(r){pthread_mutex_init(&mutex,0);}
-DownloadController::~DownloadController(){pthread_mutex_lock(&mutex);quitting=true;pthread_mutex_unlock(&mutex);if(started)pthread_join(monitor,0);local.reset();if(owner>=0){flock(owner,LOCK_UN);close(owner);}pthread_mutex_destroy(&mutex);}
+void DownloadController::quit(){pthread_mutex_lock(&mutex);quitting=true;if(local)local->quit();pthread_mutex_unlock(&mutex);}
+DownloadController::~DownloadController(){quit();if(started)pthread_join(monitor,0);local.reset();if(owner>=0){flock(owner,LOCK_UN);close(owner);}pthread_mutex_destroy(&mutex);}
 bool DownloadController::start(){if(!remote.start())return false;started=pthread_create(&monitor,0,entry,this)==0;return started;}
 void* DownloadController::entry(void*p){static_cast<DownloadController*>(p)->loop();return 0;}
 bool DownloadController::ensureLocalLocked(bool report) {
@@ -233,7 +234,7 @@ void DownloadController::loop(){
 #endif
             bool ok=source&&fetch(gameToRead.url,html,4*1024*1024,table->origin(source)+"/");
             auto found=ok?parseDownloadLinksWith(*table,html,source):std::vector<TorrentLink>{};
-            std::string error=!ok?"Could not read the game page. Check internet and retry.":found.empty()?"No public torrent link found on this game page.":"";
+            std::string error=!ok?"The source site did not answer. It may be busy. Try again in a moment.":found.empty()?"No public torrent link found on this game page.":"";
 #ifndef PORTAL_HOST
             portalNetworkTrace("app game-page result game=%d ok=%d bytes=%zu links=%zu result=%s",gameToRead.id,ok?1:0,html.size(),found.size(),error.empty()?"ok":error.c_str());
 #endif
@@ -256,7 +257,7 @@ void DownloadController::loop(){
                 if(queued)notice="Torrent saved and queued for background download.";
                 else notice=reason.empty()?"Could not send this torrent to the BG worker. Try again.":reason;
             } else if (!cancelled) {
-                notice="Could not fetch a valid torrent file in NULL_store. Check the network log and retry.";
+                notice="The source site did not send the torrent file. It may be busy. Try again in a moment.";
             }
             pthread_mutex_unlock(&mutex);
         }

@@ -6,12 +6,16 @@
 #include <string>
 #include <vector>
 
+#include "source_retry.h"
+
 // HTTP/HTTPS over the console's own sockets (src/network_bypass.cpp): follows
 // up to five redirects, reads Content-Length, chunked and read-until-close
 // bodies. Never uses libSceHttp.
 
-// GET; true for a 200 answer of at most `cap` bytes.
-bool portalSocketFetch(const std::string& url, std::string& out, size_t cap, const std::string& referer);
+// GET; true for a 200 answer of at most `cap` bytes. `answer` tells whether
+// asking again can help.
+bool portalSocketFetch(const std::string& url, std::string& out, size_t cap, const std::string& referer,
+                       FetchAnswer& answer);
 
 struct PortalRequest {
     std::string method = "GET";       // GET, POST, PUT, DELETE
