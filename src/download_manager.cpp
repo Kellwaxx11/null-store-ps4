@@ -260,7 +260,15 @@ void DownloadManager::saveLoop() {
 }
 void DownloadManager::discover(const Game&g){pthread_mutex_lock(&mutex);sourceGame=g;discovery=true;sourceReady=false;links.clear();sourceError.clear();pthread_cond_broadcast(&changed);pthread_mutex_unlock(&mutex);}
 bool DownloadManager::takeSources(std::vector<TorrentLink>&v,std::string&title,std::string&error){pthread_mutex_lock(&mutex);bool result=sourceReady;if(result){v=links;title=sourceGame.title;error=sourceError;sourceReady=false;}pthread_mutex_unlock(&mutex);return result;}
-bool DownloadManager::snapshot(uint64_t&stamp,std::vector<DownloadRow>&out){pthread_mutex_lock(&mutex);bool result=stamp!=version;if(result){out.clear();for(auto&j:jobs)if(!j.removed&&!j.deleteFiles)out.push_back(j);stamp=version;}pthread_mutex_unlock(&mutex);return result;}
+bool DownloadManager::snapshot(uint64_t& stamp, std::vector<DownloadRow>& out) {
+    MutexLock lock(mutex); // also given back when the copy runs out of memory
+    if (stamp == version) return false;
+    out.clear();
+    for (const auto& job : jobs)
+        if (!job.removed && !job.deleteFiles) out.push_back(job);
+    stamp = version;
+    return true;
+}
 bool DownloadManager::enqueue(const Game& game, const TorrentLink& link, std::string& why,
                               const std::string& metadata, const std::string& destination, int provider) {
     if (provider < -1 || provider > 5) {

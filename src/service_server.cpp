@@ -50,7 +50,7 @@ int runPortalService(const std::string&root,DownloadFetch fetch,int port,const D
 
     errno=0;int server=socket(AF_INET,SOCK_STREAM,0);int socketError=errno;
     SERVICE_LOG("server: socket(AF_INET,SOCK_STREAM) => fd=%d errno=%d",server,socketError);
-    if(server<0){flock(ownership,LOCK_UN);close(ownership);return 3;}
+    if(server<0||server>=FD_SETSIZE){if(server>=0)close(server);flock(ownership,LOCK_UN);close(ownership);return 3;}
     int yes=1;errno=0;int reuse=setsockopt(server,SOL_SOCKET,SO_REUSEADDR,&yes,sizeof yes);int reuseError=errno;
     SERVICE_LOG("server: SO_REUSEADDR => %d errno=%d",reuse,reuseError);
     sockaddr_in address={};portalAddress4(&address,htonl(INADDR_LOOPBACK),port);
@@ -81,8 +81,9 @@ int runPortalService(const std::string&root,DownloadFetch fetch,int port,const D
         auto nextHeartbeat = std::chrono::steady_clock::now();
         // A listener that keeps failing (after rest mode, or without free descriptors) must not spin and flood the log.
         int lastFailure = 0;
-        const auto listenerFailed = [&lastFailure](const char* operation, int code) {
-            if (code == EINTR || code == ECONNABORTED) return;
+        unsigned failures = 0;
+        const auto listenerFailed = [&lastFailure, &failures](const char* operation, int code) {
+            if (++failures < 4 && (code == EINTR || code == ECONNABORTED)) return; // normal now and then
             if (code != lastFailure) SERVICE_LOG("server: %s failed errno=%d", operation, code);
             lastFailure = code;
             const timespec pause{0, 250000000};
@@ -104,7 +105,7 @@ int runPortalService(const std::string&root,DownloadFetch fetch,int port,const D
             if(available==0)continue;
             errno=0;int fd=accept(server,0,0);int acceptError=errno;
             if(fd<0){listenerFailed("accept",acceptError);continue;}
-            lastFailure=0;
+            lastFailure=0;failures=0;
             timeval timeout={1,0};setsockopt(fd,SOL_SOCKET,SO_RCVTIMEO,&timeout,sizeof timeout);setsockopt(fd,SOL_SOCKET,SO_SNDTIMEO,&timeout,sizeof timeout);
             std::string packet;Writer reply;
             try{

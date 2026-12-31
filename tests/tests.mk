@@ -76,6 +76,12 @@ test: build/controller-driver build/test_service_permissions build/test_sources 
 	./build/test_catalog
 build/portal-service-host: src/service_main.cpp src/service_server.cpp src/service_protocol.cpp src/download_manager.cpp src/providers.h src/catalog.h src/download_model.h src/service_protocol.h src/service_server.h src/download_manager.h src/queue_store.h $(DOWNLOAD_HEADERS) build/slow_disk.o build/libtorrent_host.a
 	$(HOST_CXX) -DPORTAL_HOST -std=c++17 -O1 -g -fsanitize=address,undefined src/service_main.cpp src/service_server.cpp src/service_protocol.cpp src/download_manager.cpp src/debrid.cpp build/slow_disk.o build/libtorrent_host.a -lpthread -o $@
+build/test_service_listener: tests/test_service_listener.cpp src/service_server.cpp src/service_server.h src/service_protocol.cpp src/service_protocol.h src/download_manager.cpp src/download_manager.h src/debrid.cpp src/debrid.h src/worker_heartbeat.h $(DOWNLOAD_HEADERS) build/libtorrent_host.a
+	$(HOST_CXX) -DPORTAL_HOST -std=c++17 -O1 -g -fsanitize=address,undefined tests/test_service_listener.cpp src/service_protocol.cpp src/download_manager.cpp src/debrid.cpp build/libtorrent_host.a -lpthread -o $@
+.PHONY: test-service-listener
+test: test-service-listener
+test-service-listener: build/test_service_listener
+	./build/test_service_listener
 build/service-client-driver: tests/service_client_driver.cpp src/service_client.cpp src/service_client.h src/service_protocol.cpp src/service_protocol.h
 	$(HOST_CXX) -DPORTAL_HOST -std=c++17 -O1 -g -fsanitize=address,undefined tests/service_client_driver.cpp src/service_client.cpp src/service_protocol.cpp -lpthread -o $@
 build/test_sources: tests/test_sources.cpp src/sources.h src/source_model.h src/catalog.h
