@@ -5,6 +5,8 @@ All notable changes to NULL_store. The format follows [Keep a Changelog](https:/
 ## [Unreleased]
 
 ### Added
+- The BG worker menu can update or repair an installed worker and start it afterwards. The store waits for the old
+  worker to stop before it installs the new one.
 - After the console cancels an installation (`0x80990019`), Triangle and "New installation" check the package again
   and register it as a new installation.
 - A damaged download queue is recovered from its last good copy or from the readable entries. Recovered downloads
@@ -39,6 +41,8 @@ All notable changes to NULL_store. The format follows [Keep a Changelog](https:/
 - A Debrid part is written only when the range the service answers with is exactly the one that was asked for.
 - A failed request no longer writes its address to the network log, because Debrid links work without a login.
 - A download can be removed with its files while every download slot is busy.
+- A BG worker that failed to start could leave the store waiting without a reason on screen. The step that failed is
+  now shown and written to the log.
 
 ## [1.1.0] - 2026-11-25
 

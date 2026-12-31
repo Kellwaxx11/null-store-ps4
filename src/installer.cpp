@@ -2,6 +2,7 @@
 #include "installer.h"
 #include "queue_store.h"
 #include "worker_package.h"
+#include "worker_launch_attempt.h"
 #include "download_paths.h"
 #include "debrid_receipt.h"
 #include "install_log.h"
@@ -26,35 +27,48 @@ bool inspectPackage(const std::string&path,InstallPackage&pkg,std::string&error)
     pkg.path=path;pkg.bytes=size;pkg.contentId=cid;pkg.titleId=cid.substr(7,9);pkg.contentType=type;pkg.contentFlags=big32(h+0x78);pkg.patch=NullBGFT::isPatch(type,pkg.contentFlags);auto slash=path.find_last_of('/');pkg.name=path.substr(slash==std::string::npos?0:slash+1);pkg.note=pkg.patch?"Update package; base game required":"Ready to install";return true;
 }
 static const char workerContentId[] = "IV0000-NULL00003_00-NULLSTOREWORKER0";
-#ifdef PORTAL_HOST
-static const char workerSource[] = "assets/worker/download-worker.pkg";
-#else
-static const char workerSource[] = "/app0/assets/worker/download-worker.pkg";
-#endif
 static std::string workerPath(const std::string& root) {
-    return root + "/bundled-download-worker-1.1.pkg";
+    return root + "/bundled-download-worker-" + bundledWorkerPackageDigest() + ".pkg";
+}
+static bool verifiedWorkerStaging(const std::string& root, const InstallPackage& pkg) {
+    const auto build = bundledWorkerBuildId();
+    if (build.empty() || pkg.jobId != 0 || pkg.path != workerPath(root) || pkg.contentId != workerContentId) return false;
+    std::string staged;
+    return readQueueFile(pkg.path, staged) == 1 && !staged.empty() &&
+           staged.size() == pkg.bytes && staged == readFile(kIncludedWorkerPkg);
+}
+static void confirmedManagedWorkerInstall(const std::string& root) {
+    const auto build = bundledWorkerBuildId();
+    const auto receipt = workerInstallReceipt(build);
+    if (receipt.empty()) return;
+    workerInstallConfirmedThisSession = true;
+    if (!durableReplace(workerInstallReceiptPath(root), receipt, 0644))
+        installLog("Could not save managed worker installation confirmation: errno=%d", errno);
+    if (!clearWorkerLaunchRepair(root, build))
+        installLog("Could not clear repaired worker launch record: errno=%d", errno);
 }
 static std::vector<InstallPackage> prepareWorker(const std::string& root, std::string& error) {
     InstallPackage pkg;
-    if (!inspectPackage(workerSource, pkg, error) || pkg.contentId != workerContentId) {
-        error = "The included Download Worker package is missing or invalid.";
+    if (bundledWorkerBuildId().empty() || bundledWorkerPackageDigest().empty() ||
+        !inspectPackage(kIncludedWorkerPkg, pkg, error) || pkg.contentId != workerContentId) {
+        error = "The BG worker package is missing or invalid.";
         return {};
     }
-    const auto bytes = readFile(workerSource);
+    const auto bytes = readFile(kIncludedWorkerPkg);
     if (bytes.size() != pkg.bytes) {
-        error = "Could not read the complete Download Worker package.";
+        error = "Could not read the complete BG worker package.";
         return {};
     }
     const auto path = workerPath(root);
     std::string cached;
     if (readQueueFile(path, cached) != 1 || cached != bytes) {
         if (!durableReplace(path, bytes, 0644)) {
-            error = "Could not stage the Download Worker: " + std::string(strerror(errno));
+            error = "Could not stage the BG worker: " + std::string(strerror(errno));
             return {};
         }
     }
     pkg.path = path;
-    pkg.name = "NULL_store Download Worker";
+    pkg.name = "NULL_store BG worker";
     return {pkg};
 }
 static void scanDir(const std::string&path,int job,std::vector<InstallPackage>&v,std::string&error,int depth,int&entries){if(depth>16||entries>8192||v.size()>=128)return;struct stat root;if(portalPathInfo(path.c_str(),&root)||!S_ISDIR(root.st_mode))return;DIR*d=opendir(path.c_str());if(!d){error="Cannot read downloaded files";return;}while(auto*e=readdir(d)){std::string name=e->d_name;if(name=="."||name=="..")continue;if(++entries>8192)break;std::string p=path+"/"+name;struct stat st;if(portalPathInfo(p.c_str(),&st))continue;if(S_ISDIR(st.st_mode))scanDir(p,job,v,error,depth+1,entries);else if(S_ISREG(st.st_mode)&&name.size()>4&&lower(name.substr(name.size()-4))==".pkg"){InstallPackage pkg;std::string why;if(inspectPackage(p,pkg,why)){pkg.jobId=job;v.push_back(pkg);}else error=name+": "+why;}}closedir(d);}
@@ -118,7 +132,7 @@ std::vector<InstallPackage> scanPackages(const std::string& root, int job, const
 }
 std::vector<InstallPackage> scanPackages(const std::string&root,int job,std::string&error){return scanPackages(root,job,defaultDownloadDir(root,job),error);}
 static std::string cleanInstall(std::string s){for(char&c:s)if(c=='\t'||c=='\r'||c=='\n')c=' ';return s;}
-PackageInstaller::PackageInstaller(std::string p,InstallBackend b,bool allowWorker):root(p),backend(b),workerPackages(allowWorker){pthread_mutex_init(&mutex,0);pthread_cond_init(&changed,0);auto raw=loadQueue(root+"/installs.tsv");size_t p0=0;while(p0<raw.size()&&tasks.size()<256){auto end=raw.find('\n',p0);if(end==std::string::npos)break;auto line=raw.substr(p0,end-p0);p0=end+1;std::vector<std::string>f;size_t k=0;for(;;){auto e=line.find('\t',k);f.push_back(line.substr(k,e-k));if(e==std::string::npos)break;k=e+1;}if(f.size()!=9)continue;InstallPackage t;t.jobId=atoi(f[0].c_str());t.path=migratedDownloadPath(root,f[1]);t.name=f[2];t.contentId=f[3];t.bytes=strtoull(f[4].c_str(),0,10);t.taskId=atoi(f[5].c_str());int state=atoi(f[6].c_str());t.percent=std::max(-1,std::min(100,atoi(f[7].c_str())));t.note=f[8];bool safe=!downloadJobDirFromFile(root,t.jobId,t.path).empty();if(t.jobId<0)continue;if(t.jobId==0)safe=f[0]=="0"&&(t.path==workerPath(root)||t.path==root+"/bundled-download-worker.pkg")&&t.contentId==workerContentId;if(!safe||state<0||state>6||t.taskId<0)continue;t.titleId=t.contentId.size()==36?t.contentId.substr(7,9):"";t.state=InstallState(state);if(t.state==InstallState::Error&&t.note.find("System task registered, but its recovery record") == 0){t.state=InstallState::Installing;t.percent=-1;t.note="Installing";}tasks.push_back(t);}}
+PackageInstaller::PackageInstaller(std::string p,InstallBackend b,bool allowWorker):root(p),backend(b),workerPackages(allowWorker){pthread_mutex_init(&mutex,0);pthread_cond_init(&changed,0);auto raw=loadQueue(root+"/installs.tsv");size_t p0=0;while(p0<raw.size()&&tasks.size()<256){auto end=raw.find('\n',p0);if(end==std::string::npos)break;auto line=raw.substr(p0,end-p0);p0=end+1;std::vector<std::string>f;size_t k=0;for(;;){auto e=line.find('\t',k);f.push_back(line.substr(k,e-k));if(e==std::string::npos)break;k=e+1;}if(f.size()!=9)continue;InstallPackage t;t.jobId=atoi(f[0].c_str());t.path=migratedDownloadPath(root,f[1]);t.name=f[2];t.contentId=f[3];t.bytes=strtoull(f[4].c_str(),0,10);t.taskId=atoi(f[5].c_str());int state=atoi(f[6].c_str());t.percent=std::max(-1,std::min(100,atoi(f[7].c_str())));t.note=f[8];bool safe=!downloadJobDirFromFile(root,t.jobId,t.path).empty();if(t.jobId<0)continue;if(t.jobId==0)safe=f[0]=="0"&&(t.path==workerPath(root)||t.path==root+"/bundled-download-worker-1.1.pkg"||t.path==root+"/bundled-download-worker.pkg")&&t.contentId==workerContentId;if(!safe||state<0||state>6||t.taskId<0)continue;t.titleId=t.contentId.size()==36?t.contentId.substr(7,9):"";t.verifiedWorkerInstall=workerPackages&&t.jobId==0&&verifiedWorkerStaging(root,t);t.state=InstallState(state);if(t.state==InstallState::Error&&t.note.find("System task registered, but its recovery record") == 0){t.state=InstallState::Installing;t.percent=-1;t.note="Installing";}tasks.push_back(t);}}
 PackageInstaller::~PackageInstaller(){pthread_mutex_lock(&mutex);quitting=true;pthread_cond_broadcast(&changed);pthread_mutex_unlock(&mutex);if(started)pthread_join(worker,0);pthread_cond_destroy(&changed);pthread_mutex_destroy(&mutex);}
 bool PackageInstaller::start(){if(started)return true;started=pthread_create(&worker,0,entry,this)==0;return started;}
 void* PackageInstaller::entry(void*p){static_cast<PackageInstaller*>(p)->loop();return 0;}
@@ -203,10 +217,17 @@ void PackageInstaller::loop(){for(;;){pthread_mutex_lock(&mutex);if(quitting){pt
         removingWorker = false;
         pthread_mutex_unlock(&mutex);
         std::string error;
-        workerInstallConfirmedThisSession = false;
-        bool ok = workerPackages && backend.removeWorker && backend.removeWorker(error);
+        const WorkerLaunchLock lifecycle(root, error);
+        // Uninstall is the only action allowed to remove a worker. A refused
+        // removal must never turn into an install or a second removal.
+        const bool ok = lifecycle && workerPackages && backend.removeWorker && backend.removeWorker(error);
         pthread_mutex_lock(&mutex);
         if (ok) {
+            if (!forgetWorkerInstallReceipt(root))
+                installLog("Could not clear removed worker confirmation: errno=%d", errno);
+            const auto build = bundledWorkerBuildId();
+            if (!build.empty() && !clearWorkerLaunchRepair(root, build))
+                installLog("Could not clear removed worker repair record: errno=%d", errno);
             workerState = WorkerInstallState::Missing;
             unlink((root + "/worker-enabled.txt").c_str());
             unlink(workerPath(root).c_str());
@@ -218,7 +239,7 @@ void PackageInstaller::loop(){for(;;){pthread_mutex_lock(&mutex);if(quitting){pt
             if (!viewJob) view.clear();
             ++version;
         }
-        removalError = ok ? "" : (error.empty() ? "Worker removal is unavailable." : error);
+        removalError = ok ? "" : (error.empty() ? "Cannot remove the BG worker right now." : error);
         removalReady = true;
         pthread_mutex_unlock(&mutex);
         continue;
@@ -292,15 +313,23 @@ void PackageInstaller::loop(){for(;;){pthread_mutex_lock(&mutex);if(quitting){pt
                 error="Resume and verify the Debrid download before installing this package.";
             }
             if(ok && job==0){
-                std::string staged;
-                ok=path==workerPath(root)&&pkg.contentId==workerContentId&&readQueueFile(path,staged)==1&&staged==readFile(workerSource);
-                if(!ok)error="Bundled worker verification failed. Reopen worker setup.";
-                pkg.name="NULL_store Download Worker";
+                ok=verifiedWorkerStaging(root,pkg);
+                if(!ok)error="Could not verify the BG worker. Open Downloads and press L3 to try again.";
+                pkg.name="NULL_store BG worker";
                 pkg.verifiedWorkerInstall = ok;
-                if (ok) workerInstallConfirmedThisSession = false;
             }else if(job<=0)ok=false;
             pkg.jobId=job;
-            if(ok)ok=backend.registerTask&&backend.registerTask(pkg,pkg.taskId,error)&&pkg.taskId>=0;
+            if (ok && pkg.verifiedWorkerInstall) {
+                const WorkerLaunchLock lifecycle(root, error);
+                ok = static_cast<bool>(lifecycle);
+                // Leave the previous installation and its receipt intact if
+                // preflight or registration fails. Completion replaces the
+                // receipt with one bound to this exact package digest.
+                if (ok && backend.prepareWorkerInstall) ok = backend.prepareWorkerInstall(pkg, error);
+                if (ok) ok = backend.registerTask && backend.registerTask(pkg,pkg.taskId,error) && pkg.taskId>=0;
+            } else if (ok) {
+                ok = backend.registerTask && backend.registerTask(pkg,pkg.taskId,error) && pkg.taskId>=0;
+            }
         }
         // If validation or registration failed, the original task still owns
         // this path. Its journal entry must survive a relaunch unchanged.
@@ -315,7 +344,7 @@ void PackageInstaller::loop(){for(;;){pthread_mutex_lock(&mutex);if(quitting){pt
         if(ok&&!reused)ok=backend.startTask&&backend.startTask(pkg.taskId,error);
         pthread_mutex_lock(&mutex);
         if(ok){
-            if (alreadyComplete && pkg.verifiedWorkerInstall) workerInstallConfirmedThisSession = true;
+            if (alreadyComplete && pkg.verifiedWorkerInstall) confirmedManagedWorkerInstall(root);
             viewError.clear();for(auto&t:tasks)if(t.taskId==pkg.taskId){t.state=alreadyComplete?InstallState::Complete:InstallState::Installing;t.percent=alreadyComplete?100:std::max(-1,std::min(99,pkg.percent));t.note=alreadyComplete?"Installed":"Installing";}saveLocked();
         }else{
             viewError=error.empty()?"Could not install this package":error;
@@ -329,6 +358,6 @@ void PackageInstaller::loop(){for(;;){pthread_mutex_lock(&mutex);if(quitting){pt
     }
     // Only IDs created by Portal are polled; never adopt a task by content ID.
     std::vector<InstallPackage>poll;for(auto&t:tasks)if((workerPackages||t.jobId>0)&&(t.state==InstallState::Registered||t.state==InstallState::Installing||t.state==InstallState::Unavailable))poll.push_back(t);pthread_mutex_unlock(&mutex);
-    for(auto&t:poll){std::string error;bool ok=true;if(t.state==InstallState::Registered)ok=backend.resumeTask?backend.resumeTask(t.taskId,error):backend.startTask&&backend.startTask(t.taskId,error);int percent=t.percent;bool complete=false;if(ok)ok=backend.pollTask&&backend.pollTask(t.taskId,percent,complete,error);pthread_mutex_lock(&mutex);for(auto&owned:tasks)if(owned.taskId==t.taskId){InstallState state=!ok?InstallState::Unavailable:complete?InstallState::Complete:InstallState::Installing;int value=complete?100:std::max(-1,std::min(99,percent));std::string note=!ok?error:complete?"Installed":"Installing";bool changed=owned.state!=state||owned.percent!=value||owned.note!=note;owned.state=state;owned.percent=value;owned.note=note;if(changed){if (complete && ok && owned.verifiedWorkerInstall) workerInstallConfirmedThisSession = true;saveLocked();updateViewLocked();}break;}pthread_mutex_unlock(&mutex);}
+    for(auto&t:poll){std::string error;bool ok=true;if(t.state==InstallState::Registered)ok=backend.resumeTask?backend.resumeTask(t.taskId,error):backend.startTask&&backend.startTask(t.taskId,error);int percent=t.percent;bool complete=false;if(ok)ok=backend.pollTask&&backend.pollTask(t.taskId,percent,complete,error);pthread_mutex_lock(&mutex);for(auto&owned:tasks)if(owned.taskId==t.taskId){InstallState state=!ok?InstallState::Unavailable:complete?InstallState::Complete:InstallState::Installing;int value=complete?100:std::max(-1,std::min(99,percent));std::string note=!ok?error:complete?"Installed":"Installing";bool changed=owned.state!=state||owned.percent!=value||owned.note!=note;owned.state=state;owned.percent=value;owned.note=note;if(changed){if (complete && ok && owned.verifiedWorkerInstall) confirmedManagedWorkerInstall(root);saveLocked();updateViewLocked();}break;}pthread_mutex_unlock(&mutex);}
     pthread_mutex_lock(&mutex);if(journalDirty)saveLocked();if(!quitting&&!scanPending&&!removingWorker&&!checkWorkerPending&&requests.empty()){struct timespec until;clock_gettime(CLOCK_REALTIME,&until);until.tv_sec+=1;pthread_cond_timedwait(&changed,&mutex,&until);}pthread_mutex_unlock(&mutex);
 }}

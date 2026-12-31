@@ -193,26 +193,44 @@ eboot.bin: build/nullstore.elf tools/installer-auth.hex Makefile
 
 # A worker is an independently installed application using ordinary app permissions.
 WORKER_PKG := build/IV0000-NULL00003_00-NULLSTOREWORKER0.pkg
-WORKER_ID_INPUTS := $(filter-out build/daemon/src/service_server.cpp.o,$(DAEMON_OBJS)) src/service_server.cpp src/service_protocol.h Makefile tools/package_worker.py
+WORKER_PROBE ?= 0
+ifeq ($(WORKER_PROBE),1)
+WORKER_MODE := probe
+WORKER_RUNTIME := src/worker_probe.cpp
+PACKAGED_WORKER_OBJS := build/daemon/src/worker_entry.cpp.o build/daemon/src/worker_probe.cpp.o build/daemon/src/service_log.cpp.o
+else
+WORKER_MODE := engine
+WORKER_RUNTIME := src/service_server.cpp
+PACKAGED_WORKER_OBJS := $(DAEMON_OBJS)
+endif
+WORKER_MODE_STAMP := build/worker-mode-$(WORKER_MODE)
+$(WORKER_MODE_STAMP):
+	@mkdir -p build
+	@rm -f build/worker-mode-engine build/worker-mode-probe
+	@touch $@
+WORKER_ID_INPUTS := $(filter-out build/daemon/$(WORKER_RUNTIME).o,$(PACKAGED_WORKER_OBJS)) $(WORKER_RUNTIME) src/service_protocol.h src/worker_heartbeat.h src/worker_daemon.h Makefile tools/package_worker.py
 build/daemon/src/service_main.cpp.o: PS4_CXXFLAGS += -DNULLSTORE_PACKAGED_WORKER
-build/daemon/src/service_server.cpp.o: build/service_build_id.h
-build/service_build_id.h: tools/service_build_id.py $(WORKER_ID_INPUTS)
+build/daemon/$(WORKER_RUNTIME).o: build/service_build_id.h
+build/service_build_id.h: tools/service_build_id.py $(WORKER_MODE_STAMP) $(WORKER_ID_INPUTS)
 	$(PYTHON) $< $(WORKER_ID_INPUTS)
 assets/service/build-id.txt: build/service_build_id.h
 	@test -s $@ || $(PYTHON) tools/service_build_id.py $(WORKER_ID_INPUTS)
-build/packaged-worker.elf: $(DAEMON_OBJS) tools/link_ps4.py
-	$(PS4_LINK) $(DAEMON_OBJS) $(LIBS) -o $@
+build/packaged-worker.elf: $(PACKAGED_WORKER_OBJS) $(WORKER_MODE_STAMP) tools/link_ps4.py
+	$(PS4_LINK) $(PACKAGED_WORKER_OBJS) $(LIBS) -o $@
 build/packaged-worker.bin: build/packaged-worker.elf
 	$(FSELF) -in=$< -out=build/packaged-worker.oelf --eboot $@ --paid 0x3800000000000011
 $(WORKER_PKG): build/packaged-worker.bin assets/service/build-id.txt $(ICONS) $(RUNTIME_MODULES) $(SERVICE_NOTICES) tools/package_worker.py tools/package.py
-	PKGTOOL="$(PKGTOOL)" $(PYTHON) tools/package_worker.py
+	PKGTOOL="$(PKGTOOL)" WORKER_MODE="$(WORKER_MODE)" $(PYTHON) tools/package_worker.py
 assets/worker/download-worker.pkg: $(WORKER_PKG)
 	@mkdir -p $(@D)
 	cp $< $@
 assets/worker/build-id.txt: assets/service/build-id.txt
 	@mkdir -p $(@D)
 	cp $< $@
-WORKER_PAYLOAD := assets/worker/download-worker.pkg assets/worker/build-id.txt
+assets/worker/mode.txt: $(WORKER_MODE_STAMP)
+	@mkdir -p $(@D)
+	@printf '%s\n' "$(WORKER_MODE)" > $@
+WORKER_PAYLOAD := assets/worker/download-worker.pkg assets/worker/build-id.txt assets/worker/mode.txt
 worker-package: $(WORKER_PKG)
 
 # --- Package ----------------------------------------------------------------------
@@ -312,4 +330,4 @@ clean:
 
 include tests/tests.mk
 
--include $(STORE_OBJS:.o=.d) $(SETUP_OBJS:.o=.d) $(DAEMON_OBJS:.o=.d)
+-include $(STORE_OBJS:.o=.d) $(SETUP_OBJS:.o=.d) $(DAEMON_OBJS:.o=.d) build/daemon/src/worker_probe.cpp.d

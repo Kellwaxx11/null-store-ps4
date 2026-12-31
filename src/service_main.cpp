@@ -8,8 +8,7 @@ int main(int argc,char**argv){if(argc<2)return 1;return runPortalService(argv[1]
 #include "data_root.h"
 #include "network_ps4.h"
 #include "service_start_ps4.h"
-#include <orbis/UserService.h>
-#include <orbis/SystemService.h>
+#include "worker_daemon.h"
 #include "service_log.h"
 #include <fcntl.h>
 #include <unistd.h>
@@ -23,7 +22,6 @@ static void serviceEarlyStartup(){serviceLogReopen();serviceLogInstallCrashHandl
 static void serviceAtExit(){serviceLog("C runtime exit handler reached");}
 #ifdef NULLSTORE_PACKAGED_WORKER
 int runPackagedWorker(){
-    serviceLogReopen();
     serviceLogInstallCrashHandlers();
 #else
 int main(){
@@ -40,13 +38,7 @@ int main(){
     serviceLog("permission elevation result=%d uid=%d error=%s",permitted?1:0,getuid(),error.c_str());
     if(!permitted)serviceLog("SDK unavailable; trying daemon registration and queue access with existing permissions");
 #endif
-    OrbisUserServiceInitializeParams p={};p.priority=256;
-    serviceLog("sceUserServiceInitialize begin");
-    int user=sceUserServiceInitialize(&p);
-    serviceLog("sceUserServiceInitialize => 0x%08X",(unsigned)user);
-    serviceLog("sceSystemServiceRegisterDaemon begin");
-    sceSystemServiceRegisterDaemon();
-    serviceLog("sceSystemServiceRegisterDaemon returned");
+    const WorkerDaemon daemon;
     serviceLog("network initialization begin");
     bool networkReady=portalNetworkInit();
     serviceLog("network initialization result=%d",networkReady?1:0);

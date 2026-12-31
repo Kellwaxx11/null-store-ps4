@@ -1,3 +1,4 @@
+#define PORTAL_HOST
 #define main workerEntry
 #include "../src/worker_entry.cpp"
 #undef main
@@ -5,14 +6,29 @@
 #include <cassert>
 #include <cstdlib>
 #include "../src/worker_launch_attempt.h"
+#include "../src/worker_heartbeat.h"
+#include "../src/worker_daemon.h"
 
 static int starts = 0, exits = 0;
+static std::string events;
+static int initResult = 0;
+extern "C" int32_t sceUserServiceInitialize(void* raw) {
+    assert(static_cast<OrbisUserServiceInitializeParams*>(raw)->priority == 256);
+    events += 'I';
+    return initResult;
+}
+extern "C" void sceSystemServiceRegisterDaemon() { events += 'R'; }
+extern "C" int32_t sceLncUtilUnregisterDaemon() { events += 'U'; return 0; }
+extern "C" int32_t sceUserServiceTerminate() { events += 'T'; return 0; }
 int runPackagedWorker() {
+    const WorkerDaemon daemon;
+    events += 'W';
     ++starts;
     return 17;
 }
 extern "C" int32_t sceSystemServiceLoadExec(const char* path, const char* args[]) {
     assert(std::strcmp(path, "exit") == 0 && args == nullptr);
+    events += 'E';
     ++exits;
     return 0;
 }
@@ -29,12 +45,17 @@ int main() {
     assert(workerEntry(1, home) == 0);
     assert(workerEntry(2, other) == 0);
     assert(workerEntry(3, extras) == 0);
-    assert(starts == 0 && exits == 4);
+    assert(starts == 0 && exits == 4 && events == "EEEE");
 
     char* launch[] = { expected, nullptr };
     char* prefixed[] = { executable, expected, nullptr };
+    events.clear();
     assert(workerEntry(1, launch) == 17);
+    assert(events == "IRWUTE");
+    events.clear();
+    initResult = -1;
     assert(workerEntry(2, prefixed) == 17);
+    assert(events == "IRWUE");
     assert(starts == 2 && exits == 6);
 
     char folder[] = "/tmp/nullstore-worker-launch-XXXXXX";
@@ -47,6 +68,53 @@ int main() {
     assert(unlink(pending.c_str()) == 0);
     assert(recordWorkerLaunch(folder, pending, error));
     assert(unlink(pending.c_str()) == 0);
+    const std::string build(64, 'a');
+    const auto guarded = workerLaunchRecord(folder);
+    const auto oldGuard = std::string(folder) + "/worker-launch-" + std::string(64,'b') + ".pending";
+    assert(workerLaunchGuard(folder) == WorkerLaunchGuard::Clear);
+    assert(recordWorkerLaunch(folder, oldGuard, error));
+    assert(!canLaunchWorker(folder,error) && workerLaunchGuard(folder) == WorkerLaunchGuard::Blocked);
+    assert(unlink(oldGuard.c_str()) == 0);
+    const auto archive = oldGuard + ".archive";
+    assert(recordWorkerLaunch(folder, archive, error));
+    assert(canLaunchWorker(folder,error));
+    assert(recordWorkerLaunch(folder, guarded, error));
+    assert(!canLaunchWorker(folder,error));
+    assert(!recordWorkerLaunchRejection(folder, build, 0x80020003u));
+    assert(!workerLaunchNeedsRepair(folder, build) && workerLaunchGuard(folder) == WorkerLaunchGuard::Blocked);
+    assert(recordWorkerLaunchRejection(folder, build, 0x80990019u));
+    assert(workerLaunchNeedsRepair(folder, build) && access(guarded.c_str(), F_OK) < 0);
+    assert(!workerLaunchNeedsRepair(folder, std::string(64, 'b')));
+    assert(clearWorkerLaunchRepair(folder, build) && !workerLaunchNeedsRepair(folder, build));
+    assert(canLaunchWorker(folder,error) && unlink(archive.c_str())==0);
+    const std::string replacement(64,'c');
+    assert(recordWorkerLaunch(folder, guarded, error, build));
+    auto history = workerLaunchHistory(folder,replacement);
+    assert(history.guard == WorkerLaunchGuard::PreviousBuild && history.pendingBuild == build);
+    assert(!canLaunchWorker(history.guard,false,error) && canLaunchWorker(history.guard,true,error));
+    {
+        const WorkerLaunchLock owner(folder,error);
+        assert(owner);
+        const WorkerLaunchLock duplicate(folder,error);
+        assert(!duplicate);
+        assert(beginWorkerLaunch(folder,replacement,history,error));
+        assert(workerLaunchHistory(folder,replacement).guard == WorkerLaunchGuard::Blocked);
+        assert(workerLaunchHistory(folder,std::string(64,'d')).guard == WorkerLaunchGuard::PreviousBuild);
+        assert(finishWorkerLaunch(folder,history));
+    }
+    const auto recovered = std::string(folder)+"/worker-launch-"+build+".recovered";
+    assert(access(recovered.c_str(),F_OK)==0 && workerLaunchGuard(folder)==WorkerLaunchGuard::Clear);
+    assert(publishWorkerHeartbeat(folder,replacement.c_str(),1,true));
+    const auto firstBeat = currentProbeHeartbeat(folder,replacement);
+    assert(!firstBeat.empty() && currentProbeHeartbeat(folder,build).empty());
+    assert(publishWorkerHeartbeat(folder,replacement.c_str(),2,true));
+    assert(currentProbeHeartbeat(folder,replacement) != firstBeat);
+    assert(durableReplace(workerHeartbeatPath(folder,true),replacement+"\t1\t1\t1\n"));
+    assert(currentProbeHeartbeat(folder,replacement).empty());
+    assert(unlink(workerHeartbeatPath(folder,true).c_str())==0);
+    assert(unlink(recovered.c_str())==0);
+    assert(unlink((std::string(folder)+"/worker-lifecycle.lock").c_str())==0);
     assert(rmdir(folder) == 0);
+    assert(workerLaunchGuard(folder) == WorkerLaunchGuard::Unavailable && !canLaunchWorker(folder,error));
     assert(!recordWorkerLaunch(folder, pending, error));
 }

@@ -8,6 +8,7 @@
 #include "net_compat.h"
 #include "service_protocol.h"
 #include "service_log.h"
+#include "worker_heartbeat.h"
 #include "sources.h"
 #include <sys/file.h>
 #include <sys/stat.h>
@@ -21,10 +22,11 @@
 #include <cstdio>
 #include <cerrno>
 #include <ctime>
+#include <chrono>
 #include <memory>
 
 static volatile sig_atomic_t serviceQuit=0;
-static void quitService(int sig){SERVICE_LOG("shutdown signal received: %d",sig);serviceQuit=1;}
+static void quitService(int sig){serviceQuit=sig;}
 
 int runPortalService(const std::string&root,DownloadFetch fetch,int port,const DebridNet* debrid){
     using namespace PortalIPC;
@@ -75,12 +77,22 @@ int runPortalService(const std::string&root,DownloadFetch fetch,int port,const D
 #else
         SERVICE_LOG("server: listening on 127.0.0.1:%d pid=%d build=%s",port,getpid(),NULLSTORE_SERVICE_BUILD);
 #endif
-        time_t lastHeartbeat=time(0);
+        unsigned heartbeatSequence = 0;
+        auto nextHeartbeat = std::chrono::steady_clock::now();
         while(!serviceQuit){
+            const auto now = std::chrono::steady_clock::now();
+            if (now >= nextHeartbeat) {
+                ++heartbeatSequence;
+                if (!publishWorkerHeartbeat(root, NULLSTORE_SERVICE_BUILD, heartbeatSequence, false))
+                    SERVICE_LOG("server: could not publish readiness heartbeat: errno=%d", errno);
+                if (heartbeatSequence == 1 || heartbeatSequence % 6 == 0)
+                    SERVICE_LOG("server: IPC ready; heartbeat pid=%d sequence=%u", getpid(), heartbeatSequence);
+                nextHeartbeat = now + std::chrono::seconds(5);
+            }
             fd_set set;FD_ZERO(&set);FD_SET(server,&set);timeval wait={0,250000};
             errno=0;int available=select(server+1,&set,0,0,&wait);int selectError=errno;
             if(available<0){if(selectError==EINTR)continue;SERVICE_LOG("server: select failed errno=%d",selectError);continue;}
-            if(available==0){time_t now=time(0);if(now-lastHeartbeat>=30){SERVICE_LOG("server: heartbeat pid=%d interval=%llds",getpid(),(long long)(now-lastHeartbeat));lastHeartbeat=now;}continue;}
+            if(available==0)continue;
             errno=0;int fd=accept(server,0,0);int acceptError=errno;
             if(fd<0){if(acceptError!=EINTR)SERVICE_LOG("server: accept failed errno=%d",acceptError);continue;}
             timeval timeout={1,0};setsockopt(fd,SOL_SOCKET,SO_RCVTIMEO,&timeout,sizeof timeout);setsockopt(fd,SOL_SOCKET,SO_SNDTIMEO,&timeout,sizeof timeout);
@@ -131,7 +143,7 @@ int runPortalService(const std::string&root,DownloadFetch fetch,int port,const D
             }
             close(fd);
         }
-        SERVICE_LOG("server: stopping download manager");
+        SERVICE_LOG("server: stopping download manager (shutdown reason=%d)",(int)serviceQuit);
         close(server);
     }
     flock(ownership,LOCK_UN);close(ownership);

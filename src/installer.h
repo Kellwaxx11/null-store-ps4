@@ -17,7 +17,10 @@ inline std::string installStatusText(const InstallPackage& package){
     if(package.percent>0&&package.percent<100)return "Installing  "+std::to_string(package.percent)+"%";
     return "Installing";
 }
-enum class WorkerInstallState { Unchecked, Unknown, Missing, Current, Different, Installed, Installing };
+enum class WorkerInstallState {
+    Unchecked, Unknown, Missing, Current, Different, Installed, Installing, RepairRequired, LaunchBlocked,
+    ReplacementAvailable, ReplacementReady
+};
 
 struct InstallBackend {
     bool (*registerTask)(const InstallPackage&,int&,std::string&);
@@ -26,6 +29,7 @@ struct InstallBackend {
     bool (*resumeTask)(int,std::string&);
     bool (*removeWorker)(std::string&) = nullptr;
     WorkerInstallState (*checkWorker)() = nullptr;
+    bool (*prepareWorkerInstall)(InstallPackage&, std::string&) = nullptr;
 };
 bool inspectPackage(const std::string&,InstallPackage&,std::string&);
 std::vector<InstallPackage> scanPackages(const std::string&,int,std::string&);
@@ -50,4 +54,5 @@ public:
     void scan(int);void scan(int,const std::string&);void submit(const std::string&, bool asNew = false);bool snapshot(uint64_t&,std::vector<InstallPackage>&,bool&,std::string&);
 };
 InstallBackend ps4InstallBackend();
-bool ps4WorkerInstallVerified();
+bool ps4WorkerInstallVerified(bool replacement = false);
+bool ps4WaitForWorkerExit(std::string& error);

@@ -1,9 +1,6 @@
 # Builds NULL_store on every push and pull request, and on demand.
 #
-# The artifact is the store's test package (the same as `make test-package`):
-# everything except the background service's compatibility module, which is
-# not part of this repository (see BUILDING.md). It installs and runs on a
-# console with HEN like the release package.
+# Validate the store package and its embedded BG worker before upload.
 name: Build
 
 on:
@@ -73,8 +70,9 @@ jobs:
 
       # PkgTool (.NET Core 3.1) needs OpenSSL 1.1, which Ubuntu 24.04 lacks:
       # tools/ci/pkgtool.sh runs it in an Ubuntu 20.04 container.
-      - name: Build the test package
-        run: make test-package PKGTOOL="$GITHUB_WORKSPACE/tools/ci/pkgtool.sh"
+      - name: Build and verify the store package
+        # The PkgTool container shares the workspace, including extraction folders.
+        run: TMPDIR="$GITHUB_WORKSPACE/build" make test-package validate PKGTOOL="$GITHUB_WORKSPACE/tools/ci/pkgtool.sh"
 
       - name: Name the package after the version
         run: |
