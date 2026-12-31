@@ -128,7 +128,7 @@ class EncryptedSeed(socketserver.BaseRequestHandler):
 
 class Mse(unittest.TestCase):
     def fixture(self, **options):
-        folder = Path(tempfile.mkdtemp())
+        folder = Path(tempfile.mkdtemp()).resolve()
         self.addCleanup(lambda: __import__('shutil').rmtree(folder, ignore_errors=True))
         meta, tracker, plain_server, payload = base.Transfers.setup_transfer(self, folder)
         plain_server.shutdown()  # the helper's plaintext seed is replaced by ours
