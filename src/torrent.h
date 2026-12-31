@@ -65,7 +65,8 @@ typedef void (*torrent_bad_range)(void*, const char*, uint64_t, uint64_t);
 int torrent_verify_files(const unsigned char*, size_t, torrent_file_open, torrent_bad_range, void*,
                          const torrent_callbacks*);
 /* torrent_run: 0 completed, 1 stopped, TORRENT_YIELDED can be retried, -1 failed.
-   Stopping and yielding retain the files. A later run rechecks saved pieces. */
+   Stopping and yielding retain the files. A later run reads a sample of the saved pieces, and all of them if one is
+   damaged or full_check is set. */
 enum { TORRENT_YIELDED = 2 };
 #define TORRENT_SEED_DAMAGED "A downloaded file is missing or damaged. Verify the files to repair it."
 int torrent_run(const char *metainfo, const char *destination, const torrent_callbacks *callbacks);

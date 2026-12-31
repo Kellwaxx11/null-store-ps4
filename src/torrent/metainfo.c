@@ -439,6 +439,7 @@ int tr_load_torrent(torrent_t *t, const uint8_t *data, size_t len) {
             tr_fail(opts.seed_only ? TORRENT_SEED_DAMAGED : "Cannot open download file");
             return -1;
         }
+        t->files[i].on_disk = (uint64_t)st.st_size;
         if (opts.seed_only && (uint64_t)st.st_size != t->files[i].len) {
             tr_fail(TORRENT_SEED_DAMAGED);
             return -1;

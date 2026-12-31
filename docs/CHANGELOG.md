@@ -48,6 +48,9 @@ All notable changes to NULL_store. The format follows [Keep a Changelog](https:/
 - `torrent_run` returns 2 when it gives up waiting for peers or data (files kept, retry later).
 
 ### Fixed
+- Resuming a torrent first read everything it had already downloaded, which took minutes for a large game. It now checks
+  a sample and connects at once. The rest is read only when that sample is damaged or a file is missing, and by
+  **Verify files**.
 - Setup guides and advertisements from the default catalogue were listed as games. They are now left out, also when a
   page of the source holds nothing else.
 - The packaged BG worker could not open network connections because the console refuses `fcntl` there. DNS and HTTPS

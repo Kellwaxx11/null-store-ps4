@@ -162,7 +162,7 @@ typedef struct {
 
 typedef struct {
     char path[1024];
-    uint64_t len, off;
+    uint64_t len, off, on_disk; /* on_disk: size when it was opened */
     int fd, dirty;
 } tfile_t;
 typedef struct resume_state resume_state;
