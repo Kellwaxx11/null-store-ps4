@@ -1,13 +1,6 @@
 // SHA-1.
 #include "internal.h"
 
-typedef struct {
-    uint32_t h[5];
-    uint64_t len;
-    uint8_t buf[64];
-    size_t n;
-} sha1_t;
-
 #define ROL(x, n) (((x) << (n)) | ((x) >> (32 - (n))))
 #define LOAD_BE32(p) ((uint32_t)(p)[0] << 24 | (uint32_t)(p)[1] << 16 | (uint32_t)(p)[2] << 8 | (uint32_t)(p)[3])
 
@@ -52,7 +45,7 @@ static void sha1_block(sha1_t *ctx, const uint8_t *p) {
     ctx->h[4] += e;
 }
 
-static void sha1_init(sha1_t *c) {
+void sha1_init(sha1_t *c) {
     c->h[0] = 0x67452301;
     c->h[1] = 0xEFCDAB89;
     c->h[2] = 0x98BADCFE;
@@ -62,7 +55,7 @@ static void sha1_init(sha1_t *c) {
     c->n = 0;
 }
 
-static void sha1_update(sha1_t *c, const uint8_t *d, size_t l) {
+void sha1_update(sha1_t *c, const uint8_t *d, size_t l) {
     c->len += l;
     if (c->n) {
         size_t k = 64 - c->n;
@@ -86,7 +79,7 @@ static void sha1_update(sha1_t *c, const uint8_t *d, size_t l) {
     }
 }
 
-static void sha1_final(sha1_t *c, uint8_t out[20]) {
+void sha1_final(sha1_t *c, uint8_t out[20]) {
     uint64_t bits = c->len * 8;
     uint8_t pad = 0x80;
     sha1_update(c, &pad, 1);

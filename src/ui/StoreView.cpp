@@ -1,11 +1,10 @@
 #include "ui/StoreView.h"
 
+#include "update_model.h"
+
 #include "core/Log.h"
 #include "ui/I18n.h"
 #include "ui/Theme.h"
-#include "update_model.h"
-
-static constexpr int kDescriptionLines = 12;
 
 namespace ns {
 
@@ -18,8 +17,8 @@ namespace {
 static_assert(kGridColumns == StoreState::kGridColumns, "The grid's layout and its navigation must agree");
 static_assert(kGridColumns * kGridRows == StoreState::kGridPage, "A page jump moves one screen of covers");
 
-const char* const kTabs[] = { "All games", "Favorites", "Downloads" };
-const char* const kCollections[] = { "ALL GAMES", "FAVORITES", "DOWNLOADS" };
+const char* const kTabs[] = { "All games", "Favorites", "2024 & newer", "Downloads" };
+const char* const kCollections[] = { "ALL GAMES", "FAVORITES", "2024 & NEWER", "DOWNLOADS" };
 const char* const kDot = "  \xC2\xB7  "; // middle dot between two facts
 
 constexpr float kHintCenter = kHintTop + kKeySize * 0.5f;
@@ -30,10 +29,7 @@ constexpr float kGridClipBottom = kGridTop + kGridHeight + 14.0f;
 constexpr float kSweepPause = 2.0f;
 constexpr float kSweepSeconds = 0.9f;
 constexpr float kSweepIntensity = 0.30f;
-constexpr float kNoticeSeconds = 5.0f;     // a notice stays at least this long
-constexpr float kNoticeMaxSeconds = 12.0f; // and at most this long, however long it is
-constexpr int kNoticeMaxRows = 4;          // a longer notice is cut at this many rows
-constexpr float kNoticePadding = 18.0f;     // space above and below the text
+constexpr float kNoticeSeconds = 3.0f;
 
 Rect box(float x, float y, float w, float h)
 {
@@ -47,7 +43,6 @@ Color stateColor(DownloadState state)
     case DownloadState::Paused:
     case DownloadState::Pausing: return kWarning;
     case DownloadState::Complete: return kAccentBright;
-    case DownloadState::System: return kAccentBright;
     case DownloadState::Queued:
     case DownloadState::Cancelled: return kMuted;
     default: return kAccent;
@@ -89,11 +84,6 @@ GameText StoreView::textOf(const StoreState& s, const Game& game) const
         if (learnt != s.displayTitleIds.end()) {
             text.titleId = learnt->second;
         }
-    }
-    const auto detail = s.listingDetails.find(game.url);
-    if (detail != s.listingDetails.end()) {
-        if (text.titleId.empty()) text.titleId = detail->second.titleId;
-        if (text.version.empty()) text.version = detail->second.version;
     }
     if (!text.titleId.empty()) {
         const auto official = s.officialNames.find(text.titleId);
@@ -157,11 +147,12 @@ void StoreView::draw(StoreState& s, float dt, const Texture* trailerFrame, Trail
     }
 
     // Dialogs fade in; the one open is told apart by its flag.
-    const unsigned open = (s.exitMenu ? 65536u : 0u) | (s.confirmWorkerRemoval ? 512u : s.workerMenu || s.removeMenu ? 256u : 0u) | (s.sourcePicker ? 1u : 0u) | (s.keyboard ? 2u : 0u) | (s.installPicker ? 4u : 0u) |
+    const unsigned open = (s.workerStarting ? 1024u : s.confirmWorkerRemoval ? 512u : s.workerMenu || s.removeMenu ? 256u : 0u) | (s.sourcePicker ? 1u : 0u) | (s.keyboard ? 2u : 0u) | (s.installPicker ? 4u : 0u) |
                           (s.settings ? 8u : 0u) | (s.downloadLocationPicker ? 16u : 0u) |
-                          (s.sourceFilterPicker ? 32u : 0u) | (s.sortPicker ? 64u : 0u) | (s.debridPicker ? 128u : 0u) | (s.torrentSettings ? 16384u : 0u) |
+                          (s.sourceFilterPicker ? 32u : 0u) | (s.sortPicker ? 64u : 0u) | (s.debridPicker ? 128u : 0u) |
                           (s.trailerOpen ? 2048u : 0u) | (s.screenshotOpen ? 4096u : 0u) | (s.versionPicker ? 8192u : 0u) |
-                          (s.archiveChooser ? 32768u : 0u) | (s.updateInstallDialog ? 1024u : 0u);
+                          (s.downloadPolicyPicker ? 16384u : 0u) | (s.downloadMethodPrompt ? 32768u : 0u) | (s.torrentSettings ? 65536u : 0u) |
+                          (s.downloadMenu ? 131072u : 0u) | (s.updateInstallDialog ? 262144u : 0u);
     if (open != openDialogs_) {
         openDialogs_ = open;
         dialog_.snap(0.0f);
@@ -171,17 +162,22 @@ void StoreView::draw(StoreState& s, float dt, const Texture* trailerFrame, Trail
     if (open) {
         r_.rect(box(0, 0, kScreenW, kScreenH), kScrim.withAlpha(kScrim.a * shown));
         r_.pushOpacity(shown);
-        if (s.exitMenu) {
-            const Rect frame = dialog(1000, 500, "Exit NULL_store?");
-            r_.textFit(s.workerRunning ? "The background worker keeps downloading after NULL_store closes." :
-                       "Downloads in NULL_store pause when it closes.",
-                       frame.x + 56, frame.y + 145, kFontBody, kDim, frame.w - 112);
-            option(box(frame.x + 56, frame.y + 195, frame.w - 112, 58), "Exit NULL_store", kFontBody, s.menuChoice == 0);
-            option(box(frame.x + 56, frame.y + 265, frame.w - 112, 58), "Stop worker and exit", kFontBody, s.menuChoice == 1);
-            option(box(frame.x + 56, frame.y + 335, frame.w - 112, 58), tr("Cancel"), kFontBody, s.menuChoice == 2);
-            dialogHints(frame, {{{Key::Cross}, tr("Select")}, {{Key::Circle}, tr("Back")}});
+        // Settings is drawn only when it is the top overlay. Under another dialog it would show through
+        // the translucent panel; the other dialogs sit over the dimmed screen instead.
+        const unsigned settingsChoices = 16u | 32u | 64u | 128u | 16384u | 65536u;
+        if (s.settings && !(open & ~(8u | settingsChoices))) {
+            if (!(s.downloadLocationPicker || s.sourceFilterPicker || s.sortPicker || s.downloadPolicyPicker ||
+                  s.debridPicker || s.torrentSettings)) {
+                drawSettings(s);
+            }
+        }
+        if (s.workerStarting) {
+            const Rect frame = dialog(1000, 340, tr("Starting BG worker"));
+            spinner(frame.x + 74, frame.y + 147, 12);
+            r_.textFit(tr("Saving your queue and checking the BG worker…"),
+                       frame.x + 108, frame.y + 155, kFontBody, kDim, frame.w - 164);
         } else if (s.updateInstallDialog) {
-            // The package is saved; the store closes cleanly from here. Unverified on console.
+            // The package is saved; the store closes cleanly from here.
             const Rect frame = dialog(1000, 680, tr("Install update"));
             r_.textLines(trf("The update is saved at {0}. Close NULL_store, then install it with Settings > Debug Settings > Game > Package Installer.", s.updateSavedPath),
                          frame.x + 56, frame.y + 145, kFontBody, kDim, frame.w - 112, 2);
@@ -189,51 +185,53 @@ void StoreView::draw(StoreState& s, float dt, const Texture* trailerFrame, Trail
             option(box(frame.x + 56, frame.y + 425, frame.w - 112, 58), tr("Cancel"), kFontBody, s.updateInstallChoice == 1);
             dialogHints(frame, {{{Key::Cross}, tr("Select")}, {{Key::Circle}, tr("Back")}});
         } else if (s.confirmWorkerRemoval) {
-            const bool uninstall = s.confirmedWorkerAction == WorkerAction::Uninstall;
-            const Rect frame = dialog(1000, 500, uninstall ? "Uninstall download worker?" : "Reinstall download worker?");
-            r_.textFit(uninstall ? "Downloads can continue in the open store. Your files and queue are kept." :
-                       "The current worker will be removed. Then the included build is installed.",
-                       frame.x + 56, frame.y + 145, kFontBody, kDim, frame.w - 112);
-            option(box(frame.x + 56, frame.y + 195, frame.w - 112, 58), tr("Cancel"), kFontBody, s.menuChoice == 0);
-            option(box(frame.x + 56, frame.y + 265, frame.w - 112, 58), uninstall ? "Uninstall worker" : tr("Continue"), kFontBody, s.menuChoice == 1);
+            const Rect frame = dialog(1000, 560, tr("Uninstall BG worker?"));
+            r_.textLines(tr("Your files and queue are saved. With the worker uninstalled, downloads continue only while NULL_store is open."),
+                         frame.x + 56, frame.y + 145, kFontBody, kDim, frame.w - 112, 2);
+            option(box(frame.x + 56, frame.y + 255, frame.w - 112, 58), tr("Cancel"), kFontBody, s.menuChoice == 0);
+            option(box(frame.x + 56, frame.y + 325, frame.w - 112, 58), tr("Uninstall BG worker"), kFontBody, s.menuChoice == 1);
             dialogHints(frame, {{{Key::Cross}, tr("Select")}, {{Key::Circle}, tr("Back")}});
         } else if (s.workerMenu || s.removeMenu) {
             const char* remove[] = {"Remove and keep files", "Remove and delete files", "Cancel"};
             const int count = s.workerMenu ? static_cast<int>(s.workerActions.size()) : 3;
-            const Rect frame = dialog(1000, 240 + 70 * count, s.workerMenu ? "Background downloads" : "Remove download");
+            const int optionsTop = !s.workerMenu ? 150 : s.showWorkerWarning ? 200 : 160;
+            const Rect frame = dialog(1000, optionsTop + 90 + 70 * count, s.workerMenu ? tr("BG worker") : tr("Remove download"));
             if (s.workerMenu) {
-                // The status line above the rows, from the same rules as the rows (ui/worker_menu.h).
-                const bool busy = workerMenuBusyStatus(s.workerView);
+                const bool busy = s.workerRemovalBusy || (!s.workerRunning &&
+                    (s.workerInstall == WorkerInstallState::Installing || s.workerInstall == WorkerInstallState::Unchecked));
                 if (busy) spinner(frame.x + 68, frame.y + 120, 9);
-                r_.textFit(s.workerStatus, frame.x + (busy ? 92 : 56), frame.y + 126, kFontLabel, kDim, frame.w - 148);
+                r_.textFit(tr(s.workerStatusLabel()), frame.x + (busy ? 92 : 56), frame.y + 126, kFontLabel, kDim,
+                           frame.w - (busy ? 148 : 112));
+                if (s.showWorkerWarning)
+                    r_.textFit(tr("Users reported crashes on PS4 14.02 in earlier versions. Use in-app downloads."),
+                               frame.x + 56, frame.y + 169, kFontSmall, kMuted, frame.w - 112);
             }
             for (int i = 0; i < count; ++i)
-                option(box(frame.x + 56, frame.y + 150 + i * 70, frame.w - 112, 58),
+                option(box(frame.x + 56, frame.y + optionsTop + i * 70, frame.w - 112, 58),
                        tr(s.workerMenu ? workerActionLabel(s.workerActions[i]) : remove[i]), kFontBody, i == s.menuChoice);
             dialogHints(frame, {{{Key::Cross}, tr("Select")}, {{Key::Circle}, tr("Back")}});
         }
-        if (s.sourcePicker) drawSourcePicker(s);
+        if (s.downloadMenu) drawDownloadOptions(s);
+        else if (s.downloadMethodPrompt) drawDownloadMethod(s);
+        else if (s.sourcePicker) drawSourcePicker(s);
         if (s.keyboard) drawKeyboard(s);
         if (s.installPicker) drawInstallPicker(s);
-        if (s.archiveChooser) drawArchiveChooser(s);
         if (s.versionPicker) drawVersionPicker(s);
         if (s.screenshotOpen) drawScreenshot(s);
         if (s.trailerOpen) drawTrailer(s, trailerStatus, trailerProgress);
-        // Settings and the choices it opens: only the one on top is drawn.
+        // The choices Settings opens: only the one on top is drawn, over the panel.
         if (s.downloadLocationPicker) {
             drawLocationPicker(s);
         } else if (s.sourceFilterPicker) {
             drawSourceFilterPicker(s);
         } else if (s.sortPicker) {
             drawSortPicker(s);
+        } else if (s.downloadPolicyPicker) {
+            drawDownloadMethod(s);
         } else if (s.debridPicker) {
             drawDebridPicker(s);
         } else if (s.torrentSettings) {
             drawTorrentSettings(s);
-        } else if (s.settings && !s.updateInstallDialog) {
-            // The Install update dialog is drawn in the chain above and opens over Settings: Settings is not drawn
-            // under it, or the two would overlap.
-            drawSettings(s);
         }
         r_.popOpacity();
     }
@@ -268,12 +266,12 @@ void StoreView::drawTabBar(const StoreState& s)
     ui::key(r_, Key::L1, kTabFirstX - 64.0f, centerY - kKeySize * 0.5f, kKeySize);
     tabX_.set(kTabFirstX + static_cast<float>(s.tab) * kTabPitch);
     r_.roundedRect(box(tabX_.update(dt_), kTabTop, kTabWidth, kTabHeight), kTabHeight * 0.5f, kFocusFill);
-    for (int i = 0; i < 3; ++i) {
+    for (int i = 0; i < 4; ++i) {
         const float x = kTabFirstX + static_cast<float>(i) * kTabPitch;
         r_.textCentered(tr(kTabs[i]), x + kTabWidth * 0.5f, ui::baseline(r_, centerY, kFontBody), kFontBody,
                         i == s.tab ? kInk : kMuted);
     }
-    ui::key(r_, Key::R1, kTabFirstX + 2.0f * kTabPitch + kTabWidth + 22.0f, centerY - kKeySize * 0.5f, kKeySize);
+    ui::key(r_, Key::R1, kTabFirstX + 3.0f * kTabPitch + kTabWidth + 22.0f, centerY - kKeySize * 0.5f, kKeySize);
 }
 
 // -- Catalogue -------------------------------------------------------------------
@@ -508,9 +506,7 @@ void StoreView::drawCatalogueHints(StoreState& s)
                      ui::baseline(r_, kHintCenter, kFontLabel), kFontLabel, kMuted) +
              32.0f;
     }
-    x = ui::hintsFrom(r_, x, kHintTop, { { { Key::Touchpad }, tr(sortName(s.sort)) } }, kKeySize);
-    ui::hintsFrom(r_, x + 24.0f, kHintTop,
-                  { { { Key::R3 }, tr(s.separateListings ? "Group listings" : "Separate listings") } }, kKeySize);
+    ui::hintsFrom(r_, x, kHintTop, { { { Key::Touchpad }, tr(sortName(s.sort)) } }, kKeySize);
     ui::hintsUntil(r_, kContentRight, kHintTop,
                    { { { Key::Cross }, tr("Details") },
                      { { Key::Triangle }, tr("Search") },
@@ -576,51 +572,21 @@ void StoreView::drawGamePage(StoreState& s, float amount)
         lineY += 145;
     }
     auto detail = s.listingDetails.find(chosen.url);
-    std::vector<std::string> facts;
-    const auto add = [&](const std::string& label, const std::string& value) {
-        if (value.empty()) return;
-        if (!label.empty()) {
-            std::string wanted = lower(label);
-            if (!wanted.empty() && wanted.back() == 's') wanted.pop_back();
-            for (const auto& present : facts) {
-                const size_t colon = present.find(':');
-                if (colon != std::string::npos && lower(present.substr(0, colon)).find(wanted) != std::string::npos)
-                    return;
-            }
-        }
-        facts.push_back(label.empty() ? value : label + ": " + value);
-    };
     if (detail != s.listingDetails.end()) {
         const auto& d = detail->second;
-        if (!d.fields.empty()) {
-            for (const auto& entry : d.fields) add(entry.first, entry.second);
-        } else {
-            if (d.seeds >= 0) add("Seeds", std::to_string(d.seeds));
-            if (d.leeches >= 0) add("Leechers", std::to_string(d.leeches));
-            add("Disc code", d.titleId);
-            add("Version", d.version);
-            add("Minimum firmware", d.firmware);
-            add("Region", d.region);
-            add("Genre", d.genres);
-            add("Developer", d.developer);
-            add("Publisher", d.publisher.empty() ? d.company : d.publisher);
-            add("Year", d.year);
-            add("Size", d.size);
-            add("Text", d.screen);
-            add("Audio", d.audio);
-        }
-    }
-    add("Platform", chosen.platform);
-    add("Edition", chosen.edition);
-    add("Region", chosen.region);
-    add("Languages", chosen.languages);
-    add("", chosen.flags);
-    add("Note", chosen.notes);
-    add("", chosen.extra);
-    for (const auto& fact : facts) {
-        if (lineY > kHintTop - 22) break;
-        r_.textFit(fact, art.x, lineY, kFontSmall, kMuted, art.w);
-        lineY += 21.0f;
+        auto field = [&](const std::string& value) {
+            if (value.empty() || lineY > kHintTop - 24) return;
+            r_.textFit(value, art.x, lineY, kFontLabel, kMuted, art.w);
+            lineY += 35;
+        };
+        std::string swarm;
+        if (d.seeds >= 0) swarm = "Seeds " + std::to_string(d.seeds);
+        if (d.leeches >= 0) swarm += (swarm.empty() ? "" : "   ") + std::string("Leechers ") + std::to_string(d.leeches);
+        field(swarm);
+        field(d.genres);
+        field(d.publisher.empty() ? d.company : d.publisher);
+        if (!d.screen.empty()) field("Text: " + d.screen);
+        if (!d.audio.empty()) field("Audio: " + d.audio);
     }
     const float x = 660.0f;
     const float top = 240.0f + slide;
@@ -664,13 +630,7 @@ void StoreView::drawGamePage(StoreState& s, float amount)
     ui::pillButton(r_, download, action, kFontBody, downloadFocused);
     if (!downloadReady) r_.popOpacity();
 
-    float mediaY = std::max(buttonY + 116.0f, 660.0f);
-    if (detail != s.listingDetails.end() && !detail->second.description.empty()) {
-        const float descriptionY = buttonY + 92.0f;
-        r_.text(tr("Description"), x, descriptionY, kFontLabel, kText);
-        r_.textLines(detail->second.description, x, descriptionY + 28.0f, kFontSmall, kMuted, 1150.0f, kDescriptionLines);
-        mediaY = std::max(mediaY, descriptionY + 28.0f + kDescriptionLines * (kFontSmall + 5.0f));
-    }
+    const float mediaY = std::max(buttonY + 116.0f, 660.0f);
     if (s.officialArt && !s.mediaCount() && art_.loadingMedia(text.titleId)) {
         spinner(x + 13, mediaY - 6, 10);
         r_.text(tr("Loading media…"), x + 43, mediaY, kFontLabel, kMuted);
@@ -719,12 +679,12 @@ void StoreView::drawVersionPicker(const StoreState& s)
         const int place = first + row;
         const Game& game = s.games[(*group)[place]];
         const GameText text = describe(game);
-        std::string metadata = sourceName(sourceForURL(game.url));
-        metadata += kDot + (text.version.empty() ? std::string(tr("Version not given")) : "v" + text.version);
-        for (const auto& fact : { game.size, game.region, game.languages, game.edition, game.platform, game.flags,
-                                  game.notes, game.extra })
-            if (!fact.empty() && fact != "Size on page") metadata += kDot + tr(fact);
-        settingRow(box(frame.x + 56.0f, frame.y + 120.0f + row * 70.0f, frame.w - 112.0f, 58.0f), metadata,
+        std::string label = sourceName(sourceForURL(game.url));
+        label += kDot + (text.version.empty() ? std::string(tr("Version not given")) : "v" + text.version);
+        if (!game.size.empty()) {
+            if (game.size != "Size on page") label += kDot + tr(game.size);
+        }
+        settingRow(box(frame.x + 56.0f, frame.y + 120.0f + row * 70.0f, frame.w - 112.0f, 58.0f), label,
                    withoutEmptyBrackets(latinOnly(game.title)), place == chosen);
     }
     if (count > kShown) {
@@ -739,24 +699,25 @@ void StoreView::drawVersionPicker(const StoreState& s)
 void StoreView::drawDownloads(StoreState& s)
 {
     r_.text(tr("Downloads"), kSafeX, 224, 46, kText);
-    const int limit = s.torrent.activeDownloads();
-    r_.text(std::string(tr("TRANSFER QUEUE")) + kDot +
-                trf(limit == 1 ? "UP TO {0} ACTIVE DOWNLOAD" : "UP TO {0} ACTIVE DOWNLOADS", std::to_string(limit)),
-            kSafeX, 262, kFontSmall,
-            kAccentBright);
-
     const int count = static_cast<int>(s.jobs.size());
+    const auto message = s.queueMessage();
     if (!count) {
-        r_.textCentered(tr("Your download queue is empty"), kScreenW * 0.5f, 560, kFontTitle, kText);
-        r_.textCentered(tr("Open a game and select Download to add its torrent."), kScreenW * 0.5f, 612, kFontBody,
-                        kMuted);
+        r_.textCentered(tr(message.title), kScreenW * 0.5f, 560, kFontTitle, kText);
+        if (*message.detail) r_.textCentered(tr(message.detail), kScreenW * 0.5f, 612, kFontBody, kMuted);
+    } else {
+        std::string subtitle = tr(message.title);
+        if (s.queueState == DownloadQueueState::Ready) {
+            const int limit = s.torrent.activeDownloads();
+            subtitle += std::string(kDot) + trf(limit == 1 ? "UP TO {0} ACTIVE DOWNLOAD" : "UP TO {0} ACTIVE DOWNLOADS", std::to_string(limit));
+        } else if (*message.detail) subtitle += std::string(kDot) + tr(message.detail);
+        r_.textFit(subtitle, kSafeX, 262, kFontSmall, s.canEditQueue() ? kAccentBright : kMuted, kContentW);
     }
     const int start = s.jobSelected / 5 * 5;
     for (int i = start; i < std::min(start + 5, count); ++i) {
         const auto& job = s.jobs[i];
         const auto name = textOf(s, s.downloadListing(job)).title;
         drawJob(job, name.empty() ? tr("Download") : name, box(kSafeX, 292.0f + static_cast<float>(i - start) * 136.0f, kContentW, 122.0f),
-                i == s.jobSelected);
+                i == s.jobSelected, s.queueState);
     }
 
     float x = kSafeX;
@@ -765,46 +726,44 @@ void StoreView::drawDownloads(StoreState& s)
                      ui::baseline(r_, kHintCenter, kFontLabel), kFontLabel, kMuted) +
              32.0f;
     }
-    r_.textFit(tr("New downloads: ") + tr(s.downloadLocationName()), x,
-               ui::baseline(r_, kHintCenter, kFontLabel), kFontLabel, kDim, 420.0f);
     // What the controller does depends on the download under the cursor:
     // only a finished one can be installed.
     std::vector<Hint> hints;
-    if (count) {
+    if (count && s.canEditQueue()) {
         const DownloadRow& job = s.jobs[s.jobSelected];
         const bool finished = job.state == DownloadState::Complete;
-        const bool systemDownload = job.state == DownloadState::System;
-        const auto archive = s.archiveProgress.find(job.id);
-        const bool extracting = archive != s.archiveProgress.end() &&
-                                (archive->second.state == ArchiveState::Queued ||
-                                 archive->second.state == ArchiveState::Extracting ||
-                                 archive->second.state == ArchiveState::Paused);
-        if (extracting) {
-            hints.push_back({ { Key::Cross }, archive->second.state == ArchiveState::Paused
-                                                   ? tr("Resume extraction")
-                                                   : tr("Pause extraction") });
-            // Install still works on a finished download while its archives extract.
-            if (finished) hints.push_back({ { Key::Triangle }, tr("Install") });
-            hints.push_back({ { Key::Square }, tr("Cancel extraction") });
-        } else if (systemDownload) {
-            hints.push_back({ { Key::Square }, tr("Remove") });
-        } else if (!finished) {
+        if (!finished) {
             hints.push_back({ { Key::Cross }, tr("Pause / Resume") });
-            hints.push_back({ { Key::Square }, tr("Cancel") });
         } else {
             hints.push_back({ { Key::Triangle }, tr("Install") });
-            hints.push_back({ { Key::Square }, tr("Delete") });
+            hints.push_back({ { Key::Cross }, seedingDownload(job) ? tr("Stop seeding") : tr("Seed") });
         }
+        if (s.hasOptions(job)) hints.push_back({ { Key::R3 }, tr("Download options") });
+        hints.push_back({ { Key::Square }, finished ? tr("Delete") : tr("Cancel") });
     }
-    hints.push_back({ { Key::Options }, tr("Download Settings") });
-    hints.push_back({ { Key::L3 }, "Worker" });
+    hints.push_back({ { Key::Options }, tr("Torrent client") });
+    hints.push_back({ { Key::L3 }, tr("BG worker") });
     hints.push_back({ { Key::Circle }, tr("Back") });
+    if (s.canEditQueue()) {
+        // A finished download has more buttons to show, so the folder gets what they leave.
+        const float room = kContentRight - ui::hintsWidth(r_, hints, kKeySize) - 32.0f - x;
+        if (room >= 160.0f) {
+            r_.textFit(tr("New downloads: ") + tr(s.downloadLocationName()), x,
+                       ui::baseline(r_, kHintCenter, kFontLabel), kFontLabel, kDim, std::min(room, 420.0f));
+        }
+    } else if (count) {
+        r_.text(tr("View only"), x, ui::baseline(r_, kHintCenter, kFontLabel), kFontLabel, kMuted);
+    }
     ui::hintsUntil(r_, kContentRight, kHintTop, hints, kKeySize);
 }
 
-void StoreView::drawJob(const DownloadRow& job, const std::string& title, const Rect& rect, bool focused)
+void StoreView::drawJob(const DownloadRow& job, const std::string& title, const Rect& rect, bool focused,
+                        DownloadQueueState queueState)
 {
-    const Color tone = stateColor(job.state);
+    const bool seeding = seedingDownload(job);
+    const bool finished = job.state == DownloadState::Complete;
+    const Color tone = seeding ? kAccent : stateColor(job.state);
+    const std::string label = tr(seeding ? "Seeding" : stateName(job.state));
     ui::surface(r_, rect, kRowRadius, focused);
     if (focused) {
         ui::selectionReflection(r_, rect, kRowRadius, reflection_, 1.0f);
@@ -812,8 +771,8 @@ void StoreView::drawJob(const DownloadRow& job, const std::string& title, const 
     const float left = rect.x + 28.0f;
     const float right = rect.right() - 28.0f;
 
-    const float badge = ui::chipWidth(r_, tr(stateName(job.state)));
-    ui::chip(r_, right - badge, rect.y + 14.0f, tr(stateName(job.state)), tone, Color(0, 0, 0, 0));
+    const float badge = ui::chipWidth(r_, label);
+    ui::chip(r_, right - badge, rect.y + 14.0f, label, tone, Color(0, 0, 0, 0));
     r_.textFit(title, left, rect.y + 42.0f, 28, kText, rect.w - 56.0f - badge - 24.0f);
 
     const double fraction = job.total ? std::min(1., double(job.done) / job.total) : 0;
@@ -824,13 +783,22 @@ void StoreView::drawJob(const DownloadRow& job, const std::string& title, const 
     for (int service = 1; service < kDebridCount; service++) {
         viaDebrid = viaDebrid || job.phase.find(debridName(service)) != std::string::npos;
     }
-    const std::string stats = bytesText(job.done) + " / " + (job.total ? bytesText(job.total) : tr("size pending")) +
-                              kDot + std::to_string(int(fraction * 100)) + "%" + kDot +
-                              bytesText((uint64_t)job.rate) + "/s" +
-                              (viaDebrid ? std::string() : kDot + trf("{0} peers", std::to_string(job.peers)));
+    const auto sizeText = job.state == DownloadState::Active ? downloadSizeText : bytesText;
+    std::string stats = sizeText(job.done) + " / " + (job.total ? sizeText(job.total) : tr("size pending")) +
+                        kDot + std::to_string(int(fraction * 100)) + "%";
+    // A finished download only transfers while it is seeded, and its status text counts those peers.
+    if (queueState != DownloadQueueState::Saved && (!finished || seeding)) {
+        stats += kDot + bytesText((uint64_t)job.rate) + "/s";
+        if (!viaDebrid && !seeding) stats += kDot + trf("{0} peers", std::to_string(job.peers));
+    }
     const float used = r_.textFit(stats, left, rect.y + 100.0f, kFontLabel, kText, 900.0f);
+    // Saved history may contain stale edit prompts from the last live update.
+    if (queueState == DownloadQueueState::Saved) return;
     const bool failed = !job.error.empty();
-    textFitRight(trMessage(failed ? job.error : job.phase), right, rect.y + 100.0f, kFontSmall, failed ? kError : kMuted,
+    // The label already says that it is complete.
+    const std::string detail = failed ? job.error : finished && job.phase == stateName(job.state) ? "Not seeding" : job.phase;
+    textFitRight(trMessage(detail), right, rect.y + 100.0f, kFontSmall,
+                 failed ? kError : seeding ? kAccentBright : seedingRefused(job) ? kWarning : kMuted,
                  rect.w - 56.0f - used - 40.0f);
 }
 
@@ -923,23 +891,45 @@ void StoreView::drawKeyboard(const StoreState& s)
 
 void StoreView::drawInstallPicker(const StoreState& s)
 {
-    const Rect frame = dialog(1300, 780, s.installJob ? tr("Install downloaded packages") : "Install download worker");
+    if (s.confirmInstallTask >= 0 && s.canRestartInstallation()) {
+        const Rect frame = dialog(1160, 480, tr("Start a new installation?"));
+        r_.textFit(s.packages[s.installSelected].name, frame.x + 56, frame.y + 142,
+                   kFontBody, kAccentBright, frame.w - 112);
+        r_.textLines(tr("Check PS4 Notifications. Continue only if the previous installation was cancelled or removed. Your downloaded file will be kept."),
+                     frame.x + 56, frame.y + 212, kFontBody, kText, frame.w - 112, 4);
+        dialogHints(frame, {{{Key::Cross}, tr("New installation")}, {{Key::Circle}, tr("Cancel")}});
+        return;
+    }
+    const bool worker = s.installJob == 0;
+    const bool installed = worker && !s.packages.empty() && s.packages.front().state == InstallState::Complete;
+    const Rect frame = dialog(1300, worker ? 500 : 780, worker ? tr("Install BG worker") : tr("Install downloaded packages"));
     const float x = frame.x + 56.0f;
     const float width = frame.w - 112.0f;
-    std::string guidance=tr("Choose a package. Install the base game before updates or DLC.");
-    if(s.installBatch.active||s.installBatch.finished||s.installBatch.cancelled)
-        guidance=trf("Install all: {0} of {1}",std::to_string(s.installBatch.position),std::to_string(s.installBatch.total));
-    if(s.installBatch.paused)guidance=trf("Install paused at {0} of {1}",std::to_string(s.installBatch.position),std::to_string(s.installBatch.total));
-    r_.textFit(guidance, x, frame.y + 122.0f, kFontLabel,kMuted, width);
+    if (worker && s.updateStopDeadline) {
+        spinner(x + 15, frame.y + 220, 12);
+        r_.text(tr("Stopping BG worker…"), x + 46, frame.y + 230.0f, kFontBody, kText);
+        dialogHints(frame, {{{Key::Circle}, tr("Cancel")}});
+        return;
+    }
+    const bool failedInstall = !worker && s.installSelected < int(s.packages.size()) &&
+                               s.packages[s.installSelected].state == InstallState::Error;
+    const char* instruction = failedInstall ? tr("If this keeps failing, close this window, press R3 and verify the files.") :
+                              !worker ? tr("Choose a package. Install the base game before updates or DLC.") :
+                              s.showWorkerWarning ? tr("Users reported crashes on PS4 14.02 in earlier versions. Use in-app downloads.") :
+                              installed ? tr("Close this window, then press L3 to start the BG worker.") :
+                              s.startAfterWorkerUpdate && s.workerRunning ? tr("Confirm to stop, update and restart the BG worker.") :
+                              s.startAfterWorkerUpdate ? tr("The BG worker will start after installation.") :
+                              tr("Keep downloads running after closing NULL_store.");
+    r_.textFit(instruction, x, frame.y + 122.0f, kFontLabel, kMuted, width);
     if (s.installLoading) {
         spinner(x + 15, frame.y + 220, 12);
-        r_.text(tr("Checking downloaded PKG files..."), x + 46, frame.y + 230.0f, kFontBody, kText);
+        r_.text(worker ? tr("Checking BG worker…") : tr("Checking downloaded PKG files..."),
+                x + 46, frame.y + 230.0f, kFontBody, kText);
     } else if (s.packages.empty()) {
-        r_.textLines(s.archiveFiles.empty() ? trMessage(s.installError) : tr("No complete .pkg files found. Extract an archive to find packages."),
-                     x, frame.y + 230.0f, kFontBody, kError, width, 3);
+        r_.textLines(trMessage(s.installError), x, frame.y + 230.0f, kFontBody, kError, width, 6);
     } else {
-        const int start = s.installSelected / 3 * 3;
-        for (int i = start; i < std::min(start + 3, int(s.packages.size())); ++i) {
+        const int start = s.installSelected / 4 * 4;
+        for (int i = start; i < std::min(start + 4, int(s.packages.size())); ++i) {
             const InstallPackage& package = s.packages[i];
             const Rect row(x, frame.y + 152.0f + static_cast<float>(i - start) * 118.0f, width, 106.0f);
             const bool focused = i == s.installSelected;
@@ -947,39 +937,30 @@ void StoreView::drawInstallPicker(const StoreState& s)
             if (focused) {
                 ui::selectionReflection(r_, row, kRowRadius, reflection_, 1.0f);
             }
-            r_.textFit(package.name, row.x + 26.0f, row.y + 38.0f, kFontBody, kText, width - 52.0f);
+            r_.textFit(worker ? tr("NULL_store BG worker") : package.name, row.x + 26.0f, row.y + 38.0f,
+                       kFontBody, kText, width - 52.0f);
             r_.textFit(package.titleId + kDot + bytesText(package.bytes), row.x + 26.0f, row.y + 68.0f, kFontSmall,
                        kAccentBright, width - 52.0f);
-            r_.textFit(installStatusText(package), row.x + 26.0f, row.y + 94.0f, kFontSmall, kMuted, width - 52.0f);
+            const auto status = installStatusText(package);
+            const bool showDetailBelow = !s.installError.empty() && s.installError == status &&
+                (package.state == InstallState::Error || package.state == InstallState::Unavailable);
+            r_.textFit(showDetailBelow ? tr("Failed") : trMessage(status), row.x + 26.0f, row.y + 94.0f,
+                       kFontSmall, showDetailBelow ? kError : kMuted, width - 52.0f);
         }
-    }
-    if (!s.archiveFiles.empty()) {
-        const float archiveTop = frame.y + (s.packages.empty() ? 390.0f : 520.0f);
-        r_.text(tr("Archives in this download"), x, archiveTop, kFontLabel, kAccentBright);
-        const int shown = std::min(5, int(s.archiveFiles.size()));
-        for (int i = 0; i < shown; ++i) {
-            const auto& archive = s.archiveFiles[i];
-            r_.textFit(archive.name + kDot + bytesText(archive.bytes), x, archiveTop + 35.0f + i * 27.0f,
-                       kFontSmall, kMuted, width);
-        }
-        if (int(s.archiveFiles.size()) > shown)
-            r_.textFit("+" + std::to_string(s.archiveFiles.size() - shown) + " more archive files", x,
-                       archiveTop + 35.0f + shown * 27.0f, kFontSmall, kMuted, width);
     }
     if (!s.installError.empty() && !s.packages.empty()) {
         r_.textLines(trMessage(s.installError), x, frame.bottom() - 132.0f, kFontSmall, kError, width, 2);
     }
-    std::vector<Hint> hints;
-    if(s.installBatch.paused)hints.push_back({{Key::Triangle},tr("Continue with next package")});
-    else if(!s.installBatch.active&&!s.installBatch.finished&&!s.installBatch.cancelled)
-        hints.push_back({{Key::Cross},tr("Install selected package")});
-    if(s.installJob>0&&!s.installBatch.active&&!s.installBatch.paused&&!s.installBatch.finished&&!s.installBatch.cancelled)
-        hints.push_back({{Key::Triangle},tr("Install all")});
-    if(s.installBatch.active||s.installBatch.paused)hints.push_back({{Key::Square},tr("Cancel remaining")});
-    if(s.installJob>0&&!s.installLoading&&!s.installBatch.active&&!s.installBatch.paused)
-        hints.push_back({{Key::R1},tr("Extract archives")});
-    hints.push_back({{Key::Circle},tr("Close")});
-    dialogHints(frame,hints);
+    if (installed) {
+        dialogHints(frame, { { { Key::Circle }, tr("Close") } });
+    } else if (s.canRestartInstallation()) {
+        dialogHints(frame, {{{Key::Cross}, tr("Retry")}, {{Key::Triangle}, tr("New installation")},
+                            {{Key::Circle}, tr("Close")}});
+    } else {
+        dialogHints(frame, { { { Key::Cross }, !worker ? tr("Install selected package") :
+                                s.startAfterWorkerUpdate ? tr("Update BG worker") : tr("Install BG worker") },
+                             { { Key::Circle }, tr("Close") } });
+    }
 }
 
 void StoreView::settingRow(const Rect& rect, const std::string& label, const std::string& value, bool focused)
@@ -998,7 +979,6 @@ void StoreView::settingRow(const Rect& rect, const std::string& label, const std
 void StoreView::drawSettings(const StoreState& s)
 {
     const Rect frame = dialog(1160, 936, tr("Settings"));
-    static const char* const kLanguageNames[] = { "English", "Portugu\xC3\xAAs", "Espa\xC3\xB1ol", "T\xC3\xBCrk\xC3\xA7" "e", "Fran\xC3\xA7" "ais", "Italiano", "Magyar" };
     const float x = frame.x + 56.0f;
     const float width = frame.w - 112.0f;
     const std::string& key = s.debridKey();
@@ -1010,31 +990,24 @@ void StoreView::drawSettings(const StoreState& s)
         { tr("Catalog source"), tr(sourceName(s.sourceFilter)) },
         { tr("Sort games by"), tr(sortName(s.sort)) },
         { tr("Download location"), tr(s.downloadLocationName()) },
+        { tr("Download method"), tr(downloadPolicyName(s.downloadPolicy)) },
         { tr("Debrid service"), tr(debridName(s.debrid)) },
         { tr("Debrid API key"), keyText },
-        { tr("Download Settings"), tr("Upload") + std::string(" ") + tr(s.torrent.label(TORRENT_UPLOAD)) + kDot +
+        { tr("Torrent client"), tr("Upload") + std::string(" ") + tr(s.torrent.label(TORRENT_UPLOAD)) + kDot +
                                     tr("Seeding") + std::string(" ") + tr(s.torrent.label(TORRENT_SEED)) },
         { tr("Official artwork"), s.officialArt ? tr("On  \xC2\xB7  official icons") : tr("Off  \xC2\xB7  source covers") },
         { tr("Refresh catalogue"), trMessage(s.status) },
         { tr("Check for updates"), s.updateStatus.empty() ? tr("Not checked") : trMessage(s.updateStatus) },
-        { tr("Names list"), trMessage(s.namesStatus) },
-        { tr("Language"), s.language > 0 && s.language <= static_cast<int>(Language::Count) ? kLanguageNames[s.language - 1] : tr("Automatic") },
     };
     for (int i = 0; i < SETTING_COUNT; ++i) {
-        settingRow(box(x, frame.y + 120.0f + static_cast<float>(i) * 68.0f, width, 62.0f), rows[i][0], rows[i][1],
+        settingRow(box(x, frame.y + 120.0f + static_cast<float>(i) * 74.0f, width, 62.0f), rows[i][0], rows[i][1],
                    i == s.settingsSelected);
-    }
-    if (s.settingsSelected == SETTING_DEBRID_KEY && s.debrid > 0) {
-        r_.textFit(tr("Or enter the key from your phone:"), x, frame.bottom() - 150.0f, kFontSmall, kMuted, width);
-        r_.textFit(s.setupURL.empty() ? tr("Phone setup unavailable") : s.setupURL, x, frame.bottom() - 124.0f,
-                   kFontBody, kText, width);
     }
     r_.textRight("NULL_store v" NS_VERSION "  \xC2\xB7  build " + std::to_string(NULLSTORE_BUILD), frame.right() - 56.0f, ui::baseline(r_, frame.bottom() - 59.0f, kFontSmall),
                  kFontSmall, kDim);
     dialogHints(frame, { { { Key::Cross }, s.settingsSelected == SETTING_ARTWORK      ? tr("Turn on / off")
                                            : s.settingsSelected == SETTING_REFRESH    ? tr("Refresh now")
                                            : s.settingsSelected == SETTING_UPDATE     ? ((s.updateAvailable || s.updateSaved) ? tr("Install update") : tr("Check now"))
-                                           : s.settingsSelected == SETTING_NAMES      ? tr("Update names")
                                            : s.settingsSelected == SETTING_DEBRID_KEY ? tr("Enter key")
                                            : s.settingsSelected == SETTING_TORRENT ? tr("Open")
                                                                                       : tr("Change") },
@@ -1043,19 +1016,14 @@ void StoreView::drawSettings(const StoreState& s)
 
 void StoreView::drawTorrentSettings(const StoreState& s)
 {
-    const Rect frame = dialog(1160, 820, tr("Download Settings"));
+    const Rect frame = dialog(1160, 960, tr("Torrent client"));
     const float x = frame.x + 56.0f;
     const float width = frame.w - 112.0f;
-    const int first = s.torrentPage == 0 ? TORRENT_ACTIVE : TORRENT_DIRECT_STREAMS;
-    const int last = s.torrentPage == 0 ? TORRENT_NO_PEERS : TORRENT_COUNT - 1;
-    r_.textCentered(s.torrentPage == 0 ? tr("Torrent Client") : tr("Direct Downloads"),
-                    frame.x + frame.w * 0.5f, frame.y + 88.0f, kFontSmall, kMuted);
-    for (int i = first; i <= last; ++i) {
-        settingRow(box(x, frame.y + 126.0f + static_cast<float>(i - first) * 58.0f, width, 50.0f), tr(torrentSetting(i).title),
+    for (int i = 0; i < TORRENT_COUNT; ++i) {
+        settingRow(box(x, frame.y + 112.0f + static_cast<float>(i) * 64.0f, width, 54.0f), tr(torrentSetting(i).title),
                    tr(s.torrent.label(i)), i == s.torrentSelected);
     }
-    dialogHints(frame, { { { Key::L1 }, tr("Torrent Client") }, { { Key::R1 }, tr("Direct Downloads") },
-                         { { Key::Cross }, tr("Change") }, { { Key::Circle }, tr("Back") } });
+    dialogHints(frame, { { { Key::Cross }, tr("Change") }, { { Key::Circle }, tr("Back") } });
 }
 
 void StoreView::drawLocationPicker(const StoreState& s)
@@ -1142,59 +1110,21 @@ void StoreView::drawTrailer(const StoreState& s, TrailerState status, int progre
     dialogHints(frame, {{{Key::Circle}, tr("Back")}});
 }
 
-void StoreView::drawArchiveChooser(const StoreState& s)
-{
-    const Rect frame = dialog(1200, 650, tr("Choose files to extract"));
-    if (s.archiveChooserLoading) {
-        spinner(frame.x + 80.0f, frame.y + 170.0f, 14);
-        r_.textFit(tr("Reading archive contents"), frame.x + 110.0f, frame.y + 158.0f, kFontBody, kText, frame.w - 160.0f);
-    } else if (s.archiveChoices.empty()) {
-        r_.textFit(trMessage(s.archiveChooserError), frame.x + 56.0f, frame.y + 158.0f, kFontBody, kError, frame.w - 112.0f);
-    } else {
-        const int count = int(s.archiveChoices.size());
-        for (int row = 0; row < StoreState::kChooserRows; ++row) {
-            const int i = s.archiveChooserTop + row;
-            if (i >= count) break;
-            const auto& choice = s.archiveChoices[i];
-            const Rect line = box(frame.x + 56.0f, frame.y + 122.0f + float(row) * 64.0f, 1000.0f, 54.0f);
-            option(line, choice.archive + kDot + choice.path + kDot + bytesText(choice.bytes), kFontBody,
-                   i == s.archiveChooserCursor);
-            const Rect tick = box(line.right() - 46.0f, line.y + 15.0f, 24.0f, 24.0f);
-            r_.roundedOutline(tick, 4.0f, 2.0f, kGlassBorder);
-            if (choice.on) r_.roundedRect(box(tick.x + 5.0f, tick.y + 5.0f, 14.0f, 14.0f), 3.0f, kAccentBright);
-        }
-        const std::string note = s.archiveChooserError.empty() ? std::string() : trMessage(s.archiveChooserError);
-        if (!note.empty()) r_.textFit(note, frame.x + 56.0f, frame.bottom() - 150.0f, kFontBody, kError, frame.w - 112.0f);
-    }
-    dialogHints(frame, {{{Key::Cross}, tr("Tick")}, {{Key::Square}, tr("All / none")},
-                        {{Key::Triangle}, tr("Extract ticked")}, {{Key::Circle}, tr("Back")}});
-}
-
 void StoreView::drawSourceFilterPicker(const StoreState& s)
 {
     const Rect frame = dialog(1200, 650, tr("Catalog source"));
     const int start = (s.sourceChoice / 5) * 5;
     const int count = int(sourceSnapshot()->items.size()) + 1;
-    const auto table = sourceSnapshot();
     for (int i = start; i < std::min(count, start + 5); ++i) {
-        const Rect row = box(frame.x + 56, frame.y + 122 + float(i - start) * 64, 560, 54);
-        option(row, tr(sourceName(i)), kFontBody, i == s.sourceChoice);
-        // The tick box: filled when the source is on. Row 0 is "All sources", on when nothing is ticked.
-        const bool on = i == 0 ? s.sourceIds.empty() : (table->at(i) && s.sourceIds.count(table->at(i)->id) != 0);
-        const Rect tick = box(row.right() - 46.0f, row.y + 15.0f, 24.0f, 24.0f);
-        r_.roundedOutline(tick, 4.0f, 2.0f, kGlassBorder);
-        if (on) r_.roundedRect(box(tick.x + 5.0f, tick.y + 5.0f, 14.0f, 14.0f), 3.0f, kAccentBright);
+        option(box(frame.x + 56, frame.y + 122 + float(i - start) * 64, 560, 54),
+               tr(sourceName(i)), kFontBody, i == s.sourceChoice);
     }
     const float x = frame.right() - 390, y = frame.y + 128;
     r_.textFit("Add a source from your phone", x, y - 24, kFontLabel, kDim, 340);
     drawQr(s.setupCode, x, y, 280);
-    if (s.status.find("RuTracker cookies") != std::string::npos) {
-        r_.textFit(trMessage(s.status), frame.x + 56.0f, frame.bottom() - 194.0f,
-                   kFontSmall, kError, frame.w - 112.0f);
-    }
     r_.textFit(s.setupURL.empty() ? "Phone setup unavailable" : s.setupURL,
                frame.x + 56, frame.bottom() - 155, kFontBody, kText, frame.w - 112);
-    dialogHints(frame, { { { Key::Cross }, tr("Tick source") }, { { Key::Square }, s.separateListings ? "Group listings" : "Separate listings" }, { { Key::Circle }, tr("Back") } });
+    dialogHints(frame, { { { Key::Cross }, tr("Choose source") }, { { Key::Square }, s.separateListings ? "Group listings" : "Separate listings" }, { { Key::Circle }, tr("Back") } });
 }
 
 void StoreView::drawSortPicker(const StoreState& s)
@@ -1221,6 +1151,63 @@ void StoreView::drawDebridPicker(const StoreState& s)
     dialogHints(frame, { { { Key::Cross }, tr("Choose service") }, { { Key::Circle }, tr("Back") } });
 }
 
+// The dialogs keep the cursor on the download they belong to.
+std::string StoreView::jobTitle(const StoreState& s)
+{
+    if (s.jobs.empty()) return {};
+    const DownloadRow& job = s.jobs[std::clamp(s.jobSelected, 0, int(s.jobs.size()) - 1)];
+    const auto name = textOf(s, s.downloadListing(job)).title;
+    return name.empty() ? std::string(tr("Download")) : name;
+}
+
+void StoreView::drawDownloadMethod(const StoreState& s)
+{
+    const bool prompt = s.downloadMethodPrompt;
+    const Rect frame = dialog(1100, prompt ? 460 : 540, tr(prompt ? "How do you want to download?" : "Download method"));
+    const float x = frame.x + 56.0f;
+    const float width = frame.w - 112.0f;
+    r_.textFit(prompt ? (s.methodForJob ? jobTitle(s) : s.downloadGame.title) : tr("Applies to new downloads."), x,
+               frame.y + 120.0f, kFontSmall, kMuted, width);
+    if (prompt) {
+        settingRow(box(x, frame.y + 150.0f, width, 62.0f), tr("Direct torrent"),
+                   tr("Download from peers"), s.downloadMethodChoice == 0);
+        settingRow(box(x, frame.y + 226.0f, width, 62.0f),
+                   s.debridConfigured() ? debridName(s.debrid) : tr("Set up Debrid"),
+                   tr(s.debridConfigured() ? "Download through Debrid" : "Provider and API key required"),
+                   s.downloadMethodChoice == 1);
+    } else {
+        const char* descriptions[] = {"Download from peers", "Use your configured Debrid provider", "Choose before adding a download"};
+        for (int i = DOWNLOAD_DIRECT; i <= DOWNLOAD_ASK; ++i)
+            settingRow(box(x, frame.y + 150.0f + i * 76.0f, width, 62.0f), tr(downloadPolicyName(i)),
+                       tr(descriptions[i]), i == s.downloadPolicyChoice);
+    }
+    dialogHints(frame, {{{Key::Cross}, tr("Select")}, {{Key::Circle}, tr("Back")}});
+}
+
+void StoreView::drawDownloadOptions(const StoreState& s)
+{
+    const int count = static_cast<int>(s.downloadOptions.size());
+    const Rect frame = dialog(1100, 232.0f + count * 76.0f, tr("Download options"));
+    const float x = frame.x + 56.0f;
+    const float width = frame.w - 112.0f;
+    r_.textFit(jobTitle(s), x, frame.y + 120.0f, kFontSmall, kMuted, width);
+    for (int i = 0; i < count; ++i) {
+        const Rect row = box(x, frame.y + 150.0f + i * 76.0f, width, 62.0f);
+        switch (s.downloadOptions[i]) {
+            case DownloadOption::Verify:
+                settingRow(row, tr("Verify files"), tr("Find and repair damage"), i == s.menuChoice);
+                break;
+            case DownloadOption::Direct:
+                settingRow(row, tr("Switch to direct torrent"), tr("Download from peers"), i == s.menuChoice);
+                break;
+            case DownloadOption::Debrid:
+                settingRow(row, trf("Switch to {0}", debridName(s.debrid)), tr("Download through Debrid"), i == s.menuChoice);
+                break;
+        }
+    }
+    dialogHints(frame, {{{Key::Cross}, tr("Select")}, {{Key::Circle}, tr("Back")}});
+}
+
 // A message for the user, in the top left corner (over the store's name) for
 // a few seconds; one that stays (no controller) stays until it is resolved.
 void StoreView::drawNotice(StoreState& s)
@@ -1233,34 +1220,24 @@ void StoreView::drawNotice(StoreState& s)
     if (s.notice.empty()) {
         return;
     }
-    // A longer message stays longer, so it can be read: 5 s, plus a second per 40 characters.
-    const float shownFor = std::min(kNoticeMaxSeconds, kNoticeSeconds + static_cast<float>(s.notice.size()) / 40.0f);
     noticeAge_ += dt_;
-    notice_.set(s.noticeStays || noticeAge_ < shownFor ? 1.0f : 0.0f);
+    notice_.set(s.noticeStays || noticeAge_ < kNoticeSeconds ? 1.0f : 0.0f);
     const float shown = notice_.update(dt_);
-    if (noticeAge_ >= shownFor && !s.noticeStays && shown < 0.01f) {
+    if (noticeAge_ >= kNoticeSeconds && !s.noticeStays && shown < 0.01f) {
         s.notice.clear();
         noticeText_.clear();
         return;
     }
-    // The text wraps onto as many rows as it needs; the box is as wide as its longest row.
     const std::string message = trMessage(s.notice);
-    const float maxTextWidth = 1400.0f;
-    const std::vector<std::string> rows = r_.wrapLines(message, kFontBody, maxTextWidth, kNoticeMaxRows);
-    float textWidth = 0.0f;
-    for (const auto& row : rows) textWidth = std::max(textWidth, r_.measureText(row, kFontBody));
-    const float rowStep = kFontBody + 10.0f;
-    const float height = std::max(kTabHeight, static_cast<float>(rows.size()) * rowStep + 2.0f * kNoticePadding);
-    const Rect toast(kSafeX - 6.0f, kTabTop - (1.0f - shown) * 16.0f, textWidth + 84.0f, height);
+    const float width = std::min(r_.measureText(message, kFontBody), 1500.0f);
+    const Rect toast(kSafeX - 6.0f, kTabTop - (1.0f - shown) * 16.0f, width + 84.0f, kTabHeight);
     r_.pushOpacity(shown);
     ui::shadow(r_, toast, 30.0f, 0.8f);
     r_.roundedRect(toast, 30.0f, kPanel);
     r_.roundedOutline(toast, 30.0f, 1.0f, kGlassBorder);
     r_.roundedRect(box(toast.x + 24.0f, toast.y + toast.h * 0.5f - 6.0f, 12.0f, 12.0f), 6.0f, kAccentBright);
-    for (size_t row = 0; row < rows.size(); ++row) {
-        const float centre = toast.y + kNoticePadding + rowStep * (static_cast<float>(row) + 0.5f);
-        r_.text(rows[row], toast.x + 52.0f, ui::baseline(r_, centre, kFontBody), kFontBody, kText, textWidth + 2.0f);
-    }
+    r_.textFit(message, toast.x + 52.0f, ui::baseline(r_, toast.y + toast.h * 0.5f, kFontBody), kFontBody, kText,
+               width + 2.0f);
     r_.popOpacity();
 }
 

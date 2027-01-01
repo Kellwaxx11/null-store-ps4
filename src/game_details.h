@@ -1,22 +1,5 @@
 #pragma once
 #include "catalog_groups.h"
-#include <cstring>
-
-// Longest description kept, in bytes. The game page shows twelve lines, which
-// hold about 1950 English or 1700 Cyrillic characters, so 4000 bytes covers
-// both; text past the lines it fills ends with "...".
-constexpr size_t kMaxDescriptionBytes = 4000;
-// Cuts `text` to at most `maxBytes` bytes without splitting a UTF-8 character.
-inline std::string truncateUtf8(std::string text, size_t maxBytes) {
-    if (text.size() <= maxBytes) return text;
-    size_t cut = maxBytes;
-    // text[cut] is the first dropped byte; a continuation byte there means the
-    // character that starts earlier does not fit, so drop it as well.
-    while (cut > 0 && (static_cast<unsigned char>(text[cut]) & 0xC0) == 0x80) --cut;
-    text.resize(cut);
-    while (!text.empty() && text.back() == ' ') text.pop_back();
-    return text;
-}
 
 // Values in catalogue pages are untrusted. Keep foreign-language prose out of
 // the UI and translate only the fixed vocabulary we can identify reliably.
@@ -46,13 +29,12 @@ inline std::string displayGameTitle(const std::string& title) {
     return id.empty()?"Untitled PS4 listing":"PS4 listing "+id;
 }
 struct ListingDetails {
-    std::string titleId,version,firmware,region,genres,developer,publisher,company,screen,audio,size,year,description;
-    std::vector<std::pair<std::string,std::string>> fields;
+    std::string titleId,version,firmware,region,genres,developer,publisher,company,screen,audio,size,year;
     int seeds=-1,leeches=-1;
     bool empty() const {
         return titleId.empty()&&version.empty()&&firmware.empty()&&region.empty()&&genres.empty()&&
                developer.empty()&&publisher.empty()&&company.empty()&&screen.empty()&&audio.empty()&&
-               size.empty()&&year.empty()&&description.empty()&&fields.empty()&&seeds<0&&leeches<0;
+               size.empty()&&year.empty()&&seeds<0&&leeches<0;
     }
 };
 inline std::string detailField(const std::string& html,const std::string& label) {
@@ -72,54 +54,6 @@ inline std::string detailFieldAny(const std::string& html,std::initializer_list<
     for(auto* label:labels){
         auto value=detailField(html,label);
         if(!value.empty())return value;
-    }
-    return {};
-}
-inline std::string detailDescription(const std::string& html) {
-    size_t start = std::string::npos;
-    size_t labelEnd = 0;
-    for (const char* label : {"Описание:</b>", "Описание: </b>", "Описание:</span>", "Описание:"}) {
-        const auto at = html.find(label);
-        if (at != std::string::npos && (start == std::string::npos || at < start)) {
-            start = at;
-            labelEnd = at + strlen(label);
-        }
-    }
-    if (start != std::string::npos) {
-        size_t end = html.size();
-        for (const char* label : {"Дополнительная информация:", "Скриншоты", "Инструкция по установке",
-                                  "Скачать торрент", "Размер раздачи:"}) {
-            const auto at = html.find(label, labelEnd);
-            if (at != std::string::npos) end = std::min(end, at);
-        }
-        std::string body = html.substr(labelEnd, end - labelEnd);
-        for (const char* marker : {"</p>", "<p", "<br", "</div>"}) {
-            size_t at = 0;
-            while ((at = body.find(marker, at)) != std::string::npos) {
-                const auto close = marker[1] == 'p' || marker[1] == 'b' ? body.find('>', at) : at + strlen(marker) - 1;
-                if (close == std::string::npos) break;
-                body.replace(at, close - at + 1, " ");
-                ++at;
-            }
-        }
-        std::string value = plain(body);
-        value.erase(std::unique(value.begin(), value.end(), [](char a, char b) { return a == ' ' && b == ' '; }), value.end());
-        return truncateUtf8(value, kMaxDescriptionBytes);
-    }
-    // Some built-in sources expose only a short description in standard page
-    // metadata. Prefer the actual post body above when it is available.
-    for (const char* key : {"name=\"description\"", "property=\"og:description\"",
-                            "name=\"twitter:description\""}) {
-        size_t at = 0;
-        while ((at = html.find("<meta", at)) != std::string::npos) {
-            const auto end = html.find('>', at);
-            if (end == std::string::npos) break;
-            const auto tag = html.substr(at, end - at + 1);
-            at = end + 1;
-            if (tag.find(key) == std::string::npos) continue;
-            auto value = attr(tag, "content");
-            if (!value.empty()) return truncateUtf8(value, kMaxDescriptionBytes);
-        }
     }
     return {};
 }
@@ -177,31 +111,6 @@ inline int swarmCount(const std::string& value) {
 inline ListingDetails parseListingDetails(const std::string& html,int source) {
     ListingDetails d;
     if(source<1)return d;
-    const Source* provider = sourceSnapshot()->at(source);
-    if (provider && provider->kind == SourceKind::Custom) {
-        size_t at = 0;
-        while (d.fields.size() < 64 && (at = html.find("<meta", at)) != std::string::npos) {
-            const size_t end = html.find('>', at);
-            if (end == std::string::npos) break;
-            const std::string tag = html.substr(at, end - at + 1);
-            at = end + 1;
-            const std::string name = attr(tag, "name");
-            if (name == "nullstore-description") {
-                const std::string value = attr(tag, "content");
-                if (!value.empty()) d.description = truncateUtf8(value, kMaxDescriptionBytes);
-                continue;
-            }
-            if (name != "nullstore-field") continue;
-            const std::string label = attr(tag, "data-label");
-            const std::string value = attr(tag, "content");
-            if (label.empty() || value.empty() || label.size() > 64 || value.size() > 512) continue;
-            d.fields.emplace_back(label, value);
-            if (label == "Version") d.version = value;
-            if (label == "Disc code" && value.size() == 9) d.titleId = value;
-        }
-        return d;
-    }
-    d.description = detailDescription(html);
     // Match only field labels followed by markup so a commentary or SEO tag
     // cannot accidentally populate structured fields.
     const auto field=[&](std::initializer_list<const char*> labels){return detailFieldAny(html,labels);};

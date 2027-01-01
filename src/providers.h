@@ -20,10 +20,10 @@ inline std::string providerCachePath(const std::string& root, int source, const 
 }
 
 inline std::vector<Game> providerCached(const std::string& root, int source, const SourceTable& table = *sourceSnapshot()) {
-    auto games = loadCatalog(loadQueue(providerCachePath(root, source, table)));
+    auto games = loadCatalog(loadQueue(providerCachePath(root, source, table)), table);
     const auto* item = table.at(source);
     if (games.empty() && item && item->kind != SourceKind::Custom)
-        games = loadCatalog(loadQueue(root + "/catalog-provider-" + std::to_string(source) + ".tsv"));
+        games = loadCatalog(loadQueue(root + "/catalog-provider-" + std::to_string(source) + ".tsv"), table);
     for (auto& g : games) if (table.indexForURL(g.url) != source) return {};
     return games;
 }
@@ -63,7 +63,7 @@ inline std::vector<Game> mergedCatalog(const std::string& cacheRoot, const Sourc
     };
     for (int source = 1; source <= static_cast<int>(table.items.size()); ++source)
         append(providerCached(root, source, table));
-    append(loadCatalog(loadQueue(cacheRoot)));
-    if (!bundledPath.empty()) append(loadCatalog(readFile(bundledPath)), true);
+    append(loadCatalog(loadQueue(cacheRoot), table));
+    if (!bundledPath.empty()) append(loadCatalog(readFile(bundledPath), table), true);
     return out;
 }

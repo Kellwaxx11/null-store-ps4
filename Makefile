@@ -38,6 +38,9 @@ else ifeq ($(shell uname -s),Darwin)
   LLVM ?= /opt/homebrew/opt/llvm/bin
   PS4_LD ?= /opt/homebrew/opt/lld/bin/ld.lld
   FSELF := $(TOOLCHAIN)/bin/macos/create-fself-macos
+  # macOS can purge files from the default .NET temp cache while leaving
+  # its directory behind. Keep PkgTool's extracted runtime with this build.
+  export DOTNET_BUNDLE_EXTRACT_BASE_DIR ?= $(abspath build/pkgtool-cache)
 else
   HOST_OS := linux
   EXE :=
@@ -54,8 +57,8 @@ HOST_AR ?= ar
 PKGTOOL := $(TOOLCHAIN)/bin/$(HOST_OS)/PkgTool.Core$(EXE)
 
 # --- Package metadata -----------------------------------------------------------
-# The version of the package and of the store UI: ./VERSION (NN.NN) is the only place it is
-# set. make DEV=1 makes a dev build: NN.NN-dev.<UTC time>+<branch>.<hash>[.dirty].
+# The version of the package and of the store UI: ./VERSION is the only place it is
+# set. make DEV=1 makes a dev build: major.minor.patch-dev.<UTC time>+<branch>.<hash>[.dirty].
 export DEV
 APP_VERSION := $(shell $(PYTHON) tools/package.py version)
 export NULLSTORE_VERSION := $(APP_VERSION)
@@ -67,7 +70,8 @@ SERVICE_CONTENT_ID := IV0000-NULL00002_00-NULLSTORSERVICE0
 # another program authority on a console (make PAID=0x3800000000000011).
 PAID := 0x3100000000000002
 # 1 asks the PlayStation Store for the icons and names orbispatches.com does
-# not have (src/sony_art.h).
+# not have (src/sony_art.h). Its crashes came from libSceHttp, which no
+# download uses any more (src/network_bypass.cpp).
 SONY_ART ?= 1
 INSTALLER_AUTH_INFO := $(shell cat tools/installer-auth.hex)
 
@@ -81,7 +85,7 @@ PS4_COMMON := -D__ORBIS__ --target=x86_64-pc-freebsd12-elf -fPIC -funwind-tables
 BUILD_NUMBER ?= $(shell git rev-list --count HEAD 2>/dev/null || echo 0)
 PS4_COMMON += -DNULLSTORE_BUILD=$(BUILD_NUMBER)
 PS4_CXXFLAGS := $(PS4_COMMON) -std=gnu++17 -isystem $(TOOLCHAIN)/include/c++/v1
-PS4_CFLAGS := $(PS4_COMMON)
+PS4_CFLAGS := $(PS4_COMMON) -Wno-misleading-indentation
 LIBS := -lc++ -lc++abi -lc -lm -lpthread -lkernel -lSceVideoOut -lScePad -lSceUserService -lSceSystemService \
         -lSceSysmodule -lSceNet -lSceNetCtl -lSceSsl -lSceHttp -lSceBgft -lSceLncUtil
 GL_LIBS := -lScePigletv2VSH
@@ -99,7 +103,7 @@ GFX_C := $(wildcard third_party/piglet_shaders/*.c) $(WEBP_C)
 STORE_SRC := src/sources_server.cpp src/qrcodegen.c src/main.cpp $(wildcard src/app/*.cpp src/input/*.cpp) $(filter-out src/ui/Widgets.cpp,$(wildcard src/ui/*.cpp)) \
              src/platform/ps4/PadPs4.cpp \
              src/text_input_ps4.cpp src/download_controller.cpp src/service_client.cpp src/packaged_worker_launch.cpp src/installer.cpp \
-             src/installer_ps4.cpp src/archive_extractor.cpp
+             src/installer_ps4.cpp
 # Shared with the service daemon and the setup application.
 ENGINE_SRC := src/download_manager.cpp src/debrid.cpp src/service_protocol.cpp
 # The BitTorrent engine: one module per file, shared private header src/torrent/internal.h.
@@ -108,30 +112,17 @@ TORRENT_SRC := $(sort $(wildcard src/torrent/*.c))
 TORRENT_SRC_PS4 := $(filter-out src/torrent/platform_posix.c,$(TORRENT_SRC))
 TORRENT_SRC_HOST := $(filter-out src/torrent/platform_ps4.c,$(TORRENT_SRC))
 SETUP_SRC := src/service_installer.cpp src/installer.cpp src/installer_ps4.cpp src/packaged_worker_launch.cpp src/service_protocol.cpp src/network_ps4.cpp
-DAEMON_SRC := src/worker_entry.cpp src/service_main.cpp src/service_server.cpp src/network_ps4.cpp src/service_log.cpp src/core/Log.cpp
-DAEMON_SRC += src/installer_ps4.cpp src/worker_privileges.cpp
-# The socket transport stays linked for catalog and Debrid API requests;
-# Debrid file transfers use libSceHttp/libSceSsl in src/network_ps4.cpp.
-# BearSSL and the net/Socket helpers are vendored under third_party/.
+DAEMON_SRC := src/worker_entry.cpp src/service_main.cpp src/service_server.cpp src/network_ps4.cpp src/service_log.cpp src/ui/I18n.cpp
+# The PlayStation Store DNS-bypass client (src/network_bypass.cpp) and its
+# vendored transport: BearSSL TLS and the net/Socket helpers, from
+# third_party/ (see third_party/net/upstream.json and BUILDING.md).
 BEARSSL_C := $(wildcard third_party/bearssl/src/*.c third_party/bearssl/src/*/*.c)
-ARCHIVE_C := $(addprefix third_party/libarchive/src/, \
-              archive_acl.c archive_blake2s_ref.c archive_blake2sp_ref.c archive_check_magic.c \
-              archive_cryptor.c archive_digest.c archive_entry.c archive_entry_sparse.c archive_entry_stat.c \
-              archive_hmac.c archive_pack_dev.c archive_ppmd7.c \
-              archive_ppmd8.c archive_random.c archive_rb.c archive_read_add_passphrase.c \
-              archive_read.c archive_read_open_fd.c archive_read_open_filename.c \
-              archive_read_support_filter_none.c \
-              archive_read_support_format_7zip.c archive_read_support_format_rar.c \
-              archive_read_support_format_rar5.c archive_read_support_format_zip.c \
-              archive_string.c archive_string_sprintf.c archive_time.c archive_util.c archive_virtual.c)
-ZLIB_C := $(wildcard third_party/zlib/src/*.c)
-XZ_C := $(wildcard third_party/xz/src/common/*.c third_party/xz/src/liblzma/*/*.c)
 BYPASS_NET_SRC := third_party/net/Socket.cpp third_party/net/Url.cpp third_party/net/TrustStore.cpp
 BYPASS_SRC := src/network_bypass.cpp
 
 objs = $(patsubst %,$(OBJ)/%.o,$(1))
 STORE_OBJS := $(call objs,$(STORE_SRC) $(GFX_SRC) $(GFX_C) $(ENGINE_SRC) src/network_ps4.cpp $(TORRENT_SRC_PS4) \
-              $(BYPASS_SRC) $(BYPASS_NET_SRC) $(BEARSSL_C) $(ARCHIVE_C) $(ZLIB_C) $(XZ_C))
+              $(BYPASS_SRC) $(BYPASS_NET_SRC) $(BEARSSL_C))
 SETUP_OBJS := $(call objs,$(SETUP_SRC) $(GFX_SRC) $(GFX_C) $(BYPASS_SRC) $(BYPASS_NET_SRC) $(BEARSSL_C))
 DAEMON_OBJS := $(patsubst %,build/daemon/%.o,$(DAEMON_SRC)) $(call objs,$(ENGINE_SRC) $(TORRENT_SRC_PS4) \
                $(BYPASS_SRC) $(BYPASS_NET_SRC) $(BEARSSL_C))
@@ -178,17 +169,13 @@ VERSION_STAMP := build/version.stamp
 $(VERSION_STAMP): FORCE
 	@mkdir -p build
 	@echo '$(APP_VERSION)' | cmp -s - $@ || echo '$(APP_VERSION)' > $@
-$(OBJ)/src/ui/StoreView.cpp.o: $(VERSION_STAMP)
+$(OBJ)/src/ui/StoreView.cpp.o $(OBJ)/src/app/Application.cpp.o $(OBJ)/src/installer_ps4.cpp.o: $(VERSION_STAMP)
 build/preview-tool$(EXE): $(VERSION_STAMP)
 
 # Vendored code is built without our warnings.
 $(OBJ)/third_party/libwebp/%.o: PS4_CFLAGS += -w
 $(OBJ)/third_party/bearssl/%.o: PS4_CFLAGS += -w
 $(OBJ)/third_party/net/%.o: PS4_CXXFLAGS += -w
-$(OBJ)/src/archive_extractor.cpp.o: PS4_CXXFLAGS += -Ithird_party/libarchive/src
-$(OBJ)/third_party/libarchive/%.o: PS4_CFLAGS += -w -DHAVE_CONFIG_H -include third_party/libarchive/src/config.h -U__FreeBSD__ -Ithird_party/libarchive/src -Ithird_party/zlib/src -Ithird_party/xz/src/liblzma/api -Ithird_party/xz/src/liblzma
-$(OBJ)/third_party/zlib/%.o: PS4_CFLAGS += -w -Ithird_party/zlib/src
-$(OBJ)/third_party/xz/%.o: PS4_CFLAGS += -w -include third_party/xz/ps4_config.h -Ithird_party/xz/src/common -Ithird_party/xz/src/liblzma/common -Ithird_party/xz/src/liblzma/check -Ithird_party/xz/src/liblzma/lz -Ithird_party/xz/src/liblzma/rangecoder -Ithird_party/xz/src/liblzma/lzma -Ithird_party/xz/src/liblzma/delta -Ithird_party/xz/src/liblzma/simple -Ithird_party/xz/src/liblzma/api
 
 $(OBJ)/%.c.o: %.c Makefile | check-toolchain
 	@mkdir -p $(dir $@)
@@ -209,26 +196,44 @@ eboot.bin: build/nullstore.elf tools/installer-auth.hex Makefile
 
 # A worker is an independently installed application using ordinary app permissions.
 WORKER_PKG := build/IV0000-NULL00003_00-NULLSTOREWORKER0.pkg
-WORKER_ID_INPUTS := $(filter-out build/daemon/src/service_server.cpp.o,$(DAEMON_OBJS)) src/service_server.cpp src/service_protocol.h Makefile tools/package_worker.py
+WORKER_PROBE ?= 0
+ifeq ($(WORKER_PROBE),1)
+WORKER_MODE := probe
+WORKER_RUNTIME := src/worker_probe.cpp
+PACKAGED_WORKER_OBJS := build/daemon/src/worker_entry.cpp.o build/daemon/src/worker_probe.cpp.o build/daemon/src/service_log.cpp.o build/daemon/src/ui/I18n.cpp.o
+else
+WORKER_MODE := engine
+WORKER_RUNTIME := src/service_server.cpp
+PACKAGED_WORKER_OBJS := $(DAEMON_OBJS)
+endif
+WORKER_MODE_STAMP := build/worker-mode-$(WORKER_MODE)
+$(WORKER_MODE_STAMP):
+	@mkdir -p build
+	@rm -f build/worker-mode-engine build/worker-mode-probe
+	@touch $@
+WORKER_ID_INPUTS := $(filter-out build/daemon/$(WORKER_RUNTIME).o,$(PACKAGED_WORKER_OBJS)) $(WORKER_RUNTIME) src/service_protocol.h src/worker_heartbeat.h src/worker_daemon.h Makefile tools/package_worker.py
 build/daemon/src/service_main.cpp.o: PS4_CXXFLAGS += -DNULLSTORE_PACKAGED_WORKER
-build/daemon/src/service_server.cpp.o: build/service_build_id.h
-build/service_build_id.h: tools/service_build_id.py $(WORKER_ID_INPUTS)
+build/daemon/$(WORKER_RUNTIME).o: build/service_build_id.h
+build/service_build_id.h: tools/service_build_id.py $(WORKER_MODE_STAMP) $(WORKER_ID_INPUTS)
 	$(PYTHON) $< $(WORKER_ID_INPUTS)
 assets/service/build-id.txt: build/service_build_id.h
 	@test -s $@ || $(PYTHON) tools/service_build_id.py $(WORKER_ID_INPUTS)
-build/packaged-worker.elf: $(DAEMON_OBJS) tools/link_ps4.py
-	$(PS4_LINK) $(DAEMON_OBJS) $(LIBS) -o $@
+build/packaged-worker.elf: $(PACKAGED_WORKER_OBJS) $(WORKER_MODE_STAMP) tools/link_ps4.py
+	$(PS4_LINK) $(PACKAGED_WORKER_OBJS) $(LIBS) -o $@
 build/packaged-worker.bin: build/packaged-worker.elf
 	$(FSELF) -in=$< -out=build/packaged-worker.oelf --eboot $@ --paid 0x3800000000000011
 $(WORKER_PKG): build/packaged-worker.bin assets/service/build-id.txt $(ICONS) $(RUNTIME_MODULES) $(SERVICE_NOTICES) tools/package_worker.py tools/package.py
-	PKGTOOL="$(PKGTOOL)" $(PYTHON) tools/package_worker.py
+	PKGTOOL="$(PKGTOOL)" WORKER_MODE="$(WORKER_MODE)" $(PYTHON) tools/package_worker.py
 assets/worker/download-worker.pkg: $(WORKER_PKG)
 	@mkdir -p $(@D)
 	cp $< $@
 assets/worker/build-id.txt: assets/service/build-id.txt
 	@mkdir -p $(@D)
 	cp $< $@
-WORKER_PAYLOAD := assets/worker/download-worker.pkg assets/worker/build-id.txt
+assets/worker/mode.txt: $(WORKER_MODE_STAMP)
+	@mkdir -p $(@D)
+	@printf '%s\n' "$(WORKER_MODE)" > $@
+WORKER_PAYLOAD := assets/worker/download-worker.pkg assets/worker/build-id.txt assets/worker/mode.txt
 worker-package: $(WORKER_PKG)
 
 # --- Package ----------------------------------------------------------------------
@@ -247,18 +252,12 @@ sce_module/%.prx:
 sce_sys/param.sfo: tools/package.py VERSION
 	$(PYTHON) tools/package.py sfo
 
-# The bundled cover pack is optional (tools/restore_covers.sh). The archive is built and
-# packaged only when there is something to pack.
-COVER_INPUTS := $(wildcard resources/catalog/covers.pack) $(wildcard assets/covers/*.jpg)
-ifneq ($(COVER_INPUTS),)
-COVER_PACK := assets/covers.pack assets/covers.idx
-endif
 assets/covers.idx: assets/covers.pack
 	@test -f $@ || $(PYTHON) tools/pack_covers.py
-assets/covers.pack: $(wildcard resources/catalog/covers.pack resources/catalog/covers.idx) tools/pack_covers.py $(wildcard assets/covers/*.jpg)
+assets/covers.pack: resources/catalog/covers.pack resources/catalog/covers.idx tools/pack_covers.py $(wildcard assets/covers/*.jpg)
 	$(PYTHON) tools/pack_covers.py
 
-pkg.gp4: assets/catalog.tsv assets/ps4-names.tsv $(ICONS) $(SERVICE_NOTICES) $(RUNTIME_MODULES) $(COVER_PACK) \
+pkg.gp4: assets/catalog.tsv $(ICONS) $(SERVICE_NOTICES) $(RUNTIME_MODULES) assets/covers.pack assets/covers.idx \
          assets/brand/nullstore-bag.png $(WORKER_PAYLOAD) eboot.bin \
          sce_sys/param.sfo tools/package.py assets/font.ttf $(wildcard assets/covers/*.jpg)
 	$(PYTHON) tools/package.py gp4
@@ -334,4 +333,4 @@ clean:
 
 include tests/tests.mk
 
--include $(STORE_OBJS:.o=.d) $(SETUP_OBJS:.o=.d) $(DAEMON_OBJS:.o=.d)
+-include $(STORE_OBJS:.o=.d) $(SETUP_OBJS:.o=.d) $(DAEMON_OBJS:.o=.d) build/daemon/src/worker_probe.cpp.d

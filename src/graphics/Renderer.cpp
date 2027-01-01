@@ -482,28 +482,15 @@ float Renderer::textRight(const std::string& str, float right, float baseline, i
     return text(str, right - width, baseline, size, color, width + 2.0f);
 }
 
-std::vector<std::string> Renderer::wrapLines(const std::string& str, int size, float width, int maxLines)
+void Renderer::textLines(const std::string& str, float x, float baseline, int size, const Color& color, float width,
+                         int maxLines)
 {
     std::string rest = str;
-    for (size_t cr; (cr = rest.find('\r')) != std::string::npos;) {
-        rest.erase(cr, 1);
-    }
-    std::vector<std::string> rows;
-    bool more = false;
-    while (!rest.empty()) {
-        if (static_cast<int>(rows.size()) == maxLines) {
-            more = rest.find_first_not_of(" \n") != std::string::npos;
-            break;
-        }
+    for (int line = 0; line < maxLines && !rest.empty(); ++line) {
         float used = 0.0f;
         size_t end = 0;
         size_t lastSpace = 0;
-        bool hardBreak = false;
         while (end < rest.size()) {
-            if (rest[end] == '\n') {
-                hardBreak = true; // explicit line break ends this row
-                break;
-            }
             size_t next = end;
             const float advance = static_cast<float>(font_.glyph(nextCodepoint(rest, next), size).advance);
             if (used + advance > width) {
@@ -515,45 +502,17 @@ std::vector<std::string> Renderer::wrapLines(const std::string& str, int size, f
             }
             end = next;
         }
-        if (hardBreak) {
-            rows.push_back(rest.substr(0, end));
-            rest.erase(0, end + 1); // "\n\n" leaves one empty row
-            continue;
-        }
         if (end == 0) {
             break;
         }
         if (end < rest.size() && lastSpace) {
             end = lastSpace; // break at the last word boundary that fits
         }
-        rows.push_back(rest.substr(0, end));
+        text(rest.substr(0, end), x, baseline + static_cast<float>(line * (size + 5)), size, color, width);
         rest = rest.substr(end);
         while (!rest.empty() && rest[0] == ' ') {
             rest.erase(0, 1);
         }
-    }
-    if (more && !rows.empty()) {
-        // Show that text was left out: end the last row with "..." within the width.
-        std::string& last = rows.back();
-        const float dots = measureText("...", size);
-        while (!last.empty() && measureText(last, size) + dots > width) {
-            size_t start = last.size() - 1;
-            while (start > 0 && (static_cast<unsigned char>(last[start]) & 0xC0) == 0x80) {
-                --start;
-            }
-            last.erase(start);
-        }
-        last += "...";
-    }
-    return rows;
-}
-
-void Renderer::textLines(const std::string& str, float x, float baseline, int size, const Color& color, float width,
-                         int maxLines)
-{
-    const std::vector<std::string> rows = wrapLines(str, size, width, maxLines);
-    for (size_t row = 0; row < rows.size(); ++row) {
-        text(rows[row], x, baseline + static_cast<float>(row * (size + 5)), size, color, width);
     }
 }
 

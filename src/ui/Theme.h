@@ -49,7 +49,7 @@ constexpr float kTabTop = 66.0f;
 constexpr float kTabHeight = 62.0f;
 constexpr float kTabWidth = 194.0f;
 constexpr float kTabPitch = 212.0f;
-constexpr float kTabFirstX = (kScreenW - (2.0f * kTabPitch + kTabWidth)) * 0.5f; // the three tabs are centred
+constexpr float kTabFirstX = 510.0f;
 constexpr float kHintTop = 998.0f;
 
 // Catalogue grid: eight square tiles across the content width, three rows in view --

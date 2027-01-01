@@ -26,10 +26,6 @@ enum TorrentRow {
     TORRENT_ENCRYPTION,
     TORRENT_NO_PEERS,
     TORRENT_STALL,
-    TORRENT_DIRECT_STREAMS,
-    TORRENT_EXTRACT_ARCHIVES,
-    TORRENT_PACKAGE_SOURCE,
-    TORRENT_INSTALL_CLEANUP,
     TORRENT_COUNT
 };
 
@@ -69,8 +65,7 @@ inline const TorrentSetting& torrentSetting(int row)
         { "up-limit", "Upload speed limit", 5,
           { { "Unlimited", 0 }, { "128 KB/s", 128 * kKiB }, { "512 KB/s", 512 * kKiB }, { "1 MB/s", kMiB },
             { "5 MB/s", 5 * kMiB } } },
-        { "max-conn", "Peer connections", 6,
-          { { "60", 60 }, { "100", 100 }, { "40", 40 }, { "20", 20 }, { "10", 10 }, { "Unlimited", 0 } } },
+        { "max-conn", "Peer connections", 4, { { "60", 60 }, { "40", 40 }, { "20", 20 }, { "10", 10 } } },
         { "dht", "DHT peer lookup", 2, { { "On", 1 }, { "Off", 0 } } },
         { "port-forward", "Port forwarding (NAT-PMP / UPnP)", 2, { { "On", 1 }, { "Off", 0 } } },
         { "encryption", "Encryption", 4,
@@ -79,14 +74,6 @@ inline const TorrentSetting& torrentSetting(int row)
           { { "10 min", 10 }, { "5 min", 5 }, { "20 min", 20 }, { "30 min", 30 }, { "1 hour", 60 } } },
         { "stall", "Give up when no data arrives", 4,
           { { "30 min", 30 }, { "10 min", 10 }, { "1 hour", 60 }, { "2 hours", 120 } } },
-        { "debrid-streams", "Direct connections", 4,
-          { { "6", 6 }, { "8", 8 }, { "12", 12 }, { "16", 16 } } },
-        { "extract-archives", "Extract archives", 3,
-          { { "Off", 0 }, { "Extract", 1 }, { "Extract and delete the archive", 2 } } },
-        { "package-source", "Package downloads", 2,
-          { { "NULL_store downloader", 0 }, { "PS4 system downloader (SceBgft)", 1 } } },
-        { "install-cleanup", "After install", 2,
-          { { "Keep files", 0 }, { "Delete package and download folder", 1 } } },
     };
     return table[std::max(0, std::min(TORRENT_COUNT - 1, row))];
 }
@@ -192,8 +179,6 @@ inline torrent_options torrentOptions(const TorrentSettings& settings)
     options.encryption = static_cast<int>(value(TORRENT_ENCRYPTION));
     options.no_peers_minutes = value(TORRENT_NO_PEERS);
     options.stall_minutes = value(TORRENT_STALL);
-    options.direct_streams = value(TORRENT_DIRECT_STREAMS);
-    options.package_source = value(TORRENT_PACKAGE_SOURCE);
     const int seed = settings.choice[TORRENT_SEED];
     options.seed_mode = seed == 0 ? 0 : seed <= 2 ? 1 : 2;
     options.seed_value = value(TORRENT_SEED);

@@ -8,11 +8,8 @@
 #include "net_compat.h"
 #include "service_protocol.h"
 #include "service_log.h"
-#include "worker_boot_state.h"
+#include "worker_heartbeat.h"
 #include "sources.h"
-#ifndef PORTAL_HOST
-#include <orbis/libkernel.h>
-#endif
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <sys/socket.h>
@@ -25,38 +22,16 @@
 #include <cstdio>
 #include <cerrno>
 #include <ctime>
+#include <chrono>
 #include <memory>
 
 static volatile sig_atomic_t serviceQuit=0;
+static void quitService(int sig){serviceQuit=sig;}
 
-// Actions taken after the reply to a worker command has been sent (the reply is never delayed by them).
-enum AfterReply {NO_ACTION=0,AFTER_PAUSE,AFTER_RESUME,AFTER_EXIT};
-
-// Written at every exit of the worker, after the queue lock is released. The store reads it to refuse another
-// launch in the same boot (worker_boot_state.h).
-// Seconds since this process started. The boot clock check compares it with the uptime (worker_boot_state.h).
-static long long processAgeSeconds(){
-#ifdef PORTAL_HOST
-    return 0;
-#else
-    return static_cast<long long>(sceKernelGetProcessTime()/1000000ULL);
-#endif
-}
-static void recordWorkerExit(const std::string&root,const char*reason){
-    WorkerBoot::BootReadings clock;std::string error;
-    if(!WorkerBoot::readBootClocks(processAgeSeconds(),clock,error)){SERVICE_LOG("server: exit marker skipped (%s): %s",reason,error.c_str());SERVICE_LOG_SYNC();return;}
-    SERVICE_LOG("server: boot clocks at exit (%s): %s",reason,WorkerBoot::describeBootReadings(clock).c_str());
-    if(WorkerBoot::writeMarker(root+"/worker-boot-exit.txt",clock,error))SERVICE_LOG("server: exit marker written (%s): %s",reason,WorkerBoot::describeBootReadings(clock).c_str());
-    else SERVICE_LOG("server: exit marker write failed (%s): %s",reason,error.c_str());
-    SERVICE_LOG_SYNC();
-}
-static void quitService(int sig){SERVICE_LOG("shutdown signal received: %d",sig);serviceQuit=1;}
-
-int runPortalService(const std::string&root,DownloadFetch fetch,int port){
+int runPortalService(const std::string&root,DownloadFetch fetch,int port,const DebridNet* debrid,void (*stopping)()){
     using namespace PortalIPC;
     errno=0;int made=mkdir(root.c_str(),0777);int mkdirError=errno;
     SERVICE_LOG("server: mkdir root=%s => %d errno=%d",root.c_str(),made,mkdirError);
-    {std::string clockError;WorkerBoot::BootReadings startClock;if(WorkerBoot::readBootClocks(processAgeSeconds(),startClock,clockError))SERVICE_LOG("server: boot clocks at start: %s",WorkerBoot::describeBootReadings(startClock).c_str());else SERVICE_LOG("server: boot clocks at start unavailable: %s",clockError.c_str());SERVICE_LOG_SYNC();}
 
     errno=0;int ownership=open((root+"/queue-owner.lock").c_str(),O_RDWR|O_CREAT|O_NOFOLLOW|O_NONBLOCK,0666);int openError=errno;
     SERVICE_LOG("server: open queue lock => fd=%d errno=%d",ownership,openError);
@@ -75,7 +50,7 @@ int runPortalService(const std::string&root,DownloadFetch fetch,int port){
 
     errno=0;int server=socket(AF_INET,SOCK_STREAM,0);int socketError=errno;
     SERVICE_LOG("server: socket(AF_INET,SOCK_STREAM) => fd=%d errno=%d",server,socketError);
-    if(server<0){flock(ownership,LOCK_UN);close(ownership);return 3;}
+    if(server<0||server>=FD_SETSIZE){if(server>=0)close(server);flock(ownership,LOCK_UN);close(ownership);return 3;}
     int yes=1;errno=0;int reuse=setsockopt(server,SOL_SOCKET,SO_REUSEADDR,&yes,sizeof yes);int reuseError=errno;
     SERVICE_LOG("server: SO_REUSEADDR => %d errno=%d",reuse,reuseError);
     sockaddr_in address={};portalAddress4(&address,htonl(INADDR_LOOPBACK),port);
@@ -87,11 +62,11 @@ int runPortalService(const std::string&root,DownloadFetch fetch,int port){
     if(listenResult){close(server);flock(ownership,LOCK_UN);close(ownership);return 3;}
 
     signal(SIGTERM,quitService);signal(SIGINT,quitService);signal(SIGPIPE,SIG_IGN);serviceQuit=0;
-    int result=0;bool exitRequested=false;{
+    int result=0;{
         SERVICE_LOG("server: constructing download manager");
         std::string sourcesError;
         if(!loadSourcesIntoTable(root+"/sources.json",sourcesError))SERVICE_LOG("sources.json rejected: %s",sourcesError.c_str());
-        DownloadManager manager(root,fetch);
+        DownloadManager manager(root,fetch,debrid);
         SERVICE_LOG("server: download manager constructed");
         errno=0;bool started=manager.start();int startError=errno;
         SERVICE_LOG("server: download manager start => %d errno=%d",started?1:0,startError);
@@ -102,20 +77,41 @@ int runPortalService(const std::string&root,DownloadFetch fetch,int port){
 #else
         SERVICE_LOG("server: listening on 127.0.0.1:%d pid=%d build=%s",port,getpid(),NULLSTORE_SERVICE_BUILD);
 #endif
-        time_t lastHeartbeat=time(0);
+        unsigned heartbeatSequence = 0;
+        auto nextHeartbeat = std::chrono::steady_clock::now();
+        // A listener that keeps failing (after rest mode, or without free descriptors) must not spin and flood the log.
+        int lastFailure = 0;
+        unsigned failures = 0;
+        const auto listenerFailed = [&lastFailure, &failures](const char* operation, int code) {
+            if (++failures < 4 && (code == EINTR || code == ECONNABORTED)) return; // normal now and then
+            if (code != lastFailure) SERVICE_LOG("server: %s failed errno=%d", operation, code);
+            lastFailure = code;
+            const timespec pause{0, 250000000};
+            nanosleep(&pause, nullptr);
+        };
         while(!serviceQuit){
+            const auto now = std::chrono::steady_clock::now();
+            if (now >= nextHeartbeat) {
+                ++heartbeatSequence;
+                if (!publishWorkerHeartbeat(root, NULLSTORE_SERVICE_BUILD, heartbeatSequence, false))
+                    SERVICE_LOG("server: could not publish readiness heartbeat: errno=%d", errno);
+                if (heartbeatSequence == 1 || heartbeatSequence % 6 == 0)
+                    SERVICE_LOG("server: IPC ready; heartbeat pid=%d sequence=%u", getpid(), heartbeatSequence);
+                nextHeartbeat = now + std::chrono::seconds(5);
+            }
             fd_set set;FD_ZERO(&set);FD_SET(server,&set);timeval wait={0,250000};
             errno=0;int available=select(server+1,&set,0,0,&wait);int selectError=errno;
-            if(available<0){if(selectError==EINTR)continue;SERVICE_LOG("server: select failed errno=%d",selectError);continue;}
-            if(available==0){time_t now=time(0);if(now-lastHeartbeat>=30){SERVICE_LOG("server: heartbeat pid=%d interval=%llds",getpid(),(long long)(now-lastHeartbeat));lastHeartbeat=now;}continue;}
+            if(available<0){listenerFailed("select",selectError);continue;}
+            if(available==0)continue;
             errno=0;int fd=accept(server,0,0);int acceptError=errno;
-            if(fd<0){if(acceptError!=EINTR)SERVICE_LOG("server: accept failed errno=%d",acceptError);continue;}
+            if(fd<0){listenerFailed("accept",acceptError);continue;}
+            lastFailure=0;failures=0;
             timeval timeout={1,0};setsockopt(fd,SOL_SOCKET,SO_RCVTIMEO,&timeout,sizeof timeout);setsockopt(fd,SOL_SOCKET,SO_SNDTIMEO,&timeout,sizeof timeout);
-            std::string packet;Writer reply;int afterReply=NO_ACTION;
-            if(receiveFrame(fd,packet)){
-                try{
+            std::string packet;Writer reply;
+            try{
+                if(receiveFrame(fd,packet))try{
                     Reader r(packet);unsigned cmd=r.u32();Writer data;
-                    if (cmd == DISCOVER || cmd == ENQUEUE || cmd == ENQUEUE_FOLDER) {
+                    if (cmd == DISCOVER || cmd == ENQUEUE || cmd == ENQUEUE_FOLDER || cmd == ENQUEUE_METHOD) {
                         std::string why;
                         if (!loadSourcesIntoTable(root + "/sources.json", why))
                             SERVICE_LOG("Using current sources: %s", why.c_str());
@@ -126,33 +122,54 @@ int runPortalService(const std::string&root,DownloadFetch fetch,int port){
                         case QUEUE:{r.end();uint64_t stamp=0;std::vector<DownloadRow>jobs;manager.snapshot(stamp,jobs);data.u32(jobs.size());for(auto&j:jobs)row(data,j);break;}
                         case DISCOVER:{sourceGame=game(r);r.end();sourceLinks.clear();sourceError.clear();sourceReady=false;SERVICE_LOG("server: game-page lookup started game=%d source=%d",sourceGame.id,sourceForURL(sourceGame.url));manager.discover(sourceGame);break;}
                         case SOURCES:{int id=r.u32();r.end();if(id!=sourceGame.id){SERVICE_LOG("server: ignored stale SOURCES request game=%d current=%d",id,sourceGame.id);data.u32(0);break;}if(!sourceReady)sourceReady=manager.takeSources(sourceLinks,sourceTitle,sourceError);data.u32(sourceReady?1:0);if(sourceReady){SERVICE_LOG("server: game-page lookup finished game=%d links=%zu result=%s",id,sourceLinks.size(),sourceError.empty()?"ok":sourceError.c_str());data.string(sourceError);data.u32(sourceLinks.size());for(auto&link:sourceLinks){data.string(link.title);data.string(link.url);}}break;}
-                        case ENQUEUE:case ENQUEUE_FOLDER:{Game g=game(r);TorrentLink link;link.title=r.string();link.url=r.string();auto metadata=r.string();auto destination=cmd==ENQUEUE_FOLDER?r.string():std::string();r.end();if(cmd==ENQUEUE_FOLDER&&!validDownloadBase(root,destination))throw std::runtime_error("Invalid download folder");SERVICE_LOG("server: enqueue game=%d cached_torrent_bytes=%zu",g.id,metadata.size());std::string why;if(!manager.enqueue(g,link,why,metadata,destination))throw std::runtime_error(why);data.string(why);break;}
-                        case CLEANUP_INSTALLED:{int id=r.u32();std::string path=r.string();bool allowFolderRemoval=r.u32()!=0;r.end();std::string why;const bool ok=manager.cleanupInstalledPackage(id,path,allowFolderRemoval,why);data.u32(ok?1:0);data.string(why);break;}
-                        case PAUSE:case RESUME:case CANCEL:case REMOVE:case REMOVE_DELETE:{int id=r.u32();r.end();uint64_t stamp=0;std::vector<DownloadRow>jobs;manager.snapshot(stamp,jobs);bool exists=false;for(auto&j:jobs)if(j.id==id)exists=true;if(!exists)throw std::runtime_error("Download no longer exists");if(cmd==REMOVE||cmd==REMOVE_DELETE)manager.remove(id,cmd==REMOVE_DELETE);else if(cmd==CANCEL)manager.cancel(id);else manager.setPaused(id,cmd==PAUSE);break;}
-                        case WORKER_PAUSE:r.end();afterReply=AFTER_PAUSE;break;
-                        case WORKER_RESUME:r.end();afterReply=AFTER_RESUME;break;
-                        case WORKER_EXIT:case STOP:r.end();SERVICE_LOG("server: EXIT command received");afterReply=AFTER_EXIT;break;
+                        case ENQUEUE:
+                        case ENQUEUE_FOLDER:
+                        case ENQUEUE_METHOD: {
+                            Game g = game(r);
+                            TorrentLink link{r.string(), r.string()};
+                            const auto metadata = r.string();
+                            const auto destination = cmd == ENQUEUE ? std::string() : r.string();
+                            int provider = -1;
+                            if (cmd == ENQUEUE_METHOD) {
+                                const auto selected = r.u32();
+                                if (selected > 5) throw std::runtime_error("Invalid download method");
+                                provider = static_cast<int>(selected);
+                            }
+                            r.end();
+                            if ((cmd == ENQUEUE_FOLDER || !destination.empty()) && !validDownloadBase(root,destination))
+                                throw std::runtime_error("Invalid download folder");
+                            SERVICE_LOG("server: enqueue game=%d cached_torrent_bytes=%zu provider=%d",g.id,metadata.size(),provider);
+                            std::string why;
+                            if (!manager.enqueue(g,link,why,metadata,destination,provider)) throw std::runtime_error(why);
+                            data.string(why);
+                            break;
+                        }
+                        case PAUSE:case RESUME:case CANCEL:case REMOVE:case REMOVE_DELETE:case VERIFY:{int id=r.u32();r.end();uint64_t stamp=0;std::vector<DownloadRow>jobs;manager.snapshot(stamp,jobs);bool exists=false;for(auto&j:jobs)if(j.id==id)exists=true;if(!exists)throw std::runtime_error("Download no longer exists");if(cmd==REMOVE||cmd==REMOVE_DELETE)manager.remove(id,cmd==REMOVE_DELETE);else if(cmd==CANCEL)manager.cancel(id);else if(cmd==VERIFY)manager.verify(id);else manager.setPaused(id,cmd==PAUSE);break;}
+                        case SET_METHOD: {
+                            const int id = r.u32();
+                            const uint32_t provider = r.u32();
+                            r.end();
+                            std::string why;
+                            if (provider > 5 || !manager.setMethod(id, static_cast<int>(provider), why))
+                                throw std::runtime_error(why.empty() ? "Invalid download method." : why);
+                            data.string(why);
+                            break;
+                        }
+                        case STOP:r.end();SERVICE_LOG("server: STOP command received");serviceQuit=1;break;
                         default:throw std::runtime_error("Unsupported service command");
                     }
                     reply.u32(0);reply.bytes+=data.bytes;
-                }catch(const std::exception&e){SERVICE_LOG("server: rejected IPC request: %s",e.what());afterReply=NO_ACTION;reply.bytes.clear();reply.u32(1);reply.string(e.what());}
-                sendFrame(fd,reply.bytes);
-            }
+                }catch(const std::exception&e){SERVICE_LOG("server: rejected IPC request: %s",e.what());reply.bytes.clear();reply.u32(1);reply.string(e.what());}
+                if(!reply.bytes.empty())sendFrame(fd,reply.bytes);
+            }catch(const std::exception&e){SERVICE_LOG("server: dropped IPC request: %s",e.what());}
             close(fd);
-            // The reply has gone out; only now does the worker act on the command (Itemzflow shuts down the same way).
-            if(afterReply==AFTER_PAUSE){manager.pauseWorker();SERVICE_LOG("server: PAUSE: downloads paused; process, listener and heartbeat kept");SERVICE_LOG_SYNC();}
-            else if(afterReply==AFTER_RESUME){manager.resumeWorker();SERVICE_LOG("server: RESUME: downloads resumed");SERVICE_LOG_SYNC();}
-            else if(afterReply==AFTER_EXIT){
-                // Pause stops every running transfer and keeps it on the list; the requeue saves those jobs as Queued,
-                // so the next start runs them. No job starts again during shutdown.
-                manager.pauseWorker();manager.requeueWorkerPausedForExit();exitRequested=true;serviceQuit=1;SERVICE_LOG("server: EXIT: downloads paused and saved as queued; closing listener");SERVICE_LOG_SYNC();}
         }
-        SERVICE_LOG("server: stopping download manager");
+        SERVICE_LOG("server: stopping download manager (shutdown reason=%d)",(int)serviceQuit);
+        manager.quit();
+        if(stopping)stopping();
         close(server);
     }
     flock(ownership,LOCK_UN);close(ownership);
     SERVICE_LOG("server: queue lock released; return=%d",result);
-    SERVICE_LOG_SYNC();
-    recordWorkerExit(root,exitRequested?"EXIT":"signal");
     return result;
 }

@@ -1,6 +1,7 @@
 #include "service_log.h"
 #ifndef PORTAL_HOST
 #include "data_root.h"
+#include <atomic>
 #include <cerrno>
 #include <cstdarg>
 #include <cstdio>
@@ -24,14 +25,16 @@ void serviceLogReopen(){
     serviceLogFd=open(path,O_WRONLY|O_CREAT|O_APPEND|O_NOFOLLOW,0644);
     if(serviceLogFd<0){firstError=errno;snprintf(path,sizeof path,"/user%s/service.log",root);serviceLogFd=open(path,O_WRONLY|O_CREAT|O_APPEND|O_NOFOLLOW,0644);}
     if(serviceLogFd<0)return;
+    if(lseek(serviceLogFd,0,SEEK_END)>1024*1024){
+        char old[136];snprintf(old,sizeof old,"%s.old",path);
+        if(!rename(path,old)){close(serviceLogFd);serviceLogFd=open(path,O_WRONLY|O_CREAT|O_APPEND|O_NOFOLLOW,0644);if(serviceLogFd<0)return;}
+    }
     int chmodResult=fchmod(serviceLogFd,0644),chmodError=errno;
     char line[256];int n=snprintf(line,sizeof line,"[SERVICE 1.1][pid %d uid %d][%lld] runtime log opened; primary_error=%d; fchmod=%d errno=%d\n",getpid(),getuid(),(long long)time(0),firstError,chmodResult,chmodError);
     if(n>0)writeAll(serviceLogFd,line,(size_t)n<sizeof line?(size_t)n:sizeof line-1);
     fsync(serviceLogFd);
 }
 
-// Forces the lifecycle lines written so far to the disk, so a crash cannot lose them.
-void serviceLogSync(){if(serviceLogFd>=0)fsync(serviceLogFd);}
 void serviceLog(const char *format,...){
     int saved=errno;
     if(serviceLogFd<0)serviceLogReopen();
@@ -45,9 +48,14 @@ void serviceLog(const char *format,...){
     if(used>=sizeof line)used=sizeof line-1;
     if(!used||line[used-1]!='\n'){if(used==sizeof line-1)line[used-1]='\n';else line[used++]='\n';}
     writeAll(serviceLogFd,line,used);
-    fsync(serviceLogFd);
+    // Enough to keep the last lines before a crash without a drive flush for each one.
+    static std::atomic<long long> synced{0};
+    const long long now=(long long)time(0);
+    if(synced.exchange(now)!=now)fsync(serviceLogFd);
     errno=saved;
 }
+
+void serviceLogFlush(){int saved=errno;if(serviceLogFd>=0)fsync(serviceLogFd);errno=saved;}
 
 static void fatalSignalLog(int sig){
     if(serviceLogFd<0)return;

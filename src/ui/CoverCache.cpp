@@ -7,7 +7,6 @@
 #include "core/Log.h"
 #include "providers.h"
 #include "sony_art.h"
-#include "network_ps4.h"
 #include "ui/GameText.h"
 #include "ui/OfficialArt.h"
 
@@ -32,7 +31,6 @@ constexpr size_t kMaxCovers = 120;     // about 43 MB of textures: five screens 
 constexpr size_t kMaxFileBytes = 3 * 1024 * 1024;
 constexpr float kCornerRadius = 18.0f; // 12 px on a grid card
 constexpr double kRetrySeconds = 60.0; // before a tile that could not be had is tried again
-const char* const kNoStoreMatch = "x"; // neither the page nor the store's search names a title ID
 const char* const kNoTitleId = "-";    // the game's page was read and names no title ID
 // Written into <art>/<ID>/none. A file from before the store was asked in all
 // of its regions is asked again once.
@@ -301,7 +299,7 @@ CoverCache::CoverCache(Renderer& renderer, std::string basePath, std::string dat
         const int id = atoi(line.c_str());
         if (tab != std::string::npos && id > 0) {
             const std::string value = line.substr(tab + 1);
-            if (isTitleId(value) || value == kNoTitleId || value == kNoStoreMatch) {
+            if (isTitleId(value) || value == kNoTitleId) {
                 shared_->titleIds[id] = value;
             }
         }
@@ -365,7 +363,6 @@ void CoverCache::setOfficialArt(bool on)
 void CoverCache::enableDownloads(Fetch fetch)
 {
 #ifndef NS_HOST
-    sony::lastStatus = portalNetworkLastStatus;
     if (!fetch || fetch_ || !shared_->decoding) {
         return;
     }
@@ -452,8 +449,6 @@ bool CoverCache::resolve(const Request& request, Result& result) const
     const bool network = fetch_ != nullptr && !request.networkDone;
     Image picture;
     bool needsOfficial = titleId.empty() && !request.pageUrl.empty();
-    // The page named no title ID: the store's search by name is still to be asked.
-    if (NS_SONY_ART && useOfficial && titleId == kNoTitleId && !request.name.empty()) needsOfficial = true;
 
     if (isTitleId(titleId)) {
         const std::string folder = official::folder(artRoot_, titleId);
@@ -514,26 +509,11 @@ void CoverCache::fetchAll(const Request& request) const
     const bool useOfficial = shared_->official;
     shared_->unlock();
     std::string titleId = useOfficial ? titleIdOf(request) : std::string(kNoTitleId);
-    // The page of a torrent index names no title ID; do not read it.
-    const auto table = sourceSnapshot();
-    const Source* pageSource = table->at(table->indexForURL(request.pageUrl));
-    if (titleId.empty() && sourceURL(request.pageUrl) && !(pageSource && pageSource->index)) {
+    if (titleId.empty() && sourceURL(request.pageUrl)) {
         std::string page;
         if (fetch_(request.pageUrl, page, kMaxPageBytes, "")) {
             titleId = findPs4TitleId(page);
             learn(request.id, titleId.empty() ? kNoTitleId : titleId);
-        }
-    }
-    // A torrent index names a release, not a title ID: ask the store by name.
-    if (NS_SONY_ART && useOfficial && !isTitleId(titleId) && titleId != kNoStoreMatch && !request.name.empty()) {
-        bool answered = false;
-        const std::string found = sony::searchTitleId(fetch_, request.name, answered);
-        if (!found.empty()) {
-            titleId = found;
-            learn(request.id, found);
-        } else if (answered) {
-            titleId = kNoStoreMatch;
-            learn(request.id, kNoStoreMatch);
         }
     }
 
@@ -571,8 +551,6 @@ void CoverCache::fetchAll(const Request& request) const
                 if (!background.empty() && !official::fileExists(folder + "/pic0.txt")) {
                     writeFile(folder + "/pic0.txt", background + "\n");
                 }
-            } else if (available && portalNetworkLastStatus() == 404) {
-                siteNamedNone = true; // the site knows no such title
             } else if (available && std::chrono::steady_clock::now() - started >= std::chrono::seconds(5)) {
                 shared_->lock();
                 shared_->retryArtworkSite = std::chrono::steady_clock::now() + std::chrono::seconds(45);
@@ -707,9 +685,7 @@ const Cover* CoverCache::get(const Game& game, const std::string& titleId, int o
 
     Request request;
     request.id = game.id;
-    const GameText text = describe(game);
-    request.titleId = isTitleId(titleId) ? titleId : !text.titleId.empty() ? text.titleId : findPs4TitleId(game.title);
-    request.name = text.title;
+    request.titleId = isTitleId(titleId) ? titleId : describe(game).titleId;
     request.pageUrl = game.url;
     request.imageUrl = game.image;
     const std::string file = "/" + std::to_string(game.id) + ".jpg";

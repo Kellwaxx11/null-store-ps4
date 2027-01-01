@@ -8,39 +8,28 @@ int main(int argc,char**argv){if(argc<2)return 1;return runPortalService(argv[1]
 #include "data_root.h"
 #include "network_ps4.h"
 #include "service_start_ps4.h"
-#include "core/Log.h"
-#include <orbis/UserService.h>
-#include <orbis/SystemService.h>
+#include "worker_daemon.h"
 #include "service_log.h"
 #include <fcntl.h>
 #include <unistd.h>
 #include <sys/stat.h>
 #ifdef NULLSTORE_PACKAGED_WORKER
 #include "worker_entry.h"
-#include "worker_privileges.h"
 #else
 static void serviceEarlyStartup() __attribute__((constructor));
 static void serviceEarlyStartup(){serviceLogReopen();serviceLogInstallCrashHandlers();serviceLog("early constructor reached; entering C++ runtime, pid=%d uid=%d",getpid(),getuid());}
 #endif
-static void serviceAtExit(){serviceLog("C runtime exit handler reached");serviceLogSync();}
+static void serviceAtExit(){serviceLog("C runtime exit handler reached");}
 #ifdef NULLSTORE_PACKAGED_WORKER
 int runPackagedWorker(){
-    serviceLogReopen();
     serviceLogInstallCrashHandlers();
 #else
 int main(){
 #endif
     serviceLog("main entered; pid=%d uid=%d",getpid(),getuid());
-    serviceLogSync();
     if(atexit(serviceAtExit)!=0)serviceLog("could not register C runtime exit marker");
 #ifdef NULLSTORE_PACKAGED_WORKER
     serviceLog("Packaged worker started by request from the Downloads menu or service setup");
-    {
-        // Without this the local listener is refused (EACCES) and the store never reaches the worker.
-        std::string grantError;
-        const bool granted = workerGrantPrivileges(grantError);
-        serviceLog("worker permission grant result=%d uid=%d error=%s", granted ? 1 : 0, getuid(), grantError.c_str());
-    }
 #else
     std::string error;
     serviceLog("permission elevation begin");
@@ -49,24 +38,15 @@ int main(){
     serviceLog("permission elevation result=%d uid=%d error=%s",permitted?1:0,getuid(),error.c_str());
     if(!permitted)serviceLog("SDK unavailable; trying daemon registration and queue access with existing permissions");
 #endif
-    OrbisUserServiceInitializeParams p={};p.priority=256;
-    serviceLog("sceUserServiceInitialize begin");
-    int user=sceUserServiceInitialize(&p);
-    serviceLog("sceUserServiceInitialize => 0x%08X",(unsigned)user);
-    serviceLog("sceSystemServiceRegisterDaemon begin");
-    sceSystemServiceRegisterDaemon();
-    serviceLog("sceSystemServiceRegisterDaemon returned");
+    const WorkerDaemon daemon;
     serviceLog("network initialization begin");
     bool networkReady=portalNetworkInit();
     serviceLog("network initialization result=%d",networkReady?1:0);
     if(!networkReady)return 11;
     const char*root=nullStoreDataRoot();
-    ns::log::setDirectory(root);
-    NS_LOG_INFO("Packaged worker application log initialized (root %s)",root);
     serviceLog("service server begin; root=%s port=17941",root);
-    int result=runPortalService(root,portalNetworkFetch);
+    int result=runPortalService(root,portalNetworkFetch,17941,nullptr,portalNetworkInterrupt);
     serviceLog("service server returned=%d errno=%d",result,errno);
-    serviceLogSync();
     return result;
 }
 #endif

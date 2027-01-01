@@ -95,9 +95,9 @@ void tr_resume_init(torrent_t *t, const char *metainfo) {
         p += t->npieces;
         unsigned pieces = 0, blocks_in_piece = 0;
         uint32_t previous = UINT32_MAX, prevblock = 0;
-        unsigned maxpieces = 32u * 1024 * 1024 / t->plen;
-        if (maxpieces < 2)
-            maxpieces = 2;
+        unsigned maxpieces = 16u * 1024 * 1024 / t->plen;
+        if (maxpieces < 1)
+            maxpieces = 1;
         if (maxpieces > 64)
             maxpieces = 64;
         for (uint32_t i = 0; i < nb; i++, p += 28) {
@@ -155,7 +155,8 @@ bad:
 }
 /* Data is flushed before publishing the index. A crash leaves either the old
    checked index or the new one; a torn/corrupt index triggers a full scan. */
-int tr_resume_publish(torrent_t *t, const resume_block *blocks, uint32_t nb, const resume_peer *peers, uint32_t np) {
+int tr_resume_publish(torrent_t *t, const uint8_t *have, const resume_block *blocks, uint32_t nb,
+                      const resume_peer *peers, uint32_t np) {
     resume_state *r = t->resume;
     if (!r || !r->path[0])
         return -1;
@@ -172,7 +173,7 @@ int tr_resume_publish(torrent_t *t, const resume_block *blocks, uint32_t nb, con
     resume_put32(data + 48, np);
     tr_sha1((const uint8_t *)output_dir, strlen(output_dir), data + 52);
     uint8_t *p = data + RESUME_HEADER;
-    memcpy(p, t->have, t->npieces);
+    memcpy(p, have, t->npieces);
     p += t->npieces;
     for (uint32_t i = 0; i < nb; i++, p += 28) {
         resume_put32(p, blocks[i].piece);

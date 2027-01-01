@@ -60,7 +60,7 @@ static int dns_raw(uint32_t server, const char *host, uint32_t *ip) {
         uint8_t r[1500];
         ssize_t k = recv(fd, r, sizeof r, MSG_DONTWAIT);
         if (k < 0 && errno != EAGAIN && errno != EINTR)
-            break;
+            break; // the error can stay pending; trying again would spin until the deadline
         if (k < 12)
             continue;
         if ((r[0] << 8 | r[1]) != id || !(r[2] & 0x80))

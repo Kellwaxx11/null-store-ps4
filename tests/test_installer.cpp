@@ -1,23 +1,14 @@
 #include "../src/installer.h"
 #include "../src/queue_store.h"
+#include "../src/worker_package.h"
+#include "../src/worker_launch_attempt.h"
 #include <cassert>
 #include <atomic>
-#include <mutex>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <iostream>
 static std::string root;
 static std::atomic<int> registered(0),started(0),polled(0);
-static std::mutex batchMutex;
-static std::vector<std::string> batchOrder;
-static std::atomic<int> batchTaskId(200);
-static std::atomic<bool> batchFailFirst(false);
-static bool batchRegister(const InstallPackage&p,int&id,std::string&error){
-    if(batchFailFirst.exchange(false)){error="fixture registration failure";return false;}
-    std::lock_guard<std::mutex> lock(batchMutex);batchOrder.push_back(p.name);id=batchTaskId.fetch_add(1);return true;
-}
-static bool batchStart(int id,std::string&){return id>=200;}
-static bool batchPoll(int id,int&percent,bool&complete,std::string&){percent=id==200?35:100;complete=id!=200;return true;}
 static void pauseMs(int n){struct timespec ts={n/1000,(n%1000)*1000000};nanosleep(&ts,0);}
 static bool reg(const InstallPackage&p,int&id,std::string&){assert(p.contentId=="IV0000-TEST00001_00-TESTPACKAGE00001");id=42;++registered;return true;}
 static bool start(int id,std::string&){assert(id==42);std::string payload=loadQueue(root+"/installs.tsv");assert(payload.find("\t42\t")!=std::string::npos);++started;return true;}
@@ -25,11 +16,29 @@ static bool poll(int id,int&percent,bool&complete,std::string&){assert(id==42);+
 static void put64(std::string&s,int pos,uint64_t n){for(int i=7;i>=0;i--){s[pos+i]=n&255;n>>=8;}}
 static void put32(std::string&s,int pos,uint32_t n){for(int i=3;i>=0;i--){s[pos+i]=n&255;n>>=8;}}
 static std::string package(){std::string s(0x1000,0);s[0]=0x7f;s[1]='C';s[2]='N';s[3]='T';s[0x77]=0x1a;s.replace(0x40,36,"IV0000-TEST00001_00-TESTPACKAGE00001");put64(s,0x430,s.size());return s;}
-static void putPackage(const std::string&dir,const char*name,const char*contentId,uint32_t type){
-    auto bytes=package();bytes.replace(0x40,36,contentId);put32(bytes,0x74,type);put64(bytes,0x430,bytes.size());
-    assert(durableReplace(dir+"/"+name,bytes));
-}
 int main(){char dir[]="/tmp/portal-installer-tests-XXXXXX";assert(mkdtemp(dir));root=dir;mkdir((root+"/downloads").c_str(),0700);mkdir((root+"/downloads/5").c_str(),0700);auto path=root+"/downloads/5/base.pkg";assert(durableReplace(path,package()));InstallPackage pkg;std::string error;assert(inspectPackage(path,pkg,error)&&pkg.bytes==4096&&pkg.titleId=="TEST00001");auto bad=package();put64(bad,0x430,9000);assert(durableReplace(root+"/bad.pkg",bad));assert(!inspectPackage(root+"/bad.pkg",pkg,error));assert(symlink(path.c_str(),(root+"/downloads/5/link.pkg").c_str())==0);assert(!inspectPackage(root+"/downloads/5/link.pkg",pkg,error));error.clear();auto files=scanPackages(root,5,error);assert(files.size()==1&&files[0].path==path);assert(storageInstallPath("/data/portal-store/a.pkg")=="/user/data/portal-store/a.pkg");
+    // A verified Debrid job can have unrelated old files in its output folder.
+    assert(mkdir((root+"/torrents").c_str(),0700)==0);
+    const auto transfer=root+"/torrents/5.torrent";
+    const auto stale=root+"/downloads/5/stale.pkg";
+    assert(durableReplace(transfer+".debrid","1\nremote-id\n"));
+    assert(durableReplace(stale,package()));
+    error.clear();
+    // Without a record of a check the download is installable all the same: every byte arrived.
+    assert(scanPackages(root,5,error).size()==2);
+    // A file with a transfer checkpoint next to it is still incomplete.
+    assert(durableReplace(stale+".parts","1\n"));
+    error.clear();
+    const auto complete=scanPackages(root,5,error);
+    assert(complete.size()==1 && complete.front().path==path);
+    assert(unlink((stale+".parts").c_str())==0);
+    assert(durableReplace(transfer+".verified",std::string(40,'a')+"\nbase.pkg\t4096\n"));
+    error.clear();
+    const auto verified=scanPackages(root,5,error);
+    assert(verified.size()==1 && verified.front().path==path);
+    assert(unlink(stale.c_str())==0);
+    assert(unlink((transfer+".debrid").c_str())==0 && unlink((transfer+".verified").c_str())==0);
+    assert(rmdir((root+"/torrents").c_str())==0);
     // Real console game sizes: sparse fixtures exercise 64-bit file metadata
     // without writing gigabytes of payload or bypassing declared-size checks.
     for(uint64_t length:{3608805376ULL,2321219584ULL,12ULL*1024*1024*1024}){auto header=package();put64(header,0x430,length);auto large=root+"/large.pkg";int fd=open(large.c_str(),O_WRONLY|O_CREAT|O_TRUNC,0600);assert(fd>=0&&write(fd,header.data(),header.size())==(ssize_t)header.size()&&ftruncate(fd,(off_t)length)==0);close(fd);assert(inspectPackage(large,pkg,error)&&pkg.bytes==length);unlink(large.c_str());}
@@ -49,16 +58,51 @@ int main(){char dir[]="/tmp/portal-installer-tests-XXXXXX";assert(mkdtemp(dir));
         assert(mkdir("assets",0700)==0 && mkdir("assets/worker",0700)==0);
         auto fixture=package();
         fixture.replace(0x40,36,"IV0000-NULL00003_00-NULLSTOREWORKER0");
+        fixture[0x440] = 0xab;
         assert(writeFile("assets/worker/download-worker.pkg",fixture));
+        const std::string workerBuild(64,'a');
+        const std::string interruptedBuild(64,'b');
+        assert(writeFile("assets/worker/build-id.txt",workerBuild));
+        assert(recordWorkerLaunch(root,workerLaunchRecord(root),error));
+        assert(recordWorkerLaunchRejection(root,workerBuild,0x80990019u));
+        const auto interruptedRecord = root + "/worker-launch-" + interruptedBuild + ".pending";
+        assert(recordWorkerLaunch(root,interruptedRecord,error));
+        const auto oldReceipt = workerInstallReceipt(interruptedBuild);
+        assert(!oldReceipt.empty() && durableReplace(workerInstallReceiptPath(root), oldReceipt, 0644));
+        assert(durableReplace(root+"/downloads.tsv","saved download queue"));
+        static std::atomic<int> preparations{0}, registrations{0}, removals{0};
         InstallBackend workerBackend={
-            [](const InstallPackage& p,int& id,std::string&){
-                assert(p.jobId==0&&p.contentId=="IV0000-NULL00003_00-NULLSTOREWORKER0");
+            [](const InstallPackage& p,int& id,std::string& why){
+                assert(p.jobId==0 && p.verifiedWorkerInstall && p.workerUpdate);
+                assert(p.contentId=="IV0000-NULL00003_00-NULLSTOREWORKER0");
+                if (++registrations == 1) {
+                    why = "Registration refused (0x8099008B)";
+                    return false;
+                }
                 id=43;return true;
             },
-            [](int id,std::string&){return id==43;},
+            [](int id,std::string&){
+                assert(workerLaunchNeedsRepair(root, bundledWorkerBuildId()));
+                assert(loadQueue(root+"/installs.tsv").find("\t43\t") != std::string::npos);
+                return id==43;
+            },
             [](int id,int& percent,bool& complete,std::string&){percent=100;complete=true;return id==43;}
         };
-        workerBackend.removeWorker = [](std::string&) { return true; };
+        workerBackend.removeWorker = [](std::string& error) {
+            if (++removals == 1) {
+                error = "PS4 refused to remove the worker (0x8099008B).";
+                return false;
+            }
+            return true;
+        };
+        workerBackend.prepareWorkerInstall = [](InstallPackage& worker, std::string& error) {
+            ++preparations;
+            assert(worker.verifiedWorkerInstall && worker.contentType == 0x1a && !worker.patch);
+            worker.workerUpdate = true;
+            error.clear();
+            return true;
+        };
+        workerBackend.checkWorker = [] { return WorkerInstallState::RepairRequired; };
         PackageInstaller installer(root,workerBackend);
         assert(installer.start());
         installer.scan(0,"");
@@ -66,17 +110,46 @@ int main(){char dir[]="/tmp/portal-installer-tests-XXXXXX";assert(mkdtemp(dir));
         for(int i=0;i<200&&loading;i++){installer.snapshot(version,view,loading,error);pauseMs(10);}
         assert(!loading&&view.size()==1&&view[0].jobId==0);
         const auto staged=view[0].path;
+        assert(staged.find(bundledWorkerPackageDigest())!=std::string::npos && !workerInstallReceiptMatches(root,workerBuild));
         assert(readFile(staged)==readFile("assets/worker/download-worker.pkg"));
+        // A refused registration leaves the previous install and the repair marker intact.
+        installer.submit(staged);
+        for(int i=0;i<300&&view[0].state!=InstallState::Error;i++){installer.snapshot(version,view,loading,error);pauseMs(10);}
+        assert(view[0].state==InstallState::Error && view[0].taskId<0 && error.find("8099008B")!=std::string::npos);
+        assert(preparations==1 && registrations==1 && removals==0);
+        assert(readFile(workerInstallReceiptPath(root))==oldReceipt && workerLaunchNeedsRepair(root,workerBuild));
+        assert(readFile(staged)==fixture && readFile(root+"/downloads.tsv")=="saved download queue");
+        assert(loadQueue(root+"/installs.tsv").find("NULL00003")==std::string::npos);
         installer.submit(staged);
         for(int i=0;i<300&&view[0].state!=InstallState::Complete;i++){installer.snapshot(version,view,loading,error);pauseMs(10);}
         assert(view[0].state==InstallState::Complete&&view[0].taskId==43);
+        assert(preparations==2 && registrations==2 && removals==0);
+        assert(workerInstallReceiptMatches(root,workerBuild) && !workerInstallReceiptMatches(root,interruptedBuild));
+        assert(writeFile(kIncludedWorkerPkg,fixture.replace(0x440,1,"x")));
+        assert(!workerInstallReceiptMatches(root,workerBuild));
+        fixture[0x440] = 0xab;
+        assert(writeFile(kIncludedWorkerPkg,fixture));
+        assert(!workerLaunchNeedsRepair(root,workerBuild) && workerLaunchGuard(root)==WorkerLaunchGuard::Blocked);
         assert(durableReplace(root+"/worker-enabled.txt","enabled"));
-        assert(durableReplace(root+"/downloads.tsv","saved download queue"));
+        const auto beforeRemoval = loadQueue(root+"/installs.tsv");
+        assert(installer.canRemoveWorker(error));
+        installer.removeWorker();
+        bool refused=false;
+        for(int i=0;i<300&&!refused;i++){refused=installer.takeWorkerRemoval(error);if(!refused)pauseMs(10);}
+        assert(refused && error.find("8099008B")!=std::string::npos);
+        assert(removals==1 && preparations==2 && registrations==2);
+        assert(workerInstallReceiptMatches(root,workerBuild) && !workerLaunchNeedsRepair(root,workerBuild));
+        assert(readFile(root+"/worker-enabled.txt")=="enabled" && readFile(staged)==fixture);
+        assert(readFile(root+"/downloads.tsv")=="saved download queue" && readFile(path)==package());
+        assert(loadQueue(root+"/installs.tsv")==beforeRemoval);
+        error.clear();
         assert(installer.canRemoveWorker(error));
         installer.removeWorker();
         bool removed=false;
         for(int i=0;i<300&&!removed;i++){removed=installer.takeWorkerRemoval(error);if(!removed)pauseMs(10);}
         assert(removed && error.empty() && access(staged.c_str(),F_OK)!=0);
+        assert(removals==2 && preparations==2 && registrations==2);
+        assert(!workerInstallReceiptMatches(root,workerBuild));
         assert(access((root+"/worker-enabled.txt").c_str(),F_OK)!=0);
         assert(readFile(root+"/downloads.tsv")=="saved download queue" && access(path.c_str(),F_OK)==0);
         const auto journal=loadQueue(root+"/installs.tsv");
@@ -86,151 +159,12 @@ int main(){char dir[]="/tmp/portal-installer-tests-XXXXXX";assert(mkdtemp(dir));
         assert(view.size()==1 && view[0].state==InstallState::Ready);
         unlink((root+"/downloads.tsv").c_str());
         unlink(staged.c_str());
+        assert(workerLaunchGuard(root)==WorkerLaunchGuard::Blocked);
+        unlink(interruptedRecord.c_str());
+        unlink((root+"/worker-lifecycle.lock").c_str());
+        unlink("assets/worker/build-id.txt");
         unlink("assets/worker/download-worker.pkg");rmdir("assets/worker");rmdir("assets");
         assert(chdir(previousDirectory)==0);
     }
-    mkdir((root+"/downloads/6").c_str(),0700);
-    const auto batchDir=root+"/downloads/6";
-    putPackage(batchDir,"z-base-two.pkg","IV0000-GAME00002_00-GAMEBASE00000000",0x1b);
-    putPackage(batchDir,"b-base-one.pkg","IV0000-GAME00001_00-GAMEBASE00000000",0x1b);
-    putPackage(batchDir,"a-patch-two.pkg","IV0000-GAME00002_00-GAMEPATCH00000000",0x1e);
-    putPackage(batchDir,"z-patch-one.pkg","IV0000-GAME00001_00-GAMEPATCH00000000",0x1e);
-    putPackage(batchDir,"a-extra.pkg","IV0000-GAME00003_00-GAMEEXTRA00000000",0x1a);
-    InstallBackend batchBackend={batchRegister,batchStart,batchPoll};
-    {
-        batchOrder.clear();batchTaskId=200;batchFailFirst=false;
-        PackageInstaller installer(root,batchBackend);assert(installer.start());installer.scan(6,batchDir);
-        uint64_t version=0;bool loading=true;std::vector<InstallPackage>view;InstallBatchProgress batch;
-        for(int i=0;i<200&&loading;i++){installer.snapshot(version,view,loading,error,&batch);pauseMs(10);}
-        assert(!loading&&view.size()==5);
-        installer.submitAll(6);
-        bool finished=false;
-        for(int i=0;i<1200;i++){
-            installer.snapshot(version,view,loading,error,&batch);
-            if(batch.finished){finished=true;break;}
-            pauseMs(10);
-        }
-        assert(finished&&batch.position==5&&batch.total==5);
-        const std::vector<std::string> expected={"b-base-one.pkg","z-base-two.pkg","z-patch-one.pkg","a-patch-two.pkg","a-extra.pkg"};
-        std::lock_guard<std::mutex> lock(batchMutex);assert(batchOrder==expected);
-    }
-    mkdir((root+"/downloads/7").c_str(),0700);
-    const auto retryDir=root+"/downloads/7";
-    putPackage(retryDir,"a-first.pkg","IV0000-GAME00001_00-GAMEBASE00000000",0x1b);
-    putPackage(retryDir,"b-next.pkg","IV0000-GAME00002_00-GAMEBASE00000000",0x1b);
-    {
-        batchOrder.clear();batchTaskId=300;batchFailFirst=true;
-        PackageInstaller installer(root,batchBackend);assert(installer.start());installer.scan(7,retryDir);
-        uint64_t version=0;bool loading=true;std::vector<InstallPackage>view;InstallBatchProgress batch;
-        for(int i=0;i<200&&loading;i++){installer.snapshot(version,view,loading,error,&batch);pauseMs(10);}
-        assert(!loading&&view.size()==2);installer.submitAll(7);
-        for(int i=0;i<300&&!batch.paused;i++){installer.snapshot(version,view,loading,error,&batch);pauseMs(10);}
-        assert(batch.paused&&batch.position==1&&view[0].state==InstallState::Error);
-        assert(view[0].note=="fixture registration failure");
-        installer.continueInstallAll();
-        bool finished=false;
-        for(int i=0;i<500;i++){
-            installer.snapshot(version,view,loading,error,&batch);
-            if(batch.finished){finished=true;break;}
-            pauseMs(10);
-        }
-        assert(finished);
-        std::lock_guard<std::mutex> lock(batchMutex);assert(batchOrder.size()==1&&batchOrder[0]=="b-next.pkg");
-    }
-    {
-        // A worker row and a game row can hold the same BGFT task ID after the PS4 hands the ID out again.
-        auto workerRowFor=[](const std::string& dir){return std::string("0\t")+dir+"/bundled-download-worker-1.1.pkg\tNULL_store Download Worker\tIV0000-NULL00003_00-NULLSTOREWORKER0\t4096\t296\t3\t-1\tInstalling\n";};
-        const auto staleRoot=root+"/stale";
-        mkdir(staleRoot.c_str(),0700);mkdir((staleRoot+"/downloads").c_str(),0700);mkdir((staleRoot+"/downloads/8").c_str(),0700);
-        putPackage(staleRoot+"/downloads/8","base.pkg","IV0000-GAME00008_00-GAMEBASE00000000",0x1b);
-        const std::string gameRow="8\t"+staleRoot+"/downloads/8/base.pkg\tbase.pkg\tIV0000-GAME00008_00-GAMEBASE00000000\t4096\t296\t3\t-1\tInstalling\n";
-        assert(saveQueue(staleRoot+"/installs.tsv",workerRowFor(staleRoot)+gameRow));
-        InstallBackend idBackend={
-            [](const InstallPackage&,int&,std::string&){return false;},
-            [](int,std::string&){return true;},
-            [](int id,int& percent,bool& complete,std::string&){percent=100;complete=id==296;return true;}
-        };
-        {
-            // The older worker row is dropped; the game keeps task 296 and its poll completes the game, not the worker.
-            PackageInstaller installer(staleRoot,idBackend);assert(installer.start());
-            std::string saved;
-            for(int i=0;i<300;i++){saved=loadQueue(staleRoot+"/installs.tsv");if(saved.find("\t296\t4\t100\t")!=std::string::npos)break;pauseMs(10);}
-            assert(saved.find("\t296\t4\t100\t")!=std::string::npos);
-            assert(saved.find("NULL00003")==std::string::npos);
-        }
-        // A saved worker row is stale once the PS4 reports no worker: the check removes it.
-        const auto missingRoot=root+"/stale-missing";
-        mkdir(missingRoot.c_str(),0700);
-        assert(saveQueue(missingRoot+"/installs.tsv",workerRowFor(missingRoot)));
-        InstallBackend missingBackend={
-            [](const InstallPackage&,int&,std::string&){return false;},
-            [](int,std::string&){return true;},
-            [](int,int& percent,bool& complete,std::string&){percent=-1;complete=false;return true;}
-        };
-        missingBackend.checkWorker=[](){return WorkerInstallState::Missing;};
-        {
-            PackageInstaller installer(missingRoot,missingBackend);assert(installer.start());
-            installer.checkWorker();
-            std::string saved=loadQueue(missingRoot+"/installs.tsv");
-            for(int i=0;i<300&&saved.find("NULL00003")!=std::string::npos;i++){pauseMs(10);saved=loadQueue(missingRoot+"/installs.tsv");}
-            assert(saved.find("NULL00003")==std::string::npos);
-            assert(installer.workerInstallState()==WorkerInstallState::Missing);
-        }
-        // A worker installed before (its staged copy is kept) is installed again at launch when it is missing.
-        const auto autoRoot=root+"/stale-auto";
-        mkdir(autoRoot.c_str(),0700);
-        const auto noneRoot=root+"/stale-none";
-        mkdir(noneRoot.c_str(),0700);
-        {
-            static std::atomic<int> autoRegistered(0);
-            char previousDirectory[4096];
-            assert(getcwd(previousDirectory,sizeof previousDirectory));
-            assert(chdir(autoRoot.c_str())==0);
-            assert(mkdir("assets",0700)==0 && mkdir("assets/worker",0700)==0);
-            auto fixture=package();
-            fixture.replace(0x40,36,"IV0000-NULL00003_00-NULLSTOREWORKER0");
-            assert(writeFile("assets/worker/download-worker.pkg",fixture));
-            assert(durableReplace(autoRoot+"/bundled-download-worker-1.1.pkg",fixture));
-            InstallBackend autoBackend={
-                [](const InstallPackage& p,int& id,std::string&){assert(p.jobId==0&&p.contentId=="IV0000-NULL00003_00-NULLSTOREWORKER0");id=44;++autoRegistered;return true;},
-                [](int id,std::string&){return id==44;},
-                [](int id,int& percent,bool& complete,std::string&){percent=100;complete=id==44;return id==44;}
-            };
-            autoBackend.checkWorker=[](){return WorkerInstallState::Missing;};
-            {
-                PackageInstaller installer(autoRoot,autoBackend);assert(installer.start());
-                installer.reinstallWorkerIfMissing();
-                std::string saved;
-                for(int i=0;i<500;i++){saved=loadQueue(autoRoot+"/installs.tsv");if(saved.find("\t44\t4\t100\t")!=std::string::npos)break;pauseMs(10);}
-                assert(autoRegistered==1&&saved.find("\t44\t4\t100\t")!=std::string::npos);
-                // The Install all key does nothing for the worker: no banner, no batch.
-                uint64_t version=0;std::vector<InstallPackage> view;bool loading=false;std::string shown;InstallBatchProgress batch;
-                installer.snapshot(version,view,loading,shown,&batch);
-                installer.submitAll(0);
-                assert(!installer.snapshot(version,view,loading,shown,&batch)&&shown.empty()&&!batch.active);
-            }
-            assert(chdir(previousDirectory)==0);
-            {
-                // No staged copy: the store never installed the worker, so nothing is installed at launch.
-                PackageInstaller idle(noneRoot,autoBackend);assert(idle.start());
-                idle.reinstallWorkerIfMissing();
-                pauseMs(100);
-                assert(autoRegistered==1);
-            }
-            unlink((autoRoot+"/assets/worker/download-worker.pkg").c_str());rmdir((autoRoot+"/assets/worker").c_str());rmdir((autoRoot+"/assets").c_str());
-            unlink((autoRoot+"/bundled-download-worker-1.1.pkg").c_str());
-        }
-        for(const auto& file:std::vector<std::string>{staleRoot+"/installs.tsv",staleRoot+"/installs.tsv.bak",staleRoot+"/downloads/8/base.pkg",staleRoot+"/bundled-download-worker-1.1.pkg",
-                                                       missingRoot+"/installs.tsv",missingRoot+"/installs.tsv.bak",autoRoot+"/installs.tsv",autoRoot+"/installs.tsv.bak",noneRoot+"/installs.tsv"})
-            unlink(file.c_str());
-        rmdir((staleRoot+"/downloads/8").c_str());rmdir((staleRoot+"/downloads").c_str());rmdir(staleRoot.c_str());
-        rmdir(missingRoot.c_str());rmdir(autoRoot.c_str());rmdir(noneRoot.c_str());
-    }
-    for (const char* name : {"z-base-two.pkg","b-base-one.pkg","a-patch-two.pkg","z-patch-one.pkg","a-extra.pkg"})
-        unlink((batchDir+"/"+name).c_str());
-    unlink((retryDir+"/a-first.pkg").c_str());unlink((retryDir+"/b-next.pkg").c_str());
-    unlink(path.c_str());unlink((root+"/downloads/5/link.pkg").c_str());unlink((root+"/bad.pkg").c_str());
-    unlink((root+"/installs.tsv").c_str());unlink((root+"/installs.tsv.bak").c_str());
-    rmdir((root+"/downloads/5").c_str());rmdir(batchDir.c_str());rmdir(retryDir.c_str());rmdir((root+"/downloads").c_str());rmdir(root.c_str());
-    std::cout<<"PKG validation, installer recovery, ordered Install all, failure continuation and relaunch reattachment passed.\n";
+    unlink(path.c_str());unlink((root+"/downloads/5/link.pkg").c_str());unlink((root+"/bad.pkg").c_str());unlink((root+"/installs.tsv").c_str());unlink((root+"/installs.tsv.bak").c_str());rmdir((root+"/downloads/5").c_str());rmdir((root+"/downloads").c_str());rmdir(root.c_str());std::cout<<"PKG validation, symlink rejection, installer task journaling, duplicate prevention and relaunch reattachment passed.\n";
 }

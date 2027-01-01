@@ -4,15 +4,15 @@
 #include <algorithm>
 #include <map>
 #include <set>
-#include "title_names.h"
 #include <string>
 #include <vector>
 
+#include "debrid_keys.h"
+#include "debrid_receipt.h"
 #include "download_model.h"
 #include "download_paths.h"
+#include "download_queue_state.h"
 #include "installer.h"
-#include "ui/worker_menu.h"
-#include "archive_extractor.h"
 #include "game_details.h"
 #ifdef _WIN32
 #include <filesystem>
@@ -20,11 +20,8 @@
 #include <dirent.h>
 #endif
 #include "ui/GameText.h"
-#include "sony_art.h"
-#include "ui/I18n.h"
 #include "qr.h"
 #include "torrent_settings.h"
-#include "../debrid_keys.h"
 
 // -----------------------------------------------------------------------------
 // Everything the store shows and how the controller changes it: the catalogue
@@ -48,30 +45,58 @@ enum Action {
     TAB_PREV,
     TAB_NEXT,
     SORT,
-    GROUPING, // R3: group or separate the listings of a game, on the grid and in the source picker
     PAGE_PREV,
     PAGE_NEXT,
     MANAGE,
-    SETTINGS  // OPTIONS on the catalogue
+    SETTINGS, // OPTIONS on the catalogue
+    JOB_OPTIONS // R3: what can be done with the selected download
 };
 
+enum class WorkerAction {
+    Start, UpdateAndStart, RepairAndStart, Stop, Install, Replace, Reinstall, Uninstall, Test,
+    InstallReplacement, StartReplacement
+};
+enum class DownloadOption { Verify, Direct, Debrid };
 enum class DetailFocus { Version, Download, Media };
+
+inline const char* workerActionLabel(WorkerAction action) {
+    switch (action) {
+        case WorkerAction::Start:
+        case WorkerAction::StartReplacement: return "Start BG worker";
+        case WorkerAction::UpdateAndStart: return "Update and start BG worker";
+        case WorkerAction::RepairAndStart: return "Repair and start BG worker";
+        case WorkerAction::Stop: return "Stop BG worker";
+        case WorkerAction::Install:
+        case WorkerAction::InstallReplacement: return "Install BG worker";
+        case WorkerAction::Replace: return "Update BG worker";
+        case WorkerAction::Reinstall: return "Reinstall BG worker";
+        case WorkerAction::Uninstall: return "Uninstall BG worker";
+        case WorkerAction::Test: return "Test torrent connection";
+    }
+    return "";
+}
 
 // The rows of Settings, top to bottom.
 enum SettingsRow {
     SETTING_SOURCE,
     SETTING_SORT,
     SETTING_LOCATION,
+    SETTING_DOWNLOAD_METHOD,
     SETTING_DEBRID,
     SETTING_DEBRID_KEY,
     SETTING_TORRENT,
     SETTING_ARTWORK,
     SETTING_REFRESH,
     SETTING_UPDATE,
-    SETTING_NAMES,
-    SETTING_LANGUAGE,
     SETTING_COUNT
 };
+
+enum DownloadPolicy { DOWNLOAD_DIRECT, DOWNLOAD_DEBRID, DOWNLOAD_ASK };
+inline const char* downloadPolicyName(int policy)
+{
+    const char* names[] = { "Direct torrent", "Always use Debrid", "Ask each time" };
+    return names[policy];
+}
 
 // Where the account's API key is found.
 inline const char* debridKeyPage(int service)
@@ -89,7 +114,7 @@ inline const char* sortName(int sort)
 }
 
 // Collections of the side bar; Downloads is a screen of its own.
-enum Tab { TAB_ALL = 0, TAB_FAVORITES = 1, TAB_DOWNLOADS = 2 };
+enum Tab { TAB_ALL = 0, TAB_FAVORITES = 1, TAB_RECENT = 2, TAB_DOWNLOADS = 3 };
 
 struct StoreState {
     // The catalogue grid: eight tiles per row, three rows in view.
@@ -118,23 +143,13 @@ struct StoreState {
     std::map<int, std::string> titleIds, displayTitleIds;
     // title ID -> the title's official name (orbispatches.com, the PlayStation Store).
     std::map<std::string, std::string> officialNames;
-    TitleNames titleNames; // assets/ps4-names.tsv: one ID per game, and a name to its ID
     int selected = 0, tab = 0, sort = 0, key = 0;
     bool detail = false, keyboard = false, dirty = true;
-    int sourceFilter = 0;                // the one source shown, 0 for all (kept for refresh and the label)
-    std::set<std::string> sourceIds;     // multi-select: the source ids ticked in the picker; empty for all
-    bool sourceEnabled(const std::string& id) const { return sourceIds.empty() || sourceIds.count(id) != 0; }
+    int sourceFilter = 0;
 
     // Settings (OPTIONS on the catalogue) -------------------------------------------
     bool settings = false;
     int settingsSelected = 0;
-    // 0: the console's language; otherwise a Language value plus one.
-    int language = 0;
-    Language consoleLanguage = Language::English;
-    void applyLanguage()
-    {
-        setLanguage(language > 0 ? static_cast<Language>(language - 1) : consoleLanguage);
-    }
     bool sourceFilterPicker = false, sortPicker = false;
     std::string setupURL;
     QrSymbol setupCode;
@@ -168,42 +183,93 @@ struct StoreState {
     std::string searchDraft, browseFolder;
     std::vector<std::pair<std::string,std::string>> folderChoices;
     bool separateListings = false;
-    void toggleGrouping()
-    {
-        separateListings = !separateListings;
-        writeFile(data + "/catalog-display.txt", separateListings ? "separate" : "grouped");
-        filter();
-    }
     bool confirmWorkerRemoval = false, uninstallWorker = false, workerRemovalBusy = false;
     bool workerMenu = false, removeMenu = false, removeFiles = false;
-    bool startWorker = false, pauseWorker = false, exitWorker = false, probeTorrent = false;
-    // Circle on the main screen: the exit menu, and the requests it makes of the application.
-    bool exitMenu = false, exitRequest = false, quitRequest = false, stopAndQuitRequest = false;
-    bool workerStarting = false, reinstallWorker = false;
+    bool startWorker = false, startReplacementWorker = false, stopWorker = false, probeTorrent = false;
+    bool workerRunning = false, workerStarting = false, startAfterWorkerUpdate = false;
+    bool showWorkerWarning = false;
     WorkerAction confirmedWorkerAction = WorkerAction::Uninstall;
-    // The worker menu's state, its rows and its status line (ui/worker_menu.h).
-    WorkerMenuView workerView;
     WorkerInstallState workerInstall = WorkerInstallState::Unchecked;
-    bool workerRunning = false;
-    std::string workerStatus;
     std::vector<WorkerAction> workerActions{WorkerAction::Test};
 
-    void updateWorkerOptions(const WorkerMenuView& view) {
-        workerView = view;
-        workerInstall = view.install;
-        workerRunning = view.running;
+    void setDownloadNotice(const std::string& message) {
+        notice = showWorkerWarning && message == "BG worker started. You can close NULL_store."
+            ? "BG worker started." : message;
+    }
+
+    const char* workerStatusLabel() const {
+        if (workerRemovalBusy) return "Uninstalling BG worker…";
+        if (workerRunning) {
+            if (workerInstall == WorkerInstallState::RepairRequired) return "Repair the BG worker to resume background downloads.";
+            if (workerInstall == WorkerInstallState::Different || workerInstall == WorkerInstallState::Installed)
+                return "An update is available.";
+            return showWorkerWarning ? "Running." : "Running. You can close NULL_store.";
+        }
+        switch (workerInstall) {
+        case WorkerInstallState::Unchecked: return "Checking BG worker…";
+        case WorkerInstallState::Unknown: return "Could not check the BG worker.";
+        case WorkerInstallState::Missing: return showWorkerWarning ? "Not installed." : "Keep downloads running after closing NULL_store.";
+        case WorkerInstallState::Installing: return "Installing BG worker…";
+        case WorkerInstallState::Installed: return "Could not verify the installed version.";
+        case WorkerInstallState::Different: return "An update is available.";
+        case WorkerInstallState::RepairRequired: return "Repair the BG worker to resume background downloads.";
+        case WorkerInstallState::LaunchBlocked: return "Startup failed. Update NULL_store to try again.";
+        case WorkerInstallState::ReplacementAvailable: return "Install the BG worker to try again.";
+        case WorkerInstallState::Current:
+        case WorkerInstallState::ReplacementReady: return "Ready to start.";
+        }
+        return "";
+    }
+
+    void updateWorkerOptions(WorkerInstallState installed, bool running) {
+        workerInstall = installed;
+        workerRunning = running;
         const bool hadOptions = workerActions.size() > 1;
         const int previous = std::clamp(menuChoice, 0, static_cast<int>(workerActions.size()) - 1);
         const WorkerAction selectedAction = workerActions[previous];
-        workerActions = workerMenuRows(view);
-        workerStatus = workerMenuStatus(view);
+        workerActions.clear();
+        if (!workerRemovalBusy) {
+            if (running) {
+                if (installed == WorkerInstallState::Installed || installed == WorkerInstallState::Different)
+                    workerActions.push_back(WorkerAction::UpdateAndStart);
+                else if (installed == WorkerInstallState::RepairRequired)
+                    workerActions.push_back(WorkerAction::RepairAndStart);
+                workerActions.push_back(WorkerAction::Stop);
+            }
+            if (installed == WorkerInstallState::Current) {
+                if (!running) {
+                    workerActions.push_back(WorkerAction::Start);
+                    workerActions.push_back(WorkerAction::Reinstall);
+                }
+                workerActions.push_back(WorkerAction::Uninstall);
+            } else if (installed == WorkerInstallState::Installed || installed == WorkerInstallState::Different) {
+                if (!running) {
+                    workerActions.push_back(WorkerAction::UpdateAndStart);
+                    workerActions.push_back(WorkerAction::Replace);
+                }
+                workerActions.push_back(WorkerAction::Uninstall);
+            } else if (installed == WorkerInstallState::RepairRequired) {
+                if (!running) workerActions.push_back(WorkerAction::RepairAndStart);
+                workerActions.push_back(WorkerAction::Uninstall);
+            } else if (installed == WorkerInstallState::LaunchBlocked) {
+                workerActions.push_back(WorkerAction::Uninstall);
+            } else if (installed == WorkerInstallState::ReplacementAvailable || installed == WorkerInstallState::ReplacementReady) {
+                if (!running) workerActions.push_back(installed == WorkerInstallState::ReplacementReady
+                    ? WorkerAction::StartReplacement : WorkerAction::InstallReplacement);
+                workerActions.push_back(WorkerAction::Uninstall);
+            } else if (!running && installed == WorkerInstallState::Missing) {
+                workerActions.push_back(WorkerAction::Install);
+            }
+        }
+        workerActions.push_back(WorkerAction::Test);
         if (workerMenu) {
             const auto found = std::find(workerActions.begin(), workerActions.end(), selectedAction);
             menuChoice = !hadOptions || found == workerActions.end() ? 0 : static_cast<int>(found - workerActions.begin());
         }
     }
 
-    void openWorkerInstaller() {
+    void openWorkerInstaller(bool thenStart = false) {
+        startAfterWorkerUpdate = thenStart;
         installJob = installSelected = 0;
         installPath.clear();
         packages.clear();
@@ -212,18 +278,33 @@ struct StoreState {
     }
     int menuChoice = 0;
     int sourceChoice = 0, sortChoice = 0;
-    static constexpr int kChooserRows = 6; // rows shown in the archive chooser
     int debrid = 0, debridChoice = 0;        // the Debrid service (0: none)
     std::map<int, std::string> debridKeys;   // API key per service, in <data>/debrid-keys.txt
     bool debridPicker = false;
     TorrentSettings torrent;                 // the torrent client, in <data>/torrent.txt
     bool torrentSettings = false;            // its screen, opened from Settings
     int torrentSelected = 0;
-    int torrentPage = 0;                     // 0: torrent engine, 1: direct downloads
     bool debridKeyRequest = false;           // the console's keyboard asks for the key
+    int downloadPolicy = DOWNLOAD_DIRECT, downloadPolicyChoice = DOWNLOAD_DIRECT;
+    bool downloadPolicyPicker = false, downloadMethodPrompt = false;
+    int downloadMethodChoice = 0, enqueueProvider = 0;
+    // The menu and the method prompt of a download that is already in the queue.
+    bool downloadMenu = false, methodForJob = false;
+    std::vector<DownloadOption> downloadOptions;
+    int optionsJob = 0, methodProvider = 0;
+    bool verifyRequest = false, methodRequest = false, retryRequest = false;
     bool noticeStays = false;                // the notice stays until it is cleared
     bool officialArt = true; // game tiles from orbispatches.com when it has the title
     bool refreshRequest = false, artworkChanged = false;
+    // Self-update: the Settings row asks, the application answers (src/app/UpdateCheck.cpp).
+    bool updateRequest = false, updateAvailable = false;
+    // After a package is saved, Install update opens a dialog: close the store, or cancel.
+    bool updateSaved = false;
+    std::string updateSavedPath;
+    bool updateInstallDialog = false;
+    int updateInstallChoice = 0;
+    std::string updateStatus;
+    bool quitRequest = false; // Close NULL_store: the application closes the store cleanly
 
     // Starting a download ----------------------------------------------------------
     std::vector<TorrentLink> sources;
@@ -233,15 +314,34 @@ struct StoreState {
     std::string sourceError;
 
     // Download queue ---------------------------------------------------------------
+    DownloadQueueState queueState = DownloadQueueState::Loading;
     std::vector<DownloadRow> jobs;
     int jobSelected = 0;
-    std::set<int> deletingJobs; // cancelled: hidden while their files are deleted
     bool cancelRequest = false;
     int cancelJob = 0;
-    bool archivePauseRequest = false, archiveCancelRequest = false;
-    int archiveRequestJob = 0;
-    std::map<int, ArchiveProgress> archiveProgress;
-    std::string serviceStatus = "Connecting to background service...";
+    std::string serviceStatus = "Connecting to BG worker…";
+
+    bool canEditQueue() const {
+        return queueState == DownloadQueueState::Ready || queueState == DownloadQueueState::WorkerUpdate;
+    }
+
+    struct QueueMessage { const char* title; const char* detail; };
+    QueueMessage queueMessage() const {
+        switch (queueState) {
+        case DownloadQueueState::Ready:
+            if (jobs.empty()) return {"Your download queue is empty", "Open a game and select Download to add its torrent."};
+            return {"TRANSFER QUEUE", "UP TO 2 ACTIVE DOWNLOADS"};
+        case DownloadQueueState::WorkerUpdate:
+            return {"BG worker update available", "Press L3 to update."};
+        case DownloadQueueState::Saved:
+            return {"Saved download history", "Reconnecting… Progress may have changed."};
+        case DownloadQueueState::Unavailable:
+            return {"Download queue unavailable", "Check the download drive and try again."};
+        case DownloadQueueState::Loading:
+            return {"Checking the download queue…", ""};
+        }
+        return {"", ""};
+    }
 
     // Download location -----------------------------------------------------------
     bool downloadLocationPicker = false, downloadLocationRequest = false;
@@ -249,36 +349,39 @@ struct StoreState {
     std::string downloadBase, requestedDownloadBase;
 
     // Installing downloaded packages ------------------------------------------------
-    // Self-update: the Settings row asks, the application answers (src/app/UpdateCheck.cpp).
-    bool updateRequest = false, updateAvailable = false;
-    // After a package is saved, Install update opens a dialog: close the store, open Settings once, or cancel.
-    bool updateSaved = false;
-    std::string updateSavedPath;
-    bool updateInstallDialog = false;
-    int updateInstallChoice = 0;
-    // Names list: the Settings row asks, the application downloads it (src/app/NamesUpdate.cpp).
-    bool namesRequest = false;
-    std::string namesStatus = "Bundled list";
-    std::string updateStatus;
     bool installPicker = false, installLoading = false, installScanRequest = false, installSubmitRequest = false;
-    // Archive chooser (R1 on the install picker): the files of the folder's archives,
-    // listed before extraction, ticked to extract. Application runs the listing and extraction.
-    struct ArchiveChoice {
-        std::string archive, path;
-        uint64_t bytes = 0;
-        bool on = true;
-    };
-    bool archiveChooser = false, archiveChooserLoading = false;
-    bool archiveListRequest = false, archiveChooseRequest = false;
-    int archiveChooserJob = 0, archiveChooserCursor = 0, archiveChooserTop = 0;
-    std::vector<ArchiveChoice> archiveChoices;
-    std::string archiveChooserError;
-    bool installAllRequest=false,installContinueRequest=false,installCancelRemainingRequest=false;
+    bool installAsNew = false;
+    int confirmInstallTask = -1;
     int installJob = 0, installSelected = 0;
     std::string installPath, installError;
     std::vector<InstallPackage> packages;
-    std::vector<ArchiveFile> archiveFiles;
-    InstallBatchProgress installBatch;
+    uint64_t updateStopDeadline = 0;
+    std::string updateWorkerPath;
+
+    // The user confirmed the update. Only submit the same package and
+    // only after the open store has taken ownership of the saved queue.
+    bool workerUpdateReady(bool running, bool ownsQueue, uint64_t now) {
+        if (!updateStopDeadline) return false;
+        if (!installPicker || installJob != 0 || !startAfterWorkerUpdate ||
+            packages.size() != 1 || packages.front().path != updateWorkerPath) {
+            updateStopDeadline = 0;
+            return false;
+        }
+        if (now >= updateStopDeadline) {
+            updateStopDeadline = 0;
+            installError = "Could not stop the BG worker. Update cancelled.";
+            return false;
+        }
+        if (running || !ownsQueue) return false;
+        updateStopDeadline = 0;
+        workerRunning = false;
+        return true;
+    }
+
+    bool canRestartInstallation() const {
+        return installJob > 0 && !installLoading && installSelected >= 0 && installSelected < int(packages.size()) &&
+               packages[installSelected].jobId == installJob && canRetryInstallAsNew(packages[installSelected]);
+    }
 
     StoreState(std::string basePath, std::string dataPath) : base(std::move(basePath)), data(std::move(dataPath))
     {
@@ -293,7 +396,6 @@ struct StoreState {
         separateListings = readFile(data + "/catalog-display.txt") == "separate";
         loadSettings();
         torrent = loadTorrentSettings(data);
-        namesStatus = loadNamesList() ? "Updated list" : "Bundled list";
         games = mergedCatalog(data + "/catalog.tsv", *sourceSnapshot(), base + "/catalog.tsv");
         shareTitleIds();
 
@@ -310,23 +412,6 @@ struct StoreState {
         filter();
     }
 
-    // The names list: the copy downloaded into the data folder when it loads, else the bundled one.
-    // True when the downloaded copy is in use.
-    bool loadNamesList()
-    {
-        titleNames.load(data + "/ps4-names.tsv");
-        if (titleNames.loaded) return true;
-        titleNames.load(base + "/ps4-names.tsv");
-        return false;
-    }
-
-    // Called after a new names list is saved: regroup the cards with it.
-    void reloadTitleNames()
-    {
-        namesStatus = loadNamesList() ? "Updated list" : "Bundled list";
-        if (shareTitleIds()) filter();
-    }
-
     // One source writes the title ID into its titles; the others do not. A
     // game listed by both gets the ID from the entry that has it. Then every
     // entry gets the key that groups it with the other entries of its game.
@@ -341,19 +426,11 @@ struct StoreState {
         displayTitleIds.clear();
         for (size_t i = 0; i < games.size(); ++i) {
             texts[i] = describe(games[i]);
-            // A release name may hold the title ID ("God.of.War.III.Remastered-CUSA01623")
-            // and its game name with the release words and the edition cut off.
-            const auto queries = ns::sony::searchQueries(texts[i].title);
-            names[i] = titleKey(queries.empty() ? texts[i].title : queries.back());
+            names[i] = titleKey(texts[i].title);
             if (texts[i].titleId.empty()) {
                 const auto learnt = titleIds.find(games[i].id);
                 if (learnt != titleIds.end()) texts[i].titleId = learnt->second;
             }
-            if (texts[i].titleId.empty()) texts[i].titleId = ns::sony::releaseTitleId(texts[i].title);
-            // One ID per game: another region's ID maps to the game's canonical ID, and a card
-            // with no ID takes the ID of the game its name names.
-            texts[i].titleId = texts[i].titleId.empty() ? titleNames.idForName(queries.empty() ? texts[i].title : queries.back())
-                                                        : titleNames.canonicalId(texts[i].titleId);
             candidates[i].title = names[i];
             candidates[i].year = games[i].year;
             if (!texts[i].titleId.empty()) candidates[i].title += " (" + texts[i].titleId + ")";
@@ -402,8 +479,8 @@ struct StoreState {
     void loadSettings()
     {
         const std::string text = readFile(data + "/settings.txt");
+        bool savedDownloadPolicy = false;
         const auto table = sourceSnapshot();
-        consoleLanguage = currentLanguage(); // set from the console before the settings are read
         size_t at = 0;
         while (at < text.size()) {
             size_t end = text.find('\n', at);
@@ -425,27 +502,32 @@ struct StoreState {
                         sourceFilter = table->at(value) ? value : 0;
                 }
                 if (name == "source-id") sourceFilter = table->indexForId(line.substr(equals + 1));
-                if (name == "source-ids") {
-                    sourceIds.clear();
-                    std::string list = line.substr(equals + 1);
-                    size_t start = 0;
-                    while (start <= list.size()) {
-                        const size_t comma = list.find(',', start);
-                        const std::string id = list.substr(start, comma == std::string::npos ? std::string::npos : comma - start);
-                        if (!id.empty() && table->indexForId(id)) sourceIds.insert(id);
-                        if (comma == std::string::npos) break;
-                        start = comma + 1;
-                    }
-                }
                 if (name == "sort") sort = std::max(0, std::min(3, value));
                 if (name == "official-art") officialArt = value != 0;
                 if (name == "debrid") debrid = std::max(0, std::min(kDebridCount - 1, value));
-                if (name == "language") language = std::max(0, std::min(static_cast<int>(Language::Count), value));
+                if (name == "download-method" && value >= DOWNLOAD_DIRECT && value <= DOWNLOAD_ASK) {
+                    downloadPolicy = value;
+                    savedDownloadPolicy = true;
+                }
             }
             at = end + 1;
         }
-        applyLanguage();
-        debridKeys = parseDebridKeys(readFile(data + "/debrid-keys.txt"));
+        if (!savedDownloadPolicy && debrid > 0) downloadPolicy = DOWNLOAD_DEBRID;
+        // "<service>=<key>" lines.
+        const std::string keys = readFile(data + "/debrid-keys.txt");
+        for (size_t from = 0; from < keys.size();) {
+            size_t end = keys.find('\n', from);
+            if (end == std::string::npos) {
+                end = keys.size();
+            }
+            const std::string line = keys.substr(from, end - from);
+            const size_t equals = line.find('=');
+            const int service = atoi(line.c_str());
+            if (equals != std::string::npos && service > 0 && service < kDebridCount && equals + 1 < line.size()) {
+                debridKeys[service] = line.substr(equals + 1);
+            }
+            from = end + 1;
+        }
     }
 
     const std::string& debridKey() const
@@ -455,23 +537,101 @@ struct StoreState {
         return found == debridKeys.end() ? none : found->second;
     }
 
-    // The key typed for the chosen service on the console.
-    void setDebridKey(std::string key)
+    bool debridConfigured() const { return debrid > 0 && !debridKey().empty(); }
+
+    void chooseDownloadMethod()
     {
-        if (debrid <= 0) {
-            return;
+        if (downloadPolicy == DOWNLOAD_DIRECT || (downloadPolicy == DOWNLOAD_DEBRID && debridConfigured())) {
+            enqueueProvider = downloadPolicy == DOWNLOAD_DIRECT ? 0 : debrid;
+            enqueueRequest = true;
+        } else {
+            downloadMethodPrompt = true;
+            methodForJob = false;
+            downloadMethodChoice = downloadPolicy == DOWNLOAD_DEBRID ? 1 : 0;
         }
-        setDebridKeyFor(debrid, std::move(key));
     }
 
-    // Stores the key for any service and saves the file. The phone setup page hands
-    // its keys to the UI thread, which calls this, so the file keeps one writer.
+    // How a queued download gets its data: 0 from peers, otherwise the Debrid service.
+    int downloadMethod(const DownloadRow& job) const
+    {
+        const int saved = savedDownloadMethod(data + "/torrents/" + std::to_string(job.id) + ".torrent");
+        return saved >= 0 ? saved : job.done > 0 || !debridConfigured() ? 0 : debrid;
+    }
+
+    static bool stopped(const DownloadRow& job)
+    {
+        return job.state == DownloadState::Failed || job.state == DownloadState::Paused || job.state == DownloadState::Cancelled;
+    }
+
+    static bool canChangeMethod(const DownloadRow& job)
+    {
+        return job.state != DownloadState::Complete && !(job.total && job.done == job.total && !job.infoHash.empty());
+    }
+
+    std::vector<DownloadOption> optionsFor(const DownloadRow& job, int method) const
+    {
+        std::vector<DownloadOption> options;
+        if (job.state == DownloadState::Complete) options.push_back(DownloadOption::Verify);
+        if (!canChangeMethod(job)) return options;
+        if (method > 0) options.push_back(DownloadOption::Direct);
+        if (debridConfigured() && method != debrid) options.push_back(DownloadOption::Debrid);
+        return options;
+    }
+
+    // For the hint below the list, which is drawn all the time. Reading a file can wait for a transfer
+    // that is writing, so the method is read again only when the download changes its state.
+    std::map<int, std::pair<DownloadState, int>> knownMethods;
+    bool hasOptions(const DownloadRow& job)
+    {
+        if (!canChangeMethod(job)) return job.state == DownloadState::Complete;
+        auto known = knownMethods.find(job.id);
+        if (known == knownMethods.end() || known->second.first != job.state)
+            known = knownMethods.insert_or_assign(job.id, std::make_pair(job.state, downloadMethod(job))).first;
+        return !optionsFor(job, known->second.second).empty();
+    }
+
+    // Cross on a stopped Debrid download. When its service failed, is switched off or has no key, the user
+    // chooses how to go on. False: resume it as before.
+    bool askDownloadMethod()
+    {
+        if (jobs.empty() || !canEditQueue()) return false;
+        const DownloadRow& job = jobs[std::min(jobSelected, int(jobs.size()) - 1)];
+        const bool failed = job.state == DownloadState::Failed;
+        if (!stopped(job) || !canChangeMethod(job)) return false;
+        const int method = downloadMethod(job);
+        if (method <= 0) return false;
+        const auto key = debridKeys.find(method);
+        const bool usable = debrid > 0 && key != debridKeys.end() && !key->second.empty();
+        if (usable && !failed) return false;
+        optionsJob = job.id;
+        methodForJob = downloadMethodPrompt = true;
+        downloadMethodChoice = usable && debridConfigured() ? 1 : 0;
+        dirty = true;
+        return true;
+    }
+
+    // A download that keeps its method is only resumed, which every BG worker can do.
+    void requestMethod(int provider)
+    {
+        const auto job = std::find_if(jobs.begin(), jobs.end(),
+                                      [this](const DownloadRow& row) { return row.id == optionsJob; });
+        if (job == jobs.end()) return;
+        methodProvider = provider;
+        methodRequest = downloadMethod(*job) != provider;
+        retryRequest = !methodRequest && stopped(*job);
+        knownMethods[job->id] = {job->state, provider};
+    }
+
+    // The key typed for the chosen service: spaces and line breaks around it go.
+    void setDebridKey(std::string key) { setDebridKeyFor(debrid, std::move(key)); }
+
+    // A key for any service: the console's keyboard uses the chosen one, a phone key names its own.
     void setDebridKeyFor(int service, std::string key)
     {
+        key = trimDebridKey(std::move(key));
         if (service <= 0 || service >= kDebridCount) {
             return;
         }
-        key = trimDebridKey(std::move(key));
         if (key.empty()) {
             debridKeys.erase(service);
         } else {
@@ -490,11 +650,9 @@ struct StoreState {
     {
         const auto table = sourceSnapshot();
         const auto* source = table->at(sourceFilter);
-        std::string ids;
-        for (const auto& id : sourceIds) ids += (ids.empty() ? "" : ",") + id;
-        const std::string text = "source-id=" + (source ? source->id : std::string()) + "\nsource-ids=" + ids + "\nsort=" + std::to_string(sort) +
+        const std::string text = "source-id=" + (source ? source->id : std::string()) + "\nsort=" + std::to_string(sort) +
                                  "\nofficial-art=" + (officialArt ? "1" : "0") + "\ndebrid=" + std::to_string(debrid) +
-                                 "\nlanguage=" + std::to_string(language) + "\n";
+                                 "\ndownload-method=" + std::to_string(downloadPolicy) + "\n";
         if (!writeFile(data + "/settings.txt", text)) {
             notice = "Could not save settings. Check storage permissions.";
         }
@@ -503,26 +661,8 @@ struct StoreState {
     // Any dialog is open: the controller talks to it, not to the screen below.
     bool dialogOpen() const
     {
-        return workerStarting || exitMenu || updateInstallDialog || confirmWorkerRemoval || removeMenu || workerMenu || settings || torrentSettings || archiveChooser || sourceFilterPicker || sortPicker || debridPicker || downloadLocationPicker || installPicker || trailerOpen || screenshotOpen || versionPicker ||
-               sourcePicker || keyboard;
-    }
-
-    // Leaves out the jobs whose files are being deleted, unless deleting them
-    // failed. Call after every new snapshot of the queue.
-    void hideDeletedJobs()
-    {
-        for (auto it = deletingJobs.begin(); it != deletingJobs.end();) {
-            const int id = *it;
-            const bool listed =
-                std::any_of(jobs.begin(), jobs.end(), [id](const DownloadRow& job) { return job.id == id; });
-            it = listed ? std::next(it) : deletingJobs.erase(it);
-        }
-        jobs.erase(std::remove_if(jobs.begin(), jobs.end(),
-                                  [this](const DownloadRow& job) {
-                                      return deletingJobs.count(job.id) && job.error.find("delete") == std::string::npos;
-                                  }),
-                   jobs.end());
-        clampSelections();
+        return workerStarting || updateInstallDialog || confirmWorkerRemoval || removeMenu || workerMenu || settings || torrentSettings || sourceFilterPicker || sortPicker || debridPicker || downloadLocationPicker || installPicker || trailerOpen || screenshotOpen || versionPicker ||
+               sourcePicker || keyboard || downloadPolicyPicker || downloadMethodPrompt || downloadMenu;
     }
 
     std::string downloadLocationName() const {
@@ -593,9 +733,7 @@ struct StoreState {
         for (size_t i = 0; i < games.size(); ++i) {
             const Game& game = games[i];
             const int source = table->indexForURL(game.url);
-            if (sourceFilter && sourceFilter != source)
-                continue;
-            if (!sourceIds.empty() && !sourceFilter && (source <= 0 || !sourceEnabled(table->at(source) ? table->at(source)->id : std::string())))
+            if ((sourceFilter && sourceFilter != source) || (tab == TAB_RECENT && atoi(game.year.c_str()) < 2024))
                 continue;
             if (sort == 1 || !search.empty()) {
                 auto name = lower(game.title);
@@ -697,6 +835,45 @@ struct StoreState {
     }
 
     int selectedJob() { return jobs.empty() ? 0 : jobs[std::min(jobSelected, int(jobs.size()) - 1)].id; }
+    int finishedJob() const {
+        if (jobs.empty()) return 0;
+        const DownloadRow& job = jobs[std::min(jobSelected, int(jobs.size()) - 1)];
+        return job.state == DownloadState::Complete ? job.id : 0;
+    }
+
+    // Cross on a finished download: the row shows that seeding started, a notice says why it did not.
+    static constexpr uint64_t kSeedReplyMicros = 3000000;
+    int seedRequestJob = 0;
+    std::string seedRequestPhase;
+    uint64_t seedRequestDeadline = 0;
+
+    void seedRequested(uint64_t now)
+    {
+        seedRequestJob = 0;
+        if (!finishedJob() || seedingDownload(jobs[std::min(jobSelected, int(jobs.size()) - 1)])) return;
+        seedRequestJob = finishedJob();
+        seedRequestPhase = jobs[std::min(jobSelected, int(jobs.size()) - 1)].phase;
+        seedRequestDeadline = now + kSeedReplyMicros;
+    }
+
+    void updateSeedRequest(uint64_t now)
+    {
+        if (!seedRequestJob) return;
+        const auto job = std::find_if(jobs.begin(), jobs.end(),
+                                      [this](const DownloadRow& row) { return row.id == seedRequestJob; });
+        if (job == jobs.end() || job->state != DownloadState::Complete || seedingDownload(*job)) {
+            seedRequestJob = 0;
+            return;
+        }
+        // The same reason as before may be an old answer, so give the worker time to change it.
+        const bool late = now >= seedRequestDeadline;
+        if (seedingRefused(*job) && (late || job->phase != seedRequestPhase)) notice = job->phase;
+        else if (!late) return;
+        else if (queueState == DownloadQueueState::WorkerUpdate)
+            notice = "To seed downloads, open Downloads and press L3 to update the BG worker.";
+        else notice = "Could not start seeding. Check the network and try again.";
+        seedRequestJob = 0;
+    }
 
     static bool downloadMatches(const DownloadRow& job, const Game& game)
     {
@@ -724,9 +901,33 @@ struct StoreState {
         return job == jobs.end() ? -1 : static_cast<int>(job - jobs.begin());
     }
 
+    // The worker can disconnect with a confirmation open. Its own installer
+    // stays available through L3, even when the queue is read-only.
+    void dismissQueueEdits()
+    {
+        removeMenu = cancelRequest = false;
+        downloadMenu = verifyRequest = methodRequest = retryRequest = false;
+        if (methodForJob) downloadMethodPrompt = false;
+        if (installJob > 0) {
+            installPicker = installScanRequest = installSubmitRequest = installAsNew = false;
+            confirmInstallTask = -1;
+        }
+    }
+
     // Keeps the list cursors inside lists that shrank since the last frame.
     void clampSelections()
     {
+        if (!canEditQueue()) dismissQueueEdits();
+        const bool jobMethod = downloadMethodPrompt && methodForJob;
+        if (removeMenu || downloadMenu || jobMethod) {
+            // A previous removal can finish while this dialog is open.
+            const int id = removeMenu ? cancelJob : optionsJob;
+            const auto target = std::find_if(jobs.begin(), jobs.end(), [id](const DownloadRow& row) { return row.id == id; });
+            if (target == jobs.end()) {
+                removeMenu = downloadMenu = false;
+                if (jobMethod) downloadMethodPrompt = false;
+            } else jobSelected = static_cast<int>(target - jobs.begin());
+        }
         jobSelected = std::max(0, std::min(jobSelected, int(jobs.size()) - 1));
         installSelected = std::max(0, std::min(installSelected, int(packages.size()) - 1));
     }
@@ -784,6 +985,7 @@ struct StoreState {
     void action(Action a)
     {
         if (workerStarting || startWorker) return;
+        if (!canEditQueue()) dismissQueueEdits();
         dirty = true;
         notice.clear();
         if (trailerOpen) {
@@ -811,41 +1013,38 @@ struct StoreState {
             return;
         }
 
+        // The dialogs of Settings: closing one goes back to Settings.
         if (updateInstallDialog) {
             if (a == UP) updateInstallChoice = std::max(0, updateInstallChoice - 1);
             if (a == DOWN) updateInstallChoice = std::min(1, updateInstallChoice + 1);
             if (a == BACK) { updateInstallDialog = false; return; }
             if (a == CONFIRM) {
-                if (updateInstallChoice == 0) {
-                    updateInstallDialog = false;
-                    quitRequest = true; // a clean close, as Exit NULL_store does
-                } else {
-                    updateInstallDialog = false;
-                }
+                updateInstallDialog = false;
+                if (updateInstallChoice == 0) quitRequest = true; // a clean close
             }
             return;
         }
-        if (exitMenu) {
-            if (a == UP) menuChoice = std::max(0, menuChoice - 1);
-            if (a == DOWN) menuChoice = std::min(2, menuChoice + 1);
-            if (a == BACK) { exitMenu = false; return; }
-            if (a == CONFIRM) {
-                exitMenu = false;
-                if (menuChoice == 0) quitRequest = true;
-                else if (menuChoice == 1) stopAndQuitRequest = true;
-            }
-            return;
-        }
-        // The dialogs of Settings: closing one goes back to Settings.
         if (confirmWorkerRemoval) {
             if (a == UP || a == DOWN) menuChoice = 1 - menuChoice;
             if (a == BACK || a == CONFIRM) {
                 uninstallWorker = a == CONFIRM && menuChoice == 1;
-                reinstallWorker = uninstallWorker && confirmedWorkerAction != WorkerAction::Uninstall;
                 confirmWorkerRemoval = false;
                 workerMenu = !uninstallWorker;
                 const auto found = std::find(workerActions.begin(), workerActions.end(), confirmedWorkerAction);
                 menuChoice = found == workerActions.end() ? 0 : static_cast<int>(found - workerActions.begin());
+            }
+            return;
+        }
+        if (downloadMenu) {
+            if (a == UP) menuChoice = std::max(0, menuChoice - 1);
+            if (a == DOWN) menuChoice = std::min(static_cast<int>(downloadOptions.size()) - 1, menuChoice + 1);
+            if (a == BACK || a == CONFIRM) downloadMenu = false;
+            if (a == CONFIRM) {
+                switch (downloadOptions[menuChoice]) {
+                    case DownloadOption::Verify: verifyRequest = true; break;
+                    case DownloadOption::Direct: requestMethod(0); break;
+                    case DownloadOption::Debrid: requestMethod(debrid); break;
+                }
             }
             return;
         }
@@ -856,19 +1055,22 @@ struct StoreState {
             if (a == DOWN) menuChoice = std::min(last, menuChoice + 1);
             if (a == CONFIRM) {
                 if (removeMenu && menuChoice < 2) {
+                    // The queue owner publishes the result. A rejected or lost
+                    // request must leave the row available for another try.
                     cancelRequest = true;
                     removeFiles = menuChoice == 1;
-                    deletingJobs.insert(cancelJob);
-                    hideDeletedJobs();
                 } else if (workerMenu) {
                     switch (workerActions[menuChoice]) {
-                        case WorkerAction::Start:
-                        case WorkerAction::Resume: startWorker = true; break;
-                        case WorkerAction::Pause: pauseWorker = true; break;
-                        case WorkerAction::Exit: exitWorker = true; break;
+                        case WorkerAction::Start: startWorker = true; break;
+                        case WorkerAction::StartReplacement: startWorker = startReplacementWorker = true; break;
+                        case WorkerAction::Stop: stopWorker = true; break;
+                        case WorkerAction::UpdateAndStart:
+                        case WorkerAction::RepairAndStart: openWorkerInstaller(true); break;
+                        case WorkerAction::Replace:
+                        case WorkerAction::Reinstall:
+                        case WorkerAction::InstallReplacement:
                         case WorkerAction::Install: openWorkerInstaller(); break;
                         case WorkerAction::Test: probeTorrent = true; break;
-                        case WorkerAction::Reinstall:
                         case WorkerAction::Uninstall:
                             confirmedWorkerAction = workerActions[menuChoice];
                             confirmWorkerRemoval = true;
@@ -899,7 +1101,9 @@ struct StoreState {
         }
         if (sourceFilterPicker) {
             if (a == FAVORITE) {
-                toggleGrouping();
+                separateListings = !separateListings;
+                writeFile(data + "/catalog-display.txt", separateListings ? "separate" : "grouped");
+                filter();
                 return;
             }
             if (a == BACK) {
@@ -909,18 +1113,13 @@ struct StoreState {
             if (a == UP) sourceChoice = std::max(0, sourceChoice - 1);
             if (a == DOWN) sourceChoice = std::min(int(sourceSnapshot()->items.size()), sourceChoice + 1);
             if (a == CONFIRM) {
-                // Row 0 clears the ticks (all sources); any other row ticks or unticks that source.
-                const auto table = sourceSnapshot();
-                if (sourceChoice == 0) {
-                    sourceIds.clear();
-                } else if (const auto* source = table->at(sourceChoice)) {
-                    if (sourceIds.count(source->id)) sourceIds.erase(source->id);
-                    else sourceIds.insert(source->id);
+                sourceFilterPicker = false;
+                if (sourceChoice != sourceFilter) {
+                    sourceFilter = sourceChoice;
+                    selected = 0;
+                    saveSettings();
+                    filter();
                 }
-                sourceFilter = sourceIds.size() == 1 ? table->indexForId(*sourceIds.begin()) : 0;
-                selected = 0;
-                saveSettings();
-                filter();
             }
             return;
         }
@@ -962,20 +1161,12 @@ struct StoreState {
             return;
         }
         if (torrentSettings) {
-            if (a == TAB_PREV || a == TAB_NEXT) {
-                torrentPage = a == TAB_NEXT ? 1 : 0;
-                torrentSelected = torrentPage == 0 ? std::min(torrentSelected, int(TORRENT_NO_PEERS)) :
-                                                      std::max(int(TORRENT_DIRECT_STREAMS), torrentSelected);
-                return;
-            }
             if (a == BACK || a == SETTINGS) {
                 torrentSettings = false;
                 return;
             }
-            const int first = torrentPage == 0 ? TORRENT_ACTIVE : TORRENT_DIRECT_STREAMS;
-            const int last = torrentPage == 0 ? TORRENT_NO_PEERS : TORRENT_COUNT - 1;
-            if (a == UP) torrentSelected = std::max(first, torrentSelected - 1);
-            if (a == DOWN) torrentSelected = std::min(last, torrentSelected + 1);
+            if (a == UP) torrentSelected = std::max(0, torrentSelected - 1);
+            if (a == DOWN) torrentSelected = std::min(TORRENT_COUNT - 1, torrentSelected + 1);
             if (a == CONFIRM || ((a == LEFT || a == RIGHT) && torrentNumeric(torrentSelected))) {
                 if (a == CONFIRM) {
                     torrent.next(torrentSelected);
@@ -985,6 +1176,17 @@ struct StoreState {
                 if (!saveTorrentSettings(data, torrent)) {
                     notice = "Could not save the torrent settings. Check storage permissions.";
                 }
+            }
+            return;
+        }
+        if (downloadPolicyPicker) {
+            if (a == BACK) downloadPolicyPicker = false;
+            if (a == UP) downloadPolicyChoice = std::max(int(DOWNLOAD_DIRECT), downloadPolicyChoice - 1);
+            if (a == DOWN) downloadPolicyChoice = std::min(int(DOWNLOAD_ASK), downloadPolicyChoice + 1);
+            if (a == CONFIRM) {
+                downloadPolicy = downloadPolicyChoice;
+                downloadPolicyPicker = false;
+                saveSettings();
             }
             return;
         }
@@ -1009,6 +1211,10 @@ struct StoreState {
                     browseDownloadFolder("/");
                     downloadLocationPicker = true;
                     break;
+                case SETTING_DOWNLOAD_METHOD:
+                    downloadPolicyPicker = true;
+                    downloadPolicyChoice = downloadPolicy;
+                    break;
                 case SETTING_DEBRID:
                     debridPicker = true;
                     debridChoice = debrid;
@@ -1023,7 +1229,6 @@ struct StoreState {
                     break;
                 case SETTING_TORRENT:
                     torrentSettings = true;
-                    torrentPage = 0;
                     torrentSelected = 0;
                     break;
                 case SETTING_ARTWORK:
@@ -1042,75 +1247,59 @@ struct StoreState {
                         updateRequest = true;
                     }
                     break;
-                case SETTING_NAMES:
-                    namesRequest = true;
-                    break;
-                case SETTING_LANGUAGE:
-                    language = (language + 1) % (static_cast<int>(Language::Count) + 1);
-                    applyLanguage();
-                    saveSettings();
-                    break;
                 default:
                     break;
                 }
             }
             return;
         }
-        if (archiveChooser) {
-            if (a == BACK) {
-                archiveChooser = false;
-                archiveChoices.clear();
+        if (installPicker) {
+            if (confirmInstallTask >= 0) {
+                if (!canRestartInstallation() || packages[installSelected].taskId != confirmInstallTask || a == BACK) {
+                    confirmInstallTask = -1;
+                } else if (a == CONFIRM) {
+                    confirmInstallTask = -1;
+                    installAsNew = installSubmitRequest = true;
+                }
                 return;
             }
-            if (archiveChooserLoading) return;
-            const int count = int(archiveChoices.size());
-            if (a == UP && count) archiveChooserCursor = std::max(0, archiveChooserCursor - 1);
-            if (a == DOWN && count) archiveChooserCursor = std::min(count - 1, archiveChooserCursor + 1);
-            if (a == CONFIRM && count) archiveChoices[archiveChooserCursor].on = !archiveChoices[archiveChooserCursor].on;
-            if (a == FAVORITE) { // all on, or all off when all are on
-                bool anyOff = false;
-                for (const auto& choice : archiveChoices) anyOff = anyOff || !choice.on;
-                for (auto& choice : archiveChoices) choice.on = anyOff;
+            if (a == BACK) {
+                updateStopDeadline = 0;
+                startAfterWorkerUpdate = false;
+                installPicker = false;
+                return;
             }
-            // Keep the cursor row in the window of kChooserRows rows.
-            if (archiveChooserCursor < archiveChooserTop) archiveChooserTop = archiveChooserCursor;
-            if (archiveChooserCursor >= archiveChooserTop + kChooserRows) archiveChooserTop = archiveChooserCursor - kChooserRows + 1;
-            if (a == SEARCH && count) { // Triangle extracts the ticked files
-                bool any = false;
-                for (const auto& choice : archiveChoices) any = any || choice.on;
-                if (!any) {
-                    archiveChooserError = "Tick at least one file.";
-                } else {
-                    archiveChooser = false;
-                    archiveChooseRequest = true;
+            if (updateStopDeadline) return;
+            if (!packages.empty()) {
+                if (a == UP) installSelected = std::max(0, installSelected - 1);
+                if (a == DOWN) installSelected = std::min(int(packages.size()) - 1, installSelected + 1);
+                if (a == SEARCH && canRestartInstallation()) confirmInstallTask = packages[installSelected].taskId;
+                if (a == CONFIRM && !installLoading) {
+                    installAsNew = false;
+                    installSubmitRequest = true;
                 }
             }
             return;
         }
-        if (installPicker) {
+        if (downloadMethodPrompt) {
             if (a == BACK) {
-                installPicker = false;
-                return;
+                downloadMethodPrompt = false;
+                if (!methodForJob && sources.size() == 1) sourcePicker = false;
             }
-            if (a == TAB_NEXT && installJob > 0 && !installLoading && !installBatch.active && !installBatch.paused) {
-                // List the archives first; the chooser extracts only what is ticked.
-                archiveChooser = true;
-                archiveChooserLoading = true;
-                archiveListRequest = true;
-                archiveChooserJob = installJob;
-                archiveChooserCursor = archiveChooserTop = 0;
-                archiveChoices.clear();
-                archiveChooserError.clear();
-                return;
-            }
-            if (!packages.empty()) {
-                if (a == UP) installSelected = std::max(0, installSelected - 1);
-                if (a == DOWN) installSelected = std::min(int(packages.size()) - 1, installSelected + 1);
-                if (!installLoading&&installBatch.paused&&a==SEARCH)installContinueRequest=true;
-                else if (!installLoading&&!installBatch.active&&!installBatch.paused&&installJob>0&&a==SEARCH)installAllRequest=true;
-                else if (installBatch.active&&a==FAVORITE)installCancelRemainingRequest=true;
-                else if (installBatch.paused&&a==FAVORITE)installCancelRemainingRequest=true;
-                else if (a == CONFIRM && !installLoading&&!installBatch.active) installSubmitRequest = true;
+            if (a == UP) downloadMethodChoice = 0;
+            if (a == DOWN) downloadMethodChoice = 1;
+            if (a == CONFIRM) {
+                downloadMethodPrompt = false;
+                if (methodForJob && (downloadMethodChoice == 0 || debridConfigured())) {
+                    requestMethod(downloadMethodChoice == 0 ? 0 : debrid);
+                } else if (downloadMethodChoice == 0 || debridConfigured()) {
+                    enqueueProvider = downloadMethodChoice == 0 ? 0 : debrid;
+                    enqueueRequest = true;
+                } else {
+                    sourcePicker = false;
+                    settings = true;
+                    settingsSelected = debrid > 0 ? SETTING_DEBRID_KEY : SETTING_DEBRID;
+                }
             }
             return;
         }
@@ -1122,27 +1311,23 @@ struct StoreState {
             if (!sources.empty()) {
                 if (a == UP) sourceSelected = std::max(0, sourceSelected - 1);
                 if (a == DOWN) sourceSelected = std::min(int(sources.size()) - 1, sourceSelected + 1);
-                if (a == CONFIRM) enqueueRequest = true;
+                if (a == CONFIRM) chooseDownloadMethod();
             }
             return;
         }
         if (tab == TAB_DOWNLOADS) {
             if (a == MANAGE) { workerMenu = true; menuChoice = 0; return; }
-            if (a == SETTINGS) { torrentSettings = true; torrentPage = 0; torrentSelected = 0; return; } // OPTIONS: advanced settings
+            if (a == SETTINGS) { torrentSettings = true; torrentSelected = 0; return; } // OPTIONS: the torrent client
+            if (!canEditQueue() && (a == FAVORITE || a == SEARCH || a == JOB_OPTIONS)) return;
             const DownloadRow* job = jobs.empty() ? nullptr : &jobs[std::min(jobSelected, int(jobs.size()) - 1)];
-            const auto archive = job ? archiveProgress.find(job->id) : archiveProgress.end();
-            const bool extracting = archive != archiveProgress.end() &&
-                                    (archive->second.state == ArchiveState::Queued ||
-                                     archive->second.state == ArchiveState::Extracting ||
-                                     archive->second.state == ArchiveState::Paused);
-            if (extracting && a == CONFIRM) {
-                archiveRequestJob = job->id;
-                archivePauseRequest = true;
-                return;
-            }
-            if (extracting && a == FAVORITE) {
-                archiveRequestJob = job->id;
-                archiveCancelRequest = true;
+            if (a == JOB_OPTIONS) {
+                if (!job) return;
+                const int method = canChangeMethod(*job) ? downloadMethod(*job) : 0;
+                knownMethods[job->id] = {job->state, method};
+                downloadOptions = optionsFor(*job, method);
+                downloadMenu = !downloadOptions.empty();
+                optionsJob = job->id;
+                menuChoice = 0;
                 return;
             }
             if (a == SEARCH) { // Triangle installs the packages of a finished download
@@ -1154,7 +1339,6 @@ struct StoreState {
                                                                                   : defaultDownloadDir(data, installJob);
                 installSelected = 0;
                 packages.clear();
-                archiveFiles.clear();
                 installPicker = installLoading = installScanRequest = true;
                 installError.clear();
                 return;
@@ -1174,8 +1358,7 @@ struct StoreState {
                 return;
             }
             if (a == TAB_PREV || a == TAB_NEXT) {
-                tab = (tab + (a == TAB_NEXT ? 1 : 2)) % 3;
-                selected = 0;
+                tab = a == TAB_NEXT ? TAB_ALL : TAB_RECENT;
                 filter();
                 return;
             }
@@ -1199,12 +1382,10 @@ struct StoreState {
                 keyboard = false;
             } else if (detail) {
                 detail = false;
-            } else if (!query.empty() || tab != TAB_ALL) {
+            } else {
                 query.clear();
                 tab = TAB_ALL;
                 filter();
-            } else {
-                exitRequest = true; // main screen: the application opens the exit menu
             }
             return;
         }
@@ -1267,7 +1448,7 @@ struct StoreState {
             return;
         }
         if (a == TAB_PREV || a == TAB_NEXT) {
-            tab = (tab + (a == TAB_NEXT ? 1 : 2)) % 3;
+            tab = (tab + (a == TAB_NEXT ? 1 : 3)) % 4;
             selected = 0;
             filter();
             return;
@@ -1276,10 +1457,6 @@ struct StoreState {
             sort = (sort + 1) % 4;
             saveSettings();
             filter();
-            return;
-        }
-        if (a == GROUPING) {
-            toggleGrouping();
             return;
         }
         const int count = static_cast<int>(visible.size());

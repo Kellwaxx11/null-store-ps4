@@ -135,6 +135,13 @@ void UpdateCheck::run(bool install, bool announce) {
     // ID. The verified package is saved where the GoldHEN Package Installer finds it, and the
     // user installs it from there. The store does not ask the system installer to replace
     // itself: on console that request is refused for the running app (0x80020012).
+    // The checksum file comes first: a release without a SHA-256 line for its package is not installed.
+    std::string sums, expected;
+    if (!portalNetworkFetch(release.sumsUrl, sums, 64 * 1024, "") || !parseSha256Sums(sums, release.name, expected)) {
+        portalNetworkTrace("update check: SHA256SUMS.txt has no single line for %s", release.name.c_str());
+        finish("The release has no checksum for its package. Retry later.", true);
+        return;
+    }
     const std::string target = "/data/pkg/NULL_store-update.pkg", path = target + ".part";
     mkdir("/data/pkg", 0777);
     unlink((data_ + "/update/NULL_store-update.pkg").c_str()); // left by earlier builds
@@ -181,7 +188,7 @@ void UpdateCheck::run(bool install, bool announce) {
         finish("The update download stopped. Retry.", true);
         return;
     }
-    if (release.sha256 != hex) {
+    if (expected != hex) {
         unlink(path.c_str());
         finish("The update failed its SHA-256 check. Retry.", true);
         return;

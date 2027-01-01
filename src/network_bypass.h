@@ -3,34 +3,32 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
-#include <map>
 #include <string>
 #include <vector>
+
+#include "source_retry.h"
 
 // HTTP/HTTPS over the console's own sockets (src/network_bypass.cpp): follows
 // up to five redirects, reads Content-Length, chunked and read-until-close
 // bodies. Never uses libSceHttp.
 
-// GET; true for a 200 answer of at most `cap` bytes.
-bool portalSocketFetch(const std::string& url, std::string& out, size_t cap, const std::string& referer);
-// HTTP status of this thread's last portalSocketFetch; 0 = no answer.
-int portalSocketLastStatus();
-void portalSocketSetStatus(int status);
+// GET; true for a 200 answer of at most `cap` bytes. `answer` tells whether
+// asking again can help. stopped() is asked while waiting on the network.
+bool portalSocketFetch(const std::string& url, std::string& out, size_t cap, const std::string& referer,
+                       FetchAnswer& answer, const std::function<bool()>& stopped);
 
 struct PortalRequest {
     std::string method = "GET";       // GET, POST, PUT, DELETE
     std::vector<std::string> headers; // "Name: value"
     std::string body;                 // sent with POST and PUT
     std::string referer;
+    std::function<bool()> stopped;
 };
 
 // Any method. True when an answer arrived, whatever its status (an API
 // explains an error in the body, kept in `out` like any other).
 bool portalSocketRequest(const std::string& url, const PortalRequest& request, std::string& out, size_t cap,
                          int& status);
-
-// HEAD; follows redirects and returns lower-case response header names.
-bool portalSocketHead(const std::string& url, std::map<std::string, std::string>& headers, int& status);
 
 // A large GET straight to its destination, asking for the bytes from
 // `offset` on. begin(start, total) is told where the body starts (0 when the
@@ -45,5 +43,5 @@ struct PortalStream {
     std::function<bool(const unsigned char*, size_t)> write;
     std::function<bool()> stopped;
 };
-// True when the file arrived (or was already complete: a 416 answer to the range).
+// True when the response body arrived. A rejected range is reported as an error.
 bool portalSocketDownload(const std::string& url, PortalStream& stream, std::string& why);

@@ -70,7 +70,6 @@ label{display:block;font-size:.8rem;color:#9fc4b2;margin:10px 0 4px}
 input{width:100%;box-sizing:border-box;padding:12px;border-radius:8px;border:1px solid #2a5643;background:#0b1a14;color:#e8f5ee;font-size:1rem}
 button{min-height:44px;padding:10px 16px;border-radius:10px;border:0;background:#2ecc8f;color:#06231a;font-weight:600;font-size:1rem;margin-top:12px}
 button.ghost{background:#1f4436;color:#e8f5ee}
-select{width:100%;box-sizing:border-box;padding:12px;border-radius:8px;border:1px solid #2a5643;background:#0b1a14;color:#e8f5ee;font-size:1rem}
 .hint{font-size:.8rem;color:#84a898;margin-top:8px}
 #log{margin-top:12px;font-size:.85rem;white-space:pre-wrap}
 .ok{color:#5ee6a8}.bad{color:#ff8a8a}
@@ -81,7 +80,7 @@ select{width:100%;box-sizing:border-box;padding:12px;border-radius:8px;border:1p
 <h2>Your additional sources</h2><div class="card" id="list"></div>
 <div class="card">
   <label>Name</label><input id="label" placeholder="My store">
-  <label>Site address</label><input id="base" placeholder="https://games.example.org or http://yazan-minipc.local:8099">
+  <label>Site address</label><input id="base" placeholder="https://games.example.org">
   <label>Listing path for page 1</label><input id="listing" placeholder="/games/">
   <label>Listing path for later pages (optional)</label><input id="pageListing" placeholder="/games/page/{page}/">
   <label>Card element</label><input id="item" placeholder="article.card">
@@ -90,6 +89,11 @@ select{width:100%;box-sizing:border-box;padding:12px;border-radius:8px;border:1p
   <button id="test" class="ghost">Test</button>
   <button id="add">Add source</button>
   <div id="log"></div>
+</div>
+<div class="card">
+  <label>Additional sources JSON (advanced)</label>
+  <textarea id="raw" style="width:100%;height:180px;box-sizing:border-box;padding:10px;border-radius:8px;border:1px solid #2a5643;background:#0b1a14;color:#e8f5ee;font-family:ui-monospace,monospace;font-size:.85rem"></textarea>
+  <button id="save">Save additional sources</button>
 </div>
 <h2>Debrid API key</h2>
 <div class="card">

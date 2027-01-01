@@ -76,12 +76,9 @@ public:
     // x + maxWidth are not drawn. Returns the width drawn.
     float text(const std::string& text, float x, float baseline, int size, const Color& color,
                float maxWidth = 1800.0f);
-    // Word-wrapped text of at most `maxLines` lines, `size + 5` pixels apart. When text is left out,
-    // the last line ends with "...".
+    // Word-wrapped text of at most `maxLines` lines, `size + 5` pixels apart.
     void textLines(const std::string& text, float x, float baseline, int size, const Color& color, float width,
                    int maxLines);
-    // The rows textLines would draw: word wrap within `width`, at most `maxLines` rows.
-    std::vector<std::string> wrapLines(const std::string& text, int size, float width, int maxLines);
     float measureText(const std::string& text, int size);
     // Single line that ends in "..." when it does not fit `maxWidth`.
     float textFit(const std::string& text, float x, float baseline, int size, const Color& color, float maxWidth);

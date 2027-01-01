@@ -5,7 +5,7 @@
 // -----------------------------------------------------------------------------
 // The store's texts in the console's language. English is written in the
 // code and is the default; src/ui/I18n.cpp holds a row per text with its
-// Brazilian Portuguese, Spanish, Turkish, French and Italian versions.
+// Brazilian Portuguese, Spanish, Turkish, French, Italian and Hungarian versions.
 //
 // A text whose parts vary is written with {0}, {1}, {2}:
 //     trf("{0} versions", "3")              -> "3 versões"
@@ -22,7 +22,7 @@ void setLanguage(Language language);
 Language currentLanguage();
 // The console's language setting (ORBIS_SYSTEM_SERVICE_PARAM_ID_LANG).
 Language languageFromConsole(int code);
-// "en", "pt", "es", "tr", "fr", "it", "hu" (the PC preview).
+// "en", "pt", "es", "tr", "fr", "it" (the PC preview).
 Language languageFromName(const std::string& name);
 
 const char* tr(const char* english);

@@ -27,7 +27,7 @@ class Options(mse.Mse):
         env = dict(os.environ, PORTAL_TORRENT_LOG='1', PORTAL_TORRENT_OPTIONS=options)
         engine = subprocess.Popen([str(ROOT / 'build/torrent_driver'), str(meta), str(folder / 'out'), str(tracker), '0'],
                                   env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        self.addCleanup(base.reap, engine)
+        self.addCleanup(engine.kill)
         port, lines = None, []
         deadline = time.time() + 10
         while port is None and time.time() < deadline:
@@ -104,17 +104,6 @@ class Options(mse.Mse):
         port = self.start_engine(folder, meta, tracker, 'encryption=3')
         self.assertTrue(self.closed_by_engine(port, b'\x42'))  # anything but a plain handshake is a key exchange
 
-    def test_incoming_key_exchange_starting_with_0x13_is_served(self):
-        # An encrypted peer's public value starts with 0x13 about once in 256 times. That is not a plain handshake.
-        folder, meta, tracker, server, payload = self.fixture()
-        server.shutdown()
-        tracker.write_bytes(base.enc({'interval': 60, 'peers': b''}))
-        port = self.start_engine(folder, meta, tracker, '')
-        sock = socket.create_connection(('127.0.0.1', port), timeout=10)
-        self.addCleanup(sock.close)
-        sock.sendall(b'\x13' + os.urandom(95))
-        self.assertEqual(len(base.exact(sock, 96)), 96)  # the engine answers with its half of the key exchange
-
     def test_dht_can_be_turned_off(self):
         folder, meta, tracker, server, payload = self.fixture(plain_ok=True)
         result = self.run_engine(folder, meta, tracker, options='dht=0')
@@ -138,7 +127,7 @@ class Limits(unittest.TestCase):
     HAVE = 3 * 32768
 
     def setUp(self):
-        self.dir = Path(tempfile.mkdtemp())
+        self.dir = Path(tempfile.mkdtemp()).resolve()
         self.addCleanup(lambda: __import__('shutil').rmtree(self.dir, ignore_errors=True))
 
     def engine_with_partial_file(self, options):
@@ -150,7 +139,7 @@ class Limits(unittest.TestCase):
         env = dict(os.environ, PORTAL_TORRENT_LOG='1', PORTAL_TORRENT_OPTIONS=options)
         engine = subprocess.Popen([str(ROOT / 'build/torrent_driver'), str(meta), str(self.dir / 'out'), str(tracker), '0', '60000'],
                                   env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        self.addCleanup(base.reap, engine)
+        self.addCleanup(engine.kill)
         port, lines = None, []
         deadline = time.time() + 10
         while port is None and time.time() < deadline:
@@ -224,14 +213,14 @@ class Seeding(unittest.TestCase):
     """Seed when finished: the engine downloads the sample from a plain seed, then serves a second peer."""
 
     def start(self, options, stop_ms='0'):
-        self.dir = Path(tempfile.mkdtemp())
+        self.dir = Path(tempfile.mkdtemp()).resolve()
         self.addCleanup(lambda: __import__('shutil').rmtree(self.dir, ignore_errors=True))
         meta, tracker, server, self.payload = base.Transfers.setup_transfer(self, self.dir)
         self.ihash = server.ihash
         env = dict(os.environ, PORTAL_TORRENT_LOG='1', PORTAL_TORRENT_OPTIONS=options)
         self.engine = subprocess.Popen([str(ROOT / 'build/torrent_driver'), str(meta), str(self.dir / 'out'), str(tracker), '0', stop_ms],
                                        env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        self.addCleanup(base.reap, self.engine)
+        self.addCleanup(self.engine.kill)
         self.lines, self.port, self.seeding = [], None, threading.Event()
         listening = threading.Event()
 
@@ -332,10 +321,10 @@ class GivingUp(unittest.TestCase):
     """No peer is ever found: after the configured wait the engine reports 2 (retry later), not a failure."""
 
     def test_no_peers_found_returns_two_after_the_configured_wait(self):
-        meta, tracker, server, _payload = base.Transfers.setup_transfer(self, Path(tempfile.mkdtemp()))
+        meta, tracker, server, _payload = base.Transfers.setup_transfer(self, Path(tempfile.mkdtemp()).resolve())
         self.addCleanup(server.shutdown)
         tracker.write_bytes(base.enc({'interval': 60, 'peers': b''}))
-        folder = Path(tempfile.mkdtemp())
+        folder = Path(tempfile.mkdtemp()).resolve()
         self.addCleanup(lambda: __import__('shutil').rmtree(folder, ignore_errors=True))
         env = dict(os.environ, PORTAL_TORRENT_OPTIONS='dht=0,no_peers=1')
         started = time.time()

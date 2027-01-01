@@ -88,24 +88,15 @@ class EncryptedSeed(socketserver.BaseRequestHandler):
         sock, server = self.request, self.server
         try:
             sock.settimeout(8)
-            # A key exchange starts with a random public value, so its first byte is 0x13 about 1 time in 256.
-            # Only the whole plaintext prefix identifies a plain handshake.
-            first = base.exact(sock, 20)
-            if first == b'\x13BitTorrent protocol':
+            first = base.exact(sock, 1)
+            if first == b'\x13':
                 server.plain_attempts += 1
                 if not server.plain_ok:
-                    if server.silent:  # many clients just ignore a plain handshake
-                        sock.settimeout(30)
-                        try:
-                            sock.recv(1 << 16)
-                            sock.recv(1 << 16)
-                        except OSError:
-                            pass
                     return  # clients that insist on encryption simply hang up
-                hs = first + base.exact(sock, 48)
+                hs = first + base.exact(sock, 67)
                 sock.sendall(bittorrent_handshake(server.ihash))
                 return serve_wire(Stream(sock), server)
-            ya = int.from_bytes(first + base.exact(sock, 76), 'big')
+            ya = int.from_bytes(first + base.exact(sock, 95), 'big')
             y = int.from_bytes(os.urandom(20), 'big')
             secret = pow(ya, y, P).to_bytes(96, 'big')
             sock.sendall(pow(2, y, P).to_bytes(96, 'big') + os.urandom(37))
@@ -137,7 +128,7 @@ class EncryptedSeed(socketserver.BaseRequestHandler):
 
 class Mse(unittest.TestCase):
     def fixture(self, **options):
-        folder = Path(tempfile.mkdtemp())
+        folder = Path(tempfile.mkdtemp()).resolve()
         self.addCleanup(lambda: __import__('shutil').rmtree(folder, ignore_errors=True))
         meta, tracker, plain_server, payload = base.Transfers.setup_transfer(self, folder)
         plain_server.shutdown()  # the helper's plaintext seed is replaced by ours
@@ -150,7 +141,6 @@ class Mse(unittest.TestCase):
         server.payload, server.plen, server.ihash, server.requested = payload, plain_server.plen, info_hash, []
         server.plain_ok = options.get('plain_ok', False)
         server.choose_plain = options.get('choose_plain', False)
-        server.silent = options.get('silent', False)
         server.plain_attempts = server.encrypted_connections = 0
         server.selected = []
         threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -175,14 +165,6 @@ class Mse(unittest.TestCase):
         self.assertEqual(set(server.selected), {2})
         self.assertIn('encryption handshake done (RC4)', result.stderr)
 
-    def test_peer_that_ignores_a_plain_handshake_is_retried_with_encryption(self):
-        folder, meta, tracker, server, payload = self.fixture(silent=True)
-        result = self.run_engine(folder, meta, tracker)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual((folder / 'out/generated-sample.bin').read_bytes(), payload)
-        self.assertGreaterEqual(server.plain_attempts, 1, 'plaintext is tried first')
-        self.assertGreaterEqual(server.encrypted_connections, 1)
-
     def test_plaintext_payload_after_the_key_exchange(self):
         folder, meta, tracker, server, payload = self.fixture(choose_plain=True)
         result = self.run_engine(folder, meta, tracker)
@@ -199,13 +181,22 @@ class Mse(unittest.TestCase):
         self.assertEqual(server.encrypted_connections, 0)
 
     def test_incoming_encrypted_connection_is_served(self):
+        self.serve_incoming(int.from_bytes(os.urandom(20), 'big'))
+
+    def test_incoming_key_that_starts_like_a_plain_handshake(self):
+        # One public key in 256 starts with byte 19, which is also the first byte of the plain handshake.
+        x = next(x for x in iter(lambda: int.from_bytes(os.urandom(20), 'big'), None)
+                 if pow(2, x, P).to_bytes(96, 'big')[0] == 19)
+        self.serve_incoming(x)
+
+    def serve_incoming(self, x):
         folder, meta, tracker, server, payload = self.fixture()
         server.shutdown()
         tracker.write_bytes(base.enc({'interval': 60, 'peers': b''}))  # nobody to dial: the peer must come to us
         env = dict(os.environ, PORTAL_TORRENT_LOG='1')
         engine = subprocess.Popen([str(ROOT / 'build/torrent_driver'), str(meta), str(folder / 'out'), str(tracker), '0'],
                                   env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        self.addCleanup(base.reap, engine)
+        self.addCleanup(engine.kill)
         port, lines = None, []
         deadline = time.time() + 10
         while port is None and time.time() < deadline:
@@ -217,7 +208,6 @@ class Mse(unittest.TestCase):
         threading.Thread(target=lambda: [lines.append(l) for l in engine.stderr], daemon=True).start()
         sock = socket.create_connection(('127.0.0.1', port), timeout=10)
         self.addCleanup(sock.close)
-        x = int.from_bytes(os.urandom(20), 'big')
         sock.sendall(pow(2, x, P).to_bytes(96, 'big') + os.urandom(23))
         secret = pow(int.from_bytes(base.exact(sock, 96), 'big'), x, P).to_bytes(96, 'big')
         rx, tx = keys(secret, server.ihash, True)

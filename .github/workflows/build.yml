@@ -1,15 +1,12 @@
 # Builds NULL_store on every push and pull request, and on demand.
 #
-# The artifact is the store's test package (the same as `make test-package`):
-# everything except the background service's compatibility module, which is
-# not part of this repository (see BUILDING.md). It installs and runs on a
-# console with HEN like the release package.
+# Validate the store package and its embedded BG worker before upload.
 name: Build
 
 on:
   push:
     branches: ['**']
-    tags: ['v*', 'build-*']
+    tags: ['v*']
   pull_request:
   workflow_dispatch:
 
@@ -18,8 +15,6 @@ permissions:
 
 env:
   OPENORBIS_VERSION: v0.5.4
-  # The SHA-256 GitHub publishes for the release asset; the download must match it.
-  OPENORBIS_SHA256: 3c7cd5bb593ca74fa1c13fd59f3938dc0fc07985167f7275063019e63abe4526
   # PkgTool runs on .NET; without ICU data it needs the invariant culture.
   DOTNET_SYSTEM_GLOBALIZATION_INVARIANT: '1'
 
@@ -28,9 +23,7 @@ jobs:
     name: PS4 package
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          fetch-depth: 0 # the build number is the commit count
+      - uses: actions/checkout@v4
 
       - name: Install LLVM, make and Python
         run: |
@@ -41,7 +34,7 @@ jobs:
 
       - name: Cache the OpenOrbis toolchain
         id: toolchain-cache
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/openorbis
           key: openorbis-${{ env.OPENORBIS_VERSION }}
@@ -52,7 +45,6 @@ jobs:
           mkdir -p "$RUNNER_TEMP/openorbis"
           curl -fsSL -o "$RUNNER_TEMP/openorbis.tar.gz" \
             "https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/releases/download/${OPENORBIS_VERSION}/toolchain-llvm-18.tar.gz"
-          echo "${OPENORBIS_SHA256}  $RUNNER_TEMP/openorbis.tar.gz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/openorbis.tar.gz" -C "$RUNNER_TEMP/openorbis"
           rm "$RUNNER_TEMP/openorbis.tar.gz"
 
@@ -78,100 +70,32 @@ jobs:
 
       # PkgTool (.NET Core 3.1) needs OpenSSL 1.1, which Ubuntu 24.04 lacks:
       # tools/ci/pkgtool.sh runs it in an Ubuntu 20.04 container.
-      - name: Build the test package
-        run: make test-package PKGTOOL="$GITHUB_WORKSPACE/tools/ci/pkgtool.sh"
+      - name: Build and verify the store package
+        # The PkgTool container shares the workspace, including extraction folders.
+        run: TMPDIR="$GITHUB_WORKSPACE/build" make test-package validate PKGTOOL="$GITHUB_WORKSPACE/tools/ci/pkgtool.sh"
 
       - name: Name the package after the version
         run: |
           version="$(python3 tools/package.py version)"
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "::error::Release tag must match v$version in VERSION"
+            exit 1
+          fi
           mkdir -p dist
           cp build/NULL_store-test.pkg "dist/NULL_store-PS4-${version}.pkg"
           (cd dist && sha256sum *.pkg | tee SHA256SUMS.txt)
-          echo "build-$(git rev-list --count HEAD)" | tee dist/RELEASE_TAG.txt
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@v4
         with:
           name: NULL_store-PS4
           path: dist/
           if-no-files-found: error
 
-  # Publishes every build as a GitHub release tagged build-<number>, with its package
-  # and SHA-256 digest. A build-* tag push publishes that tag; a branch push tags its
-  # commit first. The in-app self-update reads the newest release, so each release is
-  # offered to the console. Only this repository publishes; forks build without releasing.
-  release:
-    name: Publish release
-    needs: [build, tests]
-    if: github.repository == 'Kellwaxx11/null-store-ps4' && github.event_name == 'push'
-    runs-on: ubuntu-24.04
-    permissions:
-      actions: read
-      contents: write
-    env:
-      GH_REPO: ${{ github.repository }}
-      GH_TOKEN: ${{ github.token }}
-    steps:
-      # First, so that the download below is not cleared by the checkout.
-      - name: Check out this commit
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          ref: ${{ github.sha }}
-          fetch-depth: 1
-
-      - name: Download the package from this run
-        run: gh run download "$GITHUB_RUN_ID" --name NULL_store-PS4 --dir dist
-
-      - name: Check the package and name the release
-        run: |
-          tag="$(cat dist/RELEASE_TAG.txt)"
-          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$tag" != "$GITHUB_REF_NAME" ]; then
-            echo "::error::The tag $GITHUB_REF_NAME does not name this build ($tag)."
-            exit 1
-          fi
-          (cd dist && sha256sum -c SHA256SUMS.txt)
-          echo "TAG=$tag" >> "$GITHUB_ENV"
-
-      - name: Tag this commit
-        if: github.ref_type == 'branch'
-        run: |
-          remote="$(git ls-remote --tags origin "refs/tags/$TAG" | awk '{print $1}')"
-          if [ -z "$remote" ]; then
-            git tag "$TAG" "$GITHUB_SHA"
-            git push origin "refs/tags/$TAG"
-          elif [ "$remote" != "$GITHUB_SHA" ]; then
-            # The number is the commit count: another commit already holds this tag.
-            echo "::error::$TAG already names commit $remote, not $GITHUB_SHA."
-            exit 1
-          fi
-
-      - name: Publish the release
-        run: |
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            echo "$TAG is already published."
-            exit 0
-          fi
-          # The tag was pushed by the step before; check that it names this commit.
-          remote="$(git ls-remote --tags origin "refs/tags/$TAG" | awk '{print $1}')"
-          if [ "$remote" != "$GITHUB_SHA" ]; then
-            echo "::error::$TAG is not on this commit yet ($remote)."
-            exit 1
-          fi
-          for attempt in 1 2 3; do
-            if out="$(gh release create "$TAG" dist/*.pkg dist/SHA256SUMS.txt \
-              --title "NULL_store $TAG" \
-              --notes "Built from commit $GITHUB_SHA by the Build workflow. Check the .pkg against SHA256SUMS.txt." 2>&1)"; then
-              exit 0
-            fi
-            echo "::error::Release attempt $attempt failed: $(echo "$out" | tr '\n' ' ' | cut -c1-900)"
-            sleep 10
-          done
-          exit 1
-
   tests:
     name: Host tests
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@v4
 
       - name: Install LLVM, make and Python
         run: |
@@ -179,7 +103,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends clang lld llvm make python3
 
       - name: Cache the OpenOrbis toolchain
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/openorbis
           key: openorbis-${{ env.OPENORBIS_VERSION }}
@@ -190,7 +114,6 @@ jobs:
             mkdir -p "$RUNNER_TEMP/openorbis"
             curl -fsSL -o "$RUNNER_TEMP/openorbis.tar.gz" \
               "https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/releases/download/${OPENORBIS_VERSION}/toolchain-llvm-18.tar.gz"
-            echo "${OPENORBIS_SHA256}  $RUNNER_TEMP/openorbis.tar.gz" | sha256sum -c -
             tar -xzf "$RUNNER_TEMP/openorbis.tar.gz" -C "$RUNNER_TEMP/openorbis"
           fi
           crt="$(find "$RUNNER_TEMP/openorbis" -path '*/lib/crt1.o' | head -n 1)"

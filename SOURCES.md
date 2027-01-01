@@ -1,6 +1,6 @@
 # Sources
 
-PS4 Torrent, GameTorrent, Love Games, BitSearch, The Pirate Bay, Torrents-CSV, BTDigg and BT4G are included. BTDigg and BT4G are DHT search engines: they list what the DHT has seen and know no seeder counts. BitSearch, The Pirate Bay and Torrents-CSV are public torrent indexes: the store reads their PS4 search results and downloads by magnet link. The Pirate Bay has no PS4 category, so its list is short (the "ps4" search in the PlayStation category). Torrents-CSV is an open torrent database: the store reads up to 20 pages of its "ps4" search, and releases with the same name share one card. Their PS4 listings refresh automatically. Use the phone setup to add more sites with their own listing and download rules.
+PS4 Torrent, GameTorrent and Love Games are included. Their PS4 listings refresh automatically. Use the phone setup to add more sites with their own listing and download rules.
 
 ## Installing a source list
 
@@ -13,7 +13,7 @@ the page parses, then **Add source**. The running store picks up the new source 
 `NULL_store/sources.json` on the stick, insert it, and start NULL_store. The app copies it
 on first run, when it has no list of its own.
 
-The phone page writes the same file, so both routes mix freely. This file stores your additional sources. Clearing it returns the store to the eight included sources.
+The phone page writes the same file, so both routes mix freely. This file stores your additional sources. Clearing it returns the store to the three included sources.
 
 ## Format
 
@@ -24,7 +24,7 @@ The phone page writes the same file, so both routes mix freely. This file stores
     {
       "id": "example",
       "label": "Example Store",
-      "base": "http://yazan-minipc.local:8099",
+      "base": "https://games.example.org",
       "listing": "/games/",
       "pageListing": "/games/page/{page}/",
       "maxPages": 20,
@@ -47,7 +47,7 @@ The phone page writes the same file, so both routes mix freely. This file stores
 |---|---|
 | `id` | Short slug. Names the cache file, so keep it stable. |
 | `label` | Name shown in the console UI. |
-| `base` | Site origin. Use HTTPS, or HTTP for a private IPv4 address or a `.local` hostname. A port is allowed. |
+| `base` | Site origin. Must be `https://`. A port is allowed. |
 | `listing` | Path of listing page 1, resolved against `base`. |
 | `pageListing` | Path template for later pages; `{page}` is replaced. Omit it for single-page sources. |
 | `maxPages` | Hard stop, default 20. The scan also stops at the first empty page. |
@@ -71,9 +71,8 @@ descendant or pseudo selectors.
 - Responses are not decompressed, so a server that ignores `Accept-Encoding: identity`
   cannot be parsed.
 - Redirects are followed up to six hops.
-- Plain HTTP sources are accepted only for private IPv4 addresses and `.local` hostnames. Use the host computer's LAN name or IP, not `localhost` (that would point back to the PS4).
 - A game id is derived from its page URL, so it survives restarts and reordering.
-- Downloads need a `.torrent` file or a `magnet:` link with a BitTorrent v1 hash (`xt=urn:btih:`, hex or base32). For a magnet, the store fetches the torrent details from peers (BEP 9) before the transfer starts, so the link needs a reachable tracker or DHT peers.
+- Downloads need a `.torrent` file. Magnet links are not supported.
 
 ## Checking a source
 
@@ -81,7 +80,7 @@ Press **Test** on the phone page: it fetches page 1 and reports how many cards m
 a wrong selector shows up as `0 games found` before you save anything.
 
 On the console, choose **Settings → Refresh catalogue** and watch the status line. `0 updated / 0 cached / 1 failed` with an empty
-library means the page was fetched but no card matched `shape.item`, or the URL did not
-match the source host and allowed scheme. A working source reports `1 updated` and fills the grid.
+library means the page was fetched but no card matched `shape.item`, or the URL was not
+`https://` on that host. A working source reports `1 updated` and fills the grid.
 
 Only add sources you are allowed to use, and respect each site's terms.

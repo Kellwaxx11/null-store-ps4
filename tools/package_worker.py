@@ -8,6 +8,7 @@ import package as builder
 
 root = builder.ROOT
 tool = Path(os.environ['PKGTOOL']).resolve()
+probe = os.environ.get('WORKER_MODE') == 'probe'
 with tempfile.TemporaryDirectory(dir=root / 'build') as scratch:
     stage = Path(scratch)
     for source, destination in [
@@ -26,10 +27,9 @@ with tempfile.TemporaryDirectory(dir=root / 'build') as scratch:
         shutil.copyfile(root / source, target)
     builder.ROOT = stage
     builder.CID = 'IV0000-NULL00003_00-NULLSTOREWORKER0'
-    # gdd, as the rooted service: the worker must be able to bind its local listener, which the
-    # gde (ordinary app) category refused with EACCES on console. Removal goes through the
-    # Downloads menu (sceAppInstUtilAppUnInstall), not Settings > Applications.
-    # Changing this changes the worker build ID, so the old install is replaced.
-    builder.sfo(title='NULL_store Download Worker (manage in Downloads)', title_id='NULL00003', category='gdd')
+    title = 'NULL_store Worker Heartbeat Probe' if probe else 'NULL_store Download Worker (manage in Downloads)'
+    builder.sfo(title=title, title_id='NULL00003', category='gdd',
+                worker_build=(stage / 'assets/service/build-id.txt').read_text().strip(),
+                app_version='01.04' if probe else '01.07')
     builder.gp4()
     builder.build_package(stage / 'pkg.gp4', root / 'build', tool)

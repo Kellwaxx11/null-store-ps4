@@ -7,7 +7,6 @@
 #include "network_ps4.h"
 #include "providers.h"
 #include "sources.h"
-#include "json_lite.h"
 
 namespace ns {
 
@@ -17,29 +16,6 @@ namespace {
 bool fetchPage(const std::string& url, std::string& out)
 {
     return sourceURL(url) && portalNetworkFetch(url, out, 4 * 1024 * 1024, "");
-}
-
-std::string sourceStatusURL(const SourceTable& sources, int source)
-{
-    const std::string listing = sources.listingURL(source, 1);
-    const size_t scheme = listing.find("://");
-    if (scheme == std::string::npos) return "";
-    const size_t path = listing.find('/', scheme + 3);
-    const std::string origin = path == std::string::npos ? listing : listing.substr(0, path);
-    return origin + "/status/";
-}
-
-bool bridgeNeedsCookieUpdate(const SourceTable& sources, int source)
-{
-    const std::string statusURL = sourceStatusURL(sources, source);
-    std::string response;
-    if (statusURL.empty() || !fetchPage(statusURL, response)) return false;
-    const json::Value status = json::parse(response);
-    const json::Value& providers = status["sources"];
-    for (const json::Value& provider : providers.items) {
-        if (provider["auth_required"].truthy()) return true;
-    }
-    return false;
 }
 
 } // namespace
@@ -146,7 +122,6 @@ void CatalogRefresh::run()
     const auto sources = sourceSnapshot();
     std::vector<Game> next = mergedCatalog(data_ + "/catalog.tsv", *sources, "/app0/assets/catalog.tsv");
     int updated = 0, cached = 0, unavailable = 0;
-    bool cookieWarning = false;
     pthread_mutex_lock(&lock_);
     const int chosen = source_;
     const bool force = forced_;
@@ -163,21 +138,16 @@ void CatalogRefresh::run()
         if (!sources->at(source)->enabled || (chosen && source != chosen)) {
             continue;
         }
-        if (sources->at(source)->kind == SourceKind::Custom && bridgeNeedsCookieUpdate(*sources, source)) {
-            cookieWarning = true;
-        }
         if (!force && providerCacheFresh(data_, source, time(nullptr), *sources)) {
             cached++;
             continue;
         }
         const auto& provider = *sources->at(source);
-        const bool builtIn = provider.kind != SourceKind::Custom && provider.kind != SourceKind::Listed && provider.kind != SourceKind::Api &&
-                             provider.kind != SourceKind::Rss;
+        const bool builtIn = provider.kind != SourceKind::Custom;
         int pages = builtIn ? 1 : provider.maxPages;
         bool ok = true;
         std::vector<Game> part;
-        std::set<int> ids;
-        std::string cursor;
+        std::set<int> ids, excluded;
         std::unordered_map<int, const Game*> old;
         for (const auto& game : next) old.emplace(game.id, &game);
         const bool needsPreview = std::none_of(next.begin(), next.end(),
@@ -187,29 +157,18 @@ void CatalogRefresh::run()
             setStatus(std::string("Refreshing ") + sources->label(source) + " " + std::to_string(page) + "/" +
                       std::to_string(pages));
             std::string html;
-            auto url = sources->listingURL(source, page);
+            const auto url = sources->listingURL(source, page);
             if (url.empty()) break;
-            // Cursor-paged sources name the next page in the previous answer.
-            const size_t slot = url.find("{cursor}");
-            if (slot != std::string::npos) {
-                if (cursor.empty()) break;
-                url.replace(slot, 8, cursor);
-            }
             if (!fetchPage(url, html)) {
                 ok = false;
                 break;
             }
-            std::vector<Game> cards = parseListingWith(*sources, html, source);
-            cursor = provider.kind == SourceKind::Api ? apiNextCursor(html) : "";
-            if (cards.empty()) {
-                // One search without results does not end the others.
-                if (!provider.queries.empty()) {
-                    sceKernelUsleep(provider.pageDelayMs * 1000);
-                    continue;
-                }
-                // A site that stops at once (a CAPTCHA page with status 200)
-                // has not been read: no time stamp, so the next start retries.
-                if (builtIn || (provider.index && page <= 2 && pages > 2)) ok = false;
+            // A whole page of guides is still a valid page. Keep walking until
+            // the source runs out of new posts, including skipped ones.
+            const size_t skippedBefore = excluded.size();
+            std::vector<Game> cards = parseListingWith(*sources, html, source, &excluded);
+            if (cards.empty() && excluded.size() == skippedBefore) {
+                if (builtIn) ok = false;
                 break;
             }
             if (builtIn) pages = std::max(pages, builtInLastPage(html, provider.kind));
@@ -220,19 +179,10 @@ void CatalogRefresh::run()
                 }
                 // Keep what an earlier refresh knew and this listing omits.
                 const auto found = old.find(game.id);
-                if (found != old.end() && found->second->url == game.url) {
+                if (found != old.end()) {
                     if (game.image.empty()) game.image = found->second->image;
                     if (game.year.empty()) game.year = found->second->year;
                     if (game.size.empty()) game.size = found->second->size;
-                    if (game.version.empty()) game.version = found->second->version;
-                    if (game.region.empty()) game.region = found->second->region;
-                    if (game.languages.empty()) game.languages = found->second->languages;
-                    if (game.edition.empty()) game.edition = found->second->edition;
-                    if (game.platform.empty()) game.platform = found->second->platform;
-                    if (game.titleId.empty()) game.titleId = found->second->titleId;
-                    if (game.flags.empty()) game.flags = found->second->flags;
-                    if (game.notes.empty()) game.notes = found->second->notes;
-                    if (game.extra.empty()) game.extra = found->second->extra;
                 }
                 part.push_back(game);
             }
@@ -241,14 +191,8 @@ void CatalogRefresh::run()
                 preview.insert(preview.end(), part.begin(), part.end());
                 publish(preview, false);
             }
-            if (ids.size() == previousCount && provider.queries.empty()) {
-                if (provider.index && page <= 2 && pages > 2) ok = false;
-                break;
-            }
-            if (page < pages) sceKernelUsleep(provider.pageDelayMs * 1000);
-        }
-        if (sources->at(source)->kind == SourceKind::Custom && bridgeNeedsCookieUpdate(*sources, source)) {
-            cookieWarning = true;
+            if (ids.size() == previousCount && excluded.size() == skippedBefore) break;
+            sceKernelUsleep(350000);
         }
         if (interrupted_ || sources != sourceSnapshot()) return;
         if (part.empty()) {
@@ -257,7 +201,7 @@ void CatalogRefresh::run()
         }
         // Retain previous listings if the source stopped early or its pagination changed.
         for (const auto& game : next)
-            if (part.size() < 3000 && sources->owns(source, game.url) && ids.insert(game.id).second) part.push_back(game);
+            if (sources->owns(source, game.url) && !excluded.count(game.id) && ids.insert(game.id).second) part.push_back(game);
         const bool saved = saveProviderCache(data_, source, part, ok, time(nullptr), *sources);
         if (ok && saved) ++updated;
         else ++unavailable;
@@ -269,12 +213,8 @@ void CatalogRefresh::run()
     }
 
     if (interrupted_ || sources != sourceSnapshot()) return;
-    if (cookieWarning) {
-        setStatus("RuTracker cookies need updating. Open the bridge page on your PC or phone.");
-    } else {
-        setStatus(std::to_string(updated) + " updated / " + std::to_string(cached) + " cached / " +
-                  std::to_string(unavailable) + " unavailable | Saved catalogues retained");
-    }
+    setStatus(std::to_string(updated) + " updated / " + std::to_string(cached) + " cached / " +
+              std::to_string(unavailable) + " unavailable | Saved catalogues retained");
 }
 
 } // namespace ns

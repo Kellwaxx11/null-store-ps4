@@ -54,7 +54,8 @@ private:
 
     // Download queue
     void drawDownloads(StoreState& s);
-    void drawJob(const DownloadRow& job, const std::string& title, const Rect& rect, bool focused);
+    void drawJob(const DownloadRow& job, const std::string& title, const Rect& rect, bool focused,
+                 DownloadQueueState queueState);
 
     // Dialogs
     Rect dialog(float width, float height, const std::string& title);
@@ -69,10 +70,12 @@ private:
     void drawTorrentSettings(const StoreState& s);
     void drawLocationPicker(const StoreState& s);
     void drawSourceFilterPicker(const StoreState& s);
-    void drawArchiveChooser(const StoreState& s);
     void drawSortPicker(const StoreState& s);
     void drawNotice(StoreState& s);
     void drawDebridPicker(const StoreState& s);
+    void drawDownloadMethod(const StoreState& s);
+    void drawDownloadOptions(const StoreState& s);
+    std::string jobTitle(const StoreState& s);
 
     float textFitRight(const std::string& text, float right, float baseline, int size, const Color& color,
                        float maxWidth);

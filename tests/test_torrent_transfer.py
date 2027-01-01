@@ -40,16 +40,6 @@ class Peer(socketserver.BaseRequestHandler):
 class Server(socketserver.ThreadingTCPServer):
     allow_reuse_address=True;daemon_threads=True
     def handle_error(self,*a):pass
-def reap(proc):
-    """Cleanup for a started engine: stop it, wait for it and close the pipes it left open."""
-    if proc.poll() is None:
-        proc.kill()
-    proc.wait(timeout=10)
-    for pipe in (proc.stdout, proc.stderr):
-        if pipe:
-            pipe.close()
-
-
 class Transfers(unittest.TestCase):
     def setup_transfer(self,folder,multi=False,udp=False,corrupt=False,dht=False):
         payload=bytes((i*17+i//11)%256 for i in range(100123));plen=32768
@@ -97,7 +87,10 @@ class Transfers(unittest.TestCase):
             self.assertEqual((p/'out/generated-sample/one.bin').read_bytes()+(p/'out/generated-sample/nested/two.bin').read_bytes(),payload)
     def test_pause_resume_and_completed_recheck(self):
         with tempfile.TemporaryDirectory() as d:
-            p=Path(d).resolve();meta,tr,server,payload=self.setup_transfer(p);r=self.run_engine(meta,p/'out',tr,32768);self.assertEqual(r.returncode,2,r.stdout+r.stderr)
+            p=Path(d).resolve();meta,tr,server,payload=self.setup_transfer(p)
+            # Leave time for the pause callback before the local seed sends every block.
+            server.block_delay=.075
+            r=self.run_engine(meta,p/'out',tr,32768);self.assertEqual(r.returncode,2,r.stdout+r.stderr)
             saved=(p/'out/generated-sample.bin').read_bytes()
             # Pieces already complete when the pause arrives are verified and kept too, so more than one piece may be on disk.
             self.assertEqual(saved[:32768],payload[:32768]);self.assertGreaterEqual(len(saved),32768);self.assertLess(len(saved),len(payload));server.requested.clear()
@@ -111,7 +104,7 @@ class Transfers(unittest.TestCase):
             p=Path(d).resolve();meta,tr,server,payload=self.setup_transfer(p,dht=True);r=self.run_engine(meta,p/'out',tr);self.assertEqual(r.returncode,0,r.stdout+r.stderr);self.assertEqual((p/'out/generated-sample.bin').read_bytes(),payload)
     def test_app_kill_reopen_automatically_resumes(self):
         with tempfile.TemporaryDirectory() as d:
-            p=Path(d).resolve();meta,tr,server,payload=self.setup_transfer(p);server.block_delay=.025
+            p=Path(d).resolve();meta,tr,server,payload=self.setup_transfer(p);server.block_delay=.075 # leaves time to save the first piece
             command=[str(ROOT/'build/queue_driver'),str(p/'app-data'),str(meta),str(tr)]
             crashed=subprocess.run(command+['crash'],capture_output=True,text=True,timeout=25);self.assertEqual(crashed.returncode,0,crashed.stdout+crashed.stderr)
             partial=p/'app-data/downloads/1/generated-sample.bin';self.assertTrue(partial.exists());self.assertGreaterEqual(partial.stat().st_size,32768);self.assertLess(partial.stat().st_size,len(payload));server.requested.clear()

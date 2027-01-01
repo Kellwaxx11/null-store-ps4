@@ -156,7 +156,8 @@ inline int builtInLastPage(const std::string& html, SourceKind kind) {
     return last;
 }
 
-inline std::vector<Game> parseBuiltInListing(const SourceTable& table, const std::string& html, int index) {
+inline std::vector<Game> parseBuiltInListing(const SourceTable& table, const std::string& html, int index,
+                                            std::set<int>* excluded = nullptr) {
     const auto& source = *table.at(index);
     const bool ps4 = source.kind == SourceKind::PS4Torrent;
     const bool love = source.kind == SourceKind::LoveGames;
@@ -212,260 +213,23 @@ inline std::vector<Game> parseBuiltInListing(const SourceTable& table, const std
         } else {
             game.year = elementText(block, ".year").substr(0, 4);
         }
-        games.push_back(std::move(game));
-    }
-    return games;
-}
-
-// --- JSON index (SourceKind::Api) -------------------------------------------
-// Two answer shapes are known:
-//  - a plain array of rows {"id":"1","name":"...","info_hash":"<40 hex>","size":"123"};
-//    one row is also available alone at /t.php?id=<id> (The Pirate Bay).
-//  - {"torrents":[{"infohash":"<40 hex>","name":"...","size_bytes":123}],"next":456};
-//    there is no address for one row, so a game is found again by its name
-//    (Torrents-CSV).
-// Numbers arrive as strings from some endpoints and as numbers from others.
-
-inline std::string apiField(const JValue& row, const char* key) {
-    const JValue* v = row.get(key);
-    if (!v) return "";
-    if (v->type == JValue::String) return v->text;
-    if (v->type != JValue::Number || v->number < 0) return "";
-    char text[32];
-    snprintf(text, sizeof text, "%.0f", v->number);
-    return text;
-}
-
-inline bool apiInfoHash(const std::string& hash) {
-    if (hash.size() != 40) return false;
-    bool any = false;
-    for (char c : hash) {
-        if (!isxdigit((unsigned char)c)) return false;
-        if (c != '0') any = true;
-    }
-    return any;  // the "no results" row carries an all-zero hash
-}
-
-inline std::string apiSizeText(const std::string& bytes) {
-    const double n = strtod(bytes.c_str(), nullptr);
-    char text[32];
-    if (n >= 1024.0 * 1024 * 1024) snprintf(text, sizeof text, "%.2f GB", n / (1024.0 * 1024 * 1024));
-    else if (n >= 1024.0 * 1024) snprintf(text, sizeof text, "%.1f MB", n / (1024.0 * 1024));
-    else return "";
-    return text;
-}
-
-inline std::string apiEncode(const std::string& raw) {
-    std::string out;
-    char hex[4];
-    for (unsigned char c : raw) {
-        if (isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~') out += (char)c;
-        else { snprintf(hex, sizeof hex, "%%%02X", c); out += hex; }
-    }
-    return out;
-}
-
-inline std::string apiMagnet(const std::string& hash, const std::string& name) {
-    static const char* trackers[] = {
-        "udp://tracker.opentrackr.org:1337/announce", "udp://open.stealth.si:80/announce",
-        "udp://tracker.torrent.eu.org:451/announce", "udp://open.tracker.cl:1337/announce"};
-    std::string url = "magnet:?xt=urn:btih:" + hash;
-    if (!name.empty()) url += "&dn=" + apiEncode(name.substr(0, 200));
-    for (const char* tracker : trackers) url += "&tr=" + apiEncode(tracker);
-    return url;
-}
-
-inline std::string apiRowHash(const JValue& row) {
-    const std::string hash = apiField(row, "info_hash");
-    return hash.empty() ? apiField(row, "infohash") : hash;
-}
-
-inline std::string apiRowSize(const JValue& row) {
-    const std::string size = apiField(row, "size");
-    return size.empty() ? apiField(row, "size_bytes") : size;
-}
-
-// Cursor of the next result page, or "" on the last page.
-inline std::string apiNextCursor(const std::string& text) {
-    JValue root;
-    if (!jsonParse(text, root) || root.type != JValue::Object) return "";
-    const std::string next = apiField(root, "next");
-    return next.find_first_not_of("0123456789") == std::string::npos ? next : "";
-}
-
-inline std::string apiGameURL(const Source& source, const std::string& id) {
-    return trimmedOrigin(source.base) + "/t.php?id=" + id;
-}
-
-inline std::vector<Game> parseApiListing(const Source& source, const std::string& text) {
-    std::vector<Game> games;
-    JValue root;
-    if (!jsonParse(text, root)) return games;
-    const bool byName = root.type == JValue::Object;
-    const JValue* rows = byName ? root.list("torrents") : root.type == JValue::Array ? &root : 0;
-    if (!rows) return games;
-    std::set<std::string> seen;
-    for (const JValue& row : rows->items) {
-        if (row.type != JValue::Object) continue;
-        const std::string id = apiField(row, "id");
-        const std::string name = apiField(row, "name");
-        if (name.empty() || name.size() > 300 || !apiInfoHash(apiRowHash(row))) continue;
-        Game game;
-        if (byName) {
-            // Releases with one name share a card; the game page lists each of them.
-            game.url = trimmedOrigin(source.base) + "/service/search?q=" + apiEncode(name) + "&size=10";
-        } else {
-            if (id.empty() || id.size() > 12 || id.find_first_not_of("0123456789") != std::string::npos) continue;
-            game.url = apiGameURL(source, id);
+        if (ps4 && (nonGameListing(game, source.kind) || hasClass(tag, "item--ad") ||
+                    hasClass(tag, "sponsored") ||
+                    (" " + lower(attr(tag, "rel")) + " ").find(" sponsored ") != std::string::npos)) {
+            if (excluded) excluded->insert(game.id);
+            continue;
         }
-        if (!seen.insert(game.url).second) continue;
-        game.id = gameIdFromURL(game.url);
-        game.title = name;
-        game.size = apiSizeText(apiRowSize(row));
         games.push_back(std::move(game));
     }
     return games;
 }
 
-// The game "page" of an Api source is one JSON row, or a short result list
-// for the name of the game. The hash of each row becomes a magnet.
-inline std::vector<TorrentLink> parseApiLinks(const std::string& text) {
-    std::vector<TorrentLink> links;
-    JValue root;
-    if (!jsonParse(text, root) || root.type != JValue::Object) return links;
-    const JValue* rows = root.list("torrents");
-    std::set<std::string> seen;
-    auto add = [&](const JValue& row) {
-        if (row.type != JValue::Object || links.size() >= 10) return;
-        const std::string hash = apiRowHash(row);
-        if (!apiInfoHash(hash) || !seen.insert(lower(hash)).second) return;
-        const std::string name = apiField(row, "name");
-        const std::string size = apiSizeText(apiRowSize(row));
-        std::string label = name.empty() ? "Magnet" : name;
-        if (rows && !size.empty()) label += " (" + size + ")";
-        links.push_back(TorrentLink{label, apiMagnet(hash, name)});
-    };
-    if (rows) for (const JValue& row : rows->items) add(row);
-    else add(root);
-    return links;
-}
-
-// --- RSS index (SourceKind::Rss) --------------------------------------------
-// Items look like
-//   <item><title>Name.PS4-GROUP</title><link>magnet:?xt=...&amp;dn=...</link>
-//   <description><![CDATA[Name<br>5.52GB<br>Archive file<br>hash]]></description></item>
-// The feed has no page per release, so a game is found again by its name.
-
-inline std::string rssField(const std::string& item, const char* tag) {
-    const std::string open = std::string("<") + tag + ">", close = std::string("</") + tag + ">";
-    const size_t from = item.find(open);
-    if (from == std::string::npos) return "";
-    const size_t to = item.find(close, from);
-    if (to == std::string::npos) return "";
-    std::string value = item.substr(from + open.size(), to - from - open.size());
-    const std::string cdata = "<![CDATA[";
-    if (value.compare(0, cdata.size(), cdata) == 0) {
-        const size_t end = value.rfind("]]>");
-        return end == std::string::npos ? "" : value.substr(cdata.size(), end - cdata.size());
-    }
-    return decode(value);
-}
-
-// The feed searches file names too: PC ports, themes and tools are no games.
-inline bool rssIsGame(const std::string& title) {
-    const std::string name = lower(title);
-    if (name.find("ps4") == std::string::npos) return false;
-    for (const char* mark : {"pc-port", "pc.port", "pc port", "recomp", "theme", "emulator", "remote play"})
-        if (name.find(mark) != std::string::npos) return false;
-    return true;
-}
-
-// "5.52GB", the part after the first <br> of the description.
-inline std::string rssSize(const std::string& description) {
-    const size_t from = description.find("<br>");
-    if (from == std::string::npos) return "";
-    const size_t to = description.find("<br>", from + 4);
-    std::string size = description.substr(from + 4, to == std::string::npos ? std::string::npos : to - from - 4);
-    if (size.empty() || size.size() > 16 || !isdigit(static_cast<unsigned char>(size[0]))) return "";
-    const size_t unit = size.find_first_not_of("0123456789.");
-    if (unit != std::string::npos && size[unit] != ' ') size.insert(unit, " ");
-    return size;
-}
-
-template <typename Row>
-inline void rssItems(const std::string& text, Row row) {
-    for (size_t at = text.find("<item>"); at != std::string::npos; at = text.find("<item>", at + 1)) {
-        const size_t end = text.find("</item>", at);
-        if (end == std::string::npos) break;
-        const std::string item = text.substr(at, end - at);
-        const std::string title = rssField(item, "title"), link = rssField(item, "link");
-        if (!title.empty() && title.size() <= 300 && isMagnetLink(link)) row(title, link, rssSize(rssField(item, "description")));
-    }
-}
-
-inline std::vector<Game> parseRssListing(const Source& source, const std::string& text) {
-    std::vector<Game> games;
-    std::set<int> seen;
-    rssItems(text, [&](const std::string& title, const std::string&, const std::string& size) {
-        // A file address with a download token is no release name.
-        if (!rssIsGame(title) || title.find("?token=") != std::string::npos) return;
-        Game game;
-        game.url = trimmedOrigin(source.base) + "/search?q=" + apiEncode(title) + "&page=rss";
-        game.id = gameIdFromURL(game.url);
-        if (!seen.insert(game.id).second) return;
-        game.title = title;
-        if (game.title.size() > 4 && lower(game.title.substr(game.title.size() - 4)) == ".pkg")
-            game.title.erase(game.title.size() - 4);
-        game.size = size;
-        games.push_back(std::move(game));
-    });
-    return games;
-}
-
-// The game "page" of an Rss source is the feed of a search for its name.
-inline std::vector<TorrentLink> parseRssLinks(const std::string& text) {
-    std::vector<TorrentLink> links;
-    std::set<std::string> seen;
-    rssItems(text, [&](const std::string& title, const std::string& link, const std::string& size) {
-        if (links.size() >= 10 || !rssIsGame(title) || !seen.insert(link.substr(0, 60)).second) return;
-        links.push_back(TorrentLink{size.empty() ? title : title + " (" + size + ")", link});
-    });
-    return links;
-}
-
-// A DHT index lists every torrent that holds a matching file, also those
-// named "III" or "ok". A name needs four letters or digits to be a title.
-inline bool indexTitleOk(const std::string& title) {
-    int count = 0;
-    for (unsigned char c : title)
-        if (isalnum(c) || c >= 0x80) ++count;
-    return count >= 4;
-}
-
-// An index whose game address carries the info-hash needs no page read:
-// "https://btdig.com/<40 hex>/name" is the magnet itself.
-inline std::vector<TorrentLink> linksFromPageURL(const SourceTable& table, const std::string& url, int source,
-                                                 const std::string& title) {
-    std::vector<TorrentLink> links;
-    const Source* source_ = table.at(source);
-    if (!source_ || !source_->index || source_->kind != SourceKind::Listed) return links;
-    const std::string origin = trimmedOrigin(source_->base) + "/";
-    if (url.compare(0, origin.size(), origin) != 0 || url.size() < origin.size() + 40) return links;
-    if (url.size() > origin.size() + 40 && url[origin.size() + 40] != '/') return links;
-    const std::string hash = url.substr(origin.size(), 40);
-    if (!apiInfoHash(hash)) return links;
-    links.push_back(TorrentLink{title.empty() ? std::string("Magnet 1") : title, apiMagnet(hash, title)});
-    return links;
-}
-
-inline std::vector<Game> parseListingWith(const SourceTable& table, const std::string& html, int source) {
+inline std::vector<Game> parseListingWith(const SourceTable& table, const std::string& html, int source,
+                                         std::set<int>* excluded = nullptr) {
     std::vector<Game> games;
     const Source* source_ = table.at(source);
     if (!source_ || !source_->enabled || html.empty()) return games;
-    if (source_->kind == SourceKind::Api) return parseApiListing(*source_, html);
-    if (source_->kind == SourceKind::Rss) return parseRssListing(*source_, html);
-    if (source_->kind != SourceKind::Custom && source_->kind != SourceKind::Listed)
-        return parseBuiltInListing(table, html, source);
+    if (source_->kind != SourceKind::Custom) return parseBuiltInListing(table, html, source, excluded);
     if (source_->shape.item.empty()) return games;
     size_t p = 0;
     while ((p = html.find('<', p)) != std::string::npos) {
@@ -493,17 +257,7 @@ inline std::vector<Game> parseListingWith(const SourceTable& table, const std::s
         if (game.title.empty()) game.title = attr(anchor, "title");
         game.image = firstImage(table, block, source_->shape, source);
         game.size = elementText(block, source_->shape.size);
-        game.version = attr(tag, "data-nullstore-version");
-        game.region = attr(tag, "data-nullstore-region");
-        game.languages = attr(tag, "data-nullstore-languages");
-        game.edition = attr(tag, "data-nullstore-edition");
-        game.platform = attr(tag, "data-nullstore-platform");
-        game.titleId = attr(tag, "data-nullstore-title-id");
-        game.flags = attr(tag, "data-nullstore-flags");
-        game.notes = attr(tag, "data-nullstore-notes");
-        game.extra = attr(tag, "data-nullstore-extra");
-        if (game.size.empty()) game.size = attr(tag, "data-nullstore-size");
-        if (game.title.empty() || (source_->index && !indexTitleOk(game.title))) continue;
+        if (game.title.empty()) continue;
         games.push_back(game);
     }
     return games;
@@ -511,12 +265,10 @@ inline std::vector<Game> parseListingWith(const SourceTable& table, const std::s
 
 inline std::vector<Game> parseListing(const std::string& html, int source) { return parseListingWith(*sourceSnapshot(), html, source); }
 
-inline std::vector<TorrentLink> parseDownloadLinksRaw(const SourceTable& table, const std::string& html, int source) {
+inline std::vector<TorrentLink> parseDownloadLinksWith(const SourceTable& table, const std::string& html, int source) {
     std::vector<TorrentLink> links;
     const Source* source_ = table.at(source);
     if (!source_ || !source_->enabled || html.empty()) return links;
-    if (source_->kind == SourceKind::Api) return parseApiLinks(html);
-    if (source_->kind == SourceKind::Rss) return parseRssLinks(html);
     std::set<std::string> seen;
     size_t p = 0;
     std::string title;
@@ -528,74 +280,24 @@ inline std::vector<TorrentLink> parseDownloadLinksRaw(const SourceTable& table, 
         if (source_->kind != SourceKind::Custom && hasClass(tag, "dl__title"))
             title = plain(html.substr(p, html.find("</", p) - p));
         if (tag.size() > 2 && tag[1] == 'a' && (isspace((unsigned char)tag[2]) || tag[2] == '>')) {
-            const std::string href = attr(tag, "href");
-            const bool magnet = isMagnetLink(href);
-            std::string url = magnet ? href : table.resolve(source, href);
-            if ((!magnet && !table.owns(source, url)) || blockedLink(tag, source_->shape)) continue;
-            // A magnet on a source's own game page is a download wherever it points.
-            bool download = magnet;
+            std::string url = table.resolve(source, attr(tag, "href"));
+            if (!table.owns(source, url) || blockedLink(tag, source_->shape)) continue;
+            bool download = false;
             for (size_t i = 0; i < source_->shape.linkClasses.size() && !download; ++i)
                 download = hasClass(tag, source_->shape.linkClasses[i]);
             std::string path = lower(url);
             for (size_t i = 0; i < source_->shape.linkMarkers.size() && !download; ++i)
                 download = path.find(lower(source_->shape.linkMarkers[i])) != std::string::npos;
             if (!download) continue;
-            if (!magnet && source_->shape.linkMarkers.empty() && source_->shape.linkClasses.empty()) continue;
+            if (source_->shape.linkMarkers.empty() && source_->shape.linkClasses.empty()) continue;
             if (!seen.insert(url).second) continue;
             size_t textEnd = html.find("</a>", close + 1);
             std::string label = title.empty() ? plain(html.substr(close + 1, textEnd == std::string::npos ? 0 : textEnd - close - 1)) : title;
             if (label.empty()) label = attr(tag, "title");
-            // Some sites print the magnet address itself as the link text.
-            if (isMagnetLink(label)) label.clear();
-            if (label.empty()) label = (magnet ? "Magnet " : "Torrent ") + std::to_string(links.size() + 1);
+            if (label.empty()) label = "Torrent " + std::to_string(links.size() + 1);
             links.push_back(TorrentLink{label, url});
         }
     }
-    return links;
-}
-
-// The info-hash of a magnet link in lower case, "" for any other link.
-inline std::string magnetHash(const std::string& url) {
-    if (!isMagnetLink(url)) return "";
-    const size_t at = lower(url).find("btih:");
-    if (at == std::string::npos) return "";
-    const size_t end = url.find('&', at);
-    return lower(url.substr(at + 5, end == std::string::npos ? std::string::npos : end - at - 5));
-}
-
-// Two magnets with one info-hash are one torrent: the first keeps the
-// trackers of both, the second goes.
-inline void mergeMagnetTrackers(std::vector<TorrentLink>& links) {
-    std::vector<TorrentLink> merged;
-    std::vector<std::string> hashes;
-    for (TorrentLink& link : links) {
-        const std::string hash = magnetHash(link.url);
-        size_t same = merged.size();
-        if (!hash.empty())
-            for (size_t i = 0; i < merged.size() && same == merged.size(); ++i)
-                if (hashes[i] == hash) same = i;
-        if (same == merged.size()) {
-            hashes.push_back(hash);
-            merged.push_back(std::move(link));
-            continue;
-        }
-        std::string& kept = merged[same].url;
-        for (size_t at = link.url.find("&tr="); at != std::string::npos; at = link.url.find("&tr=", at + 1)) {
-            const size_t end = link.url.find('&', at + 1);
-            const std::string tracker = link.url.substr(at, end == std::string::npos ? std::string::npos : end - at);
-            const size_t found = kept.find(tracker);
-            const bool whole = found != std::string::npos &&
-                               (found + tracker.size() == kept.size() || kept[found + tracker.size()] == '&');
-            // isMagnetLink accepts at most 4096 characters.
-            if (!whole && kept.size() + tracker.size() < 4000) kept += tracker;
-        }
-    }
-    links.swap(merged);
-}
-
-inline std::vector<TorrentLink> parseDownloadLinksWith(const SourceTable& table, const std::string& html, int source) {
-    std::vector<TorrentLink> links = parseDownloadLinksRaw(table, html, source);
-    mergeMagnetTrackers(links);
     return links;
 }
 
@@ -662,10 +364,7 @@ inline bool sourceFromJSON(const JValue& value, Source& source, std::string& err
     source.maxPages = value.integer("maxPages", 20);
     source.enabled = value.boolean("enabled", true);
     if (source.id.empty()) source.id = sourceSlug(source.label);
-    if (!supportedSourceOrigin(source.base)) {
-        error = "use HTTPS, or HTTP for a private LAN address";
-        return false;
-    }
+    if (source.base.compare(0, 8, "https://") != 0) { error = "base must start with https://"; return false; }
     if (urlHost(source.base).empty()) { error = "base has no host"; return false; }
     if (source.id.empty()) { error = "id and label are both empty"; return false; }
     if (source.maxPages < 1) source.maxPages = 1;

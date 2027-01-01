@@ -7,9 +7,6 @@
 /assets/covers
 /assets/covers.pack
 /assets/covers.idx
-# The bundled cover pack lives in git history only; tools/restore_covers.sh recreates it.
-/resources/catalog/covers.pack
-/resources/catalog/covers.idx
 /assets/service/eboot.bin
 /assets/service/daemon.sfo
 /assets/service/compat-jb.prx
