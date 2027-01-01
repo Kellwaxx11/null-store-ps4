@@ -86,6 +86,7 @@ enum SettingsRow {
     SETTING_TORRENT,
     SETTING_ARTWORK,
     SETTING_REFRESH,
+    SETTING_UPDATE,
     SETTING_COUNT
 };
 
@@ -303,6 +304,15 @@ struct StoreState {
     bool noticeStays = false;                // the notice stays until it is cleared
     bool officialArt = true; // game tiles from orbispatches.com when it has the title
     bool refreshRequest = false, artworkChanged = false;
+    // Self-update: the Settings row asks, the application answers (src/app/UpdateCheck.cpp).
+    bool updateRequest = false, updateAvailable = false;
+    // After a package is saved, Install update opens a dialog: close the store, or cancel.
+    bool updateSaved = false;
+    std::string updateSavedPath;
+    bool updateInstallDialog = false;
+    int updateInstallChoice = 0;
+    std::string updateStatus;
+    bool quitRequest = false; // Close NULL_store: the application closes the store cleanly
 
     // Starting a download ----------------------------------------------------------
     std::vector<TorrentLink> sources;
@@ -657,7 +667,7 @@ struct StoreState {
     // Any dialog is open: the controller talks to it, not to the screen below.
     bool dialogOpen() const
     {
-        return workerStarting || confirmWorkerRemoval || removeMenu || workerMenu || settings || torrentSettings || sourceFilterPicker || sortPicker || debridPicker || downloadLocationPicker || installPicker || trailerOpen || screenshotOpen || versionPicker ||
+        return workerStarting || updateInstallDialog || confirmWorkerRemoval || removeMenu || workerMenu || settings || torrentSettings || sourceFilterPicker || sortPicker || debridPicker || downloadLocationPicker || installPicker || trailerOpen || screenshotOpen || versionPicker ||
                sourcePicker || keyboard || downloadPolicyPicker || downloadMethodPrompt || downloadMenu;
     }
 
@@ -1010,6 +1020,16 @@ struct StoreState {
         }
 
         // The dialogs of Settings: closing one goes back to Settings.
+        if (updateInstallDialog) {
+            if (a == UP) updateInstallChoice = std::max(0, updateInstallChoice - 1);
+            if (a == DOWN) updateInstallChoice = std::min(1, updateInstallChoice + 1);
+            if (a == BACK) { updateInstallDialog = false; return; }
+            if (a == CONFIRM) {
+                updateInstallDialog = false;
+                if (updateInstallChoice == 0) quitRequest = true; // a clean close
+            }
+            return;
+        }
         if (confirmWorkerRemoval) {
             if (a == UP || a == DOWN) menuChoice = 1 - menuChoice;
             if (a == BACK || a == CONFIRM) {
@@ -1224,6 +1244,14 @@ struct StoreState {
                     break;
                 case SETTING_REFRESH:
                     refreshRequest = true;
+                    break;
+                case SETTING_UPDATE:
+                    if (updateSaved && !updateAvailable) {
+                        updateInstallDialog = true;
+                        updateInstallChoice = 0;
+                    } else {
+                        updateRequest = true;
+                    }
                     break;
                 default:
                     break;

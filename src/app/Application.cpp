@@ -196,7 +196,9 @@ bool Application::init()
 
     installer_ = std::make_unique<PackageInstaller>(data_, ps4InstallBackend());
     refresh_ = std::make_unique<CatalogRefresh>(data_);
+    update_ = std::make_unique<UpdateCheck>(data_);
     displayedSources_ = sourceSnapshot();
+    update_->start(false, true);
     NS_LOG_INFO("Startup ready to draw the cached catalogue");
     return true;
 }
@@ -209,7 +211,7 @@ int Application::run()
     // The application paces its own frames (see GLContextPs4.cpp).
     uint64_t deadline = sceKernelGetProcessTime() + kFrameMicros;
     for (;;) {
-        if (!frame()) return 1;
+        if (!frame()) return quitRequested_ ? 0 : 1;
         const uint64_t now = sceKernelGetProcessTime();
         if (now < deadline) {
             sceKernelUsleep(static_cast<unsigned int>(deadline - now));
@@ -262,6 +264,7 @@ bool Application::frame()
         NS_LOG_ERROR("Display unavailable for three seconds. Closing NULL_store.");
         return false;
     }
+    if (quitRequested_) return false;
     return true;
 }
 
@@ -435,6 +438,17 @@ void Application::handleRequests()
     if (ui.retryRequest) {
         ui.retryRequest = false;
         downloads_->toggle(ui.optionsJob);
+    }
+
+    if (ui.updateRequest) {
+        ui.updateRequest = false;
+        update_->start(ui.updateAvailable); // a second press downloads what the first one found
+    }
+
+    if (ui.quitRequest) {
+        ui.quitRequest = false;
+        NS_LOG_INFO("Closing NULL_store from the Install update dialog");
+        quitRequested_ = true;
     }
 
     if (ui.refreshRequest) {
@@ -637,6 +651,9 @@ void Application::syncWorkers()
     covers_->pollNames(ui.officialNames);
 
     refresh_->pollStatus(ui.status, ui.refreshing);
+    update_->poll(ui.updateStatus, ui.updateAvailable);
+    ui.updateSaved = update_->savedPackage(ui.updateSavedPath);
+    update_->takeNotice(ui.notice);
     const Game* selected = ui.current();
     const int selectedId = selected ? selected->id : -1;
     const Game* variant = ui.detail ? ui.variant() : nullptr;

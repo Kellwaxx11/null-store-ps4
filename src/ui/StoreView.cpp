@@ -1,5 +1,7 @@
 #include "ui/StoreView.h"
 
+#include "update_model.h"
+
 #include "core/Log.h"
 #include "ui/I18n.h"
 #include "ui/Theme.h"
@@ -150,7 +152,7 @@ void StoreView::draw(StoreState& s, float dt, const Texture* trailerFrame, Trail
                           (s.sourceFilterPicker ? 32u : 0u) | (s.sortPicker ? 64u : 0u) | (s.debridPicker ? 128u : 0u) |
                           (s.trailerOpen ? 2048u : 0u) | (s.screenshotOpen ? 4096u : 0u) | (s.versionPicker ? 8192u : 0u) |
                           (s.downloadPolicyPicker ? 16384u : 0u) | (s.downloadMethodPrompt ? 32768u : 0u) | (s.torrentSettings ? 65536u : 0u) |
-                          (s.downloadMenu ? 131072u : 0u);
+                          (s.downloadMenu ? 131072u : 0u) | (s.updateInstallDialog ? 262144u : 0u);
     if (open != openDialogs_) {
         openDialogs_ = open;
         dialog_.snap(0.0f);
@@ -165,6 +167,14 @@ void StoreView::draw(StoreState& s, float dt, const Texture* trailerFrame, Trail
             spinner(frame.x + 74, frame.y + 147, 12);
             r_.textFit(tr("Saving your queue and checking the BG worker…"),
                        frame.x + 108, frame.y + 155, kFontBody, kDim, frame.w - 164);
+        } else if (s.updateInstallDialog) {
+            // The package is saved; the store closes cleanly from here.
+            const Rect frame = dialog(1000, 680, tr("Install update"));
+            r_.textLines(trf("The update is saved at {0}. Close NULL_store, then install it with Settings > Debug Settings > Game > Package Installer.", s.updateSavedPath),
+                         frame.x + 56, frame.y + 145, kFontBody, kDim, frame.w - 112, 2);
+            option(box(frame.x + 56, frame.y + 355, frame.w - 112, 58), tr("Close NULL_store"), kFontBody, s.updateInstallChoice == 0);
+            option(box(frame.x + 56, frame.y + 425, frame.w - 112, 58), tr("Cancel"), kFontBody, s.updateInstallChoice == 1);
+            dialogHints(frame, {{{Key::Cross}, tr("Select")}, {{Key::Circle}, tr("Back")}});
         } else if (s.confirmWorkerRemoval) {
             const Rect frame = dialog(1000, 500, tr("Uninstall BG worker?"));
             r_.textFit(tr("Your files and queue are saved. Keep NULL_store open to download."),
@@ -213,7 +223,8 @@ void StoreView::draw(StoreState& s, float dt, const Texture* trailerFrame, Trail
             drawDebridPicker(s);
         } else if (s.torrentSettings) {
             drawTorrentSettings(s);
-        } else if (s.settings) {
+        } else if (s.settings && !s.updateInstallDialog) {
+            // The Install update dialog opens over Settings: Settings is not drawn under it.
             drawSettings(s);
         }
         r_.popOpacity();
@@ -980,15 +991,17 @@ void StoreView::drawSettings(const StoreState& s)
                                     tr("Seeding") + std::string(" ") + tr(s.torrent.label(TORRENT_SEED)) },
         { tr("Official artwork"), s.officialArt ? tr("On  \xC2\xB7  official icons") : tr("Off  \xC2\xB7  source covers") },
         { tr("Refresh catalogue"), trMessage(s.status) },
+        { tr("Check for updates"), s.updateStatus.empty() ? tr("Not checked") : trMessage(s.updateStatus) },
     };
     for (int i = 0; i < SETTING_COUNT; ++i) {
         settingRow(box(x, frame.y + 120.0f + static_cast<float>(i) * 74.0f, width, 62.0f), rows[i][0], rows[i][1],
                    i == s.settingsSelected);
     }
-    r_.textRight("NULL_store v" NS_VERSION, frame.right() - 56.0f, ui::baseline(r_, frame.bottom() - 59.0f, kFontSmall),
+    r_.textRight("NULL_store v" NS_VERSION "  \xC2\xB7  build " + std::to_string(NULLSTORE_BUILD), frame.right() - 56.0f, ui::baseline(r_, frame.bottom() - 59.0f, kFontSmall),
                  kFontSmall, kDim);
     dialogHints(frame, { { { Key::Cross }, s.settingsSelected == SETTING_ARTWORK      ? tr("Turn on / off")
                                            : s.settingsSelected == SETTING_REFRESH    ? tr("Refresh now")
+                                           : s.settingsSelected == SETTING_UPDATE     ? ((s.updateAvailable || s.updateSaved) ? tr("Install update") : tr("Check now"))
                                            : s.settingsSelected == SETTING_DEBRID_KEY ? tr("Enter key")
                                            : s.settingsSelected == SETTING_TORRENT ? tr("Open")
                                                                                       : tr("Change") },

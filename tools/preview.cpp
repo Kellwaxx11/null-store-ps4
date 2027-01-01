@@ -180,6 +180,15 @@ const std::vector<Scene>& scenes()
              ui.action(CONFIRM);
              ui.action(CONFIRM); // the game page's Download
          } },
+        { "settings-install-update", [](StoreState& ui) {
+             // Settings, with a saved update and its Install update dialog open on top (the z-order case).
+             ui.action(SETTINGS);
+             ui.settingsSelected = SETTING_UPDATE;
+             ui.updateSaved = true;
+             ui.updateSavedPath = "/data/pkg/NULL_store-update.pkg";
+             ui.updateInstallDialog = true;
+             ui.updateInstallChoice = 0;
+         } },
         { "settings-debrid", [](StoreState& ui) {
              ui.action(SETTINGS);
              ui.settingsSelected = SETTING_DEBRID;

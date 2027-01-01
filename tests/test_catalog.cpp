@@ -309,6 +309,17 @@ int main(){
      t.choice[TORRENT_UPLOAD]=1;o=torrentOptions(t);assert(!o.upload&&o.seed_mode==0);}
     ui.settingsSelected=SETTING_ARTWORK;ui.action(CONFIRM);assert(!ui.officialArt&&ui.artworkChanged);ui.artworkChanged=false;ui.action(CONFIRM);assert(ui.officialArt);
     ui.settingsSelected=SETTING_REFRESH;ui.action(CONFIRM);assert(ui.refreshRequest);ui.refreshRequest=false;ui.action(BACK);assert(!ui.settings);
+    // Install update: once a package is saved, the Settings row opens the dialog instead of checking again.
+    // Close NULL_store quits cleanly; Cancel (the only other choice) closes the dialog.
+    ui.settings=true;ui.settingsSelected=SETTING_UPDATE;ui.updateSaved=true;ui.updateAvailable=false;
+    ui.action(CONFIRM);assert(ui.updateInstallDialog&&!ui.updateRequest&&ui.updateInstallChoice==0);
+    ui.action(BACK);assert(!ui.updateInstallDialog&&!ui.quitRequest);
+    ui.action(CONFIRM);ui.action(CONFIRM);assert(ui.quitRequest&&!ui.updateInstallDialog);ui.quitRequest=false;
+    ui.action(CONFIRM);ui.action(DOWN);ui.action(DOWN);assert(ui.updateInstallChoice==1);ui.action(CONFIRM);
+    assert(!ui.updateInstallDialog&&!ui.quitRequest);
+    ui.updateSaved=false;ui.action(CONFIRM);assert(!ui.updateInstallDialog&&ui.updateRequest);ui.updateRequest=false;
+    ui.updateSaved=true;ui.updateAvailable=true;ui.action(CONFIRM);assert(!ui.updateInstallDialog&&ui.updateRequest);ui.updateRequest=false;
+    ui.updateAvailable=false;ui.settings=false;
     // Catalogue grid, search and the game page.
     ui.action(PAGE_NEXT);assert(ui.selected==StoreState::kGridPage);ui.action(PAGE_PREV);assert(ui.selected==0);ui.action(SEARCH);assert(ui.keyboard);ui.key=0;ui.action(CONFIRM);assert(ui.searchDraft=="A"&&ui.query.empty());ui.key=39;ui.action(CONFIRM);assert(!ui.keyboard);ui.action(BACK);assert(ui.query.empty());
     ui.action(CONFIRM);assert(ui.detail);ui.action(SETTINGS);assert(!ui.settings);
