@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "debrid_keys.h"
 #include "debrid_receipt.h"
 #include "download_model.h"
 #include "download_paths.h"
@@ -97,15 +98,6 @@ inline const char* downloadPolicyName(int policy)
     return names[policy];
 }
 
-// Debrid services: they fetch a torrent on their own servers and hand it out
-// as direct downloads. 0 is none.
-constexpr int kDebridCount = 6;
-inline const char* debridName(int service)
-{
-    static const char* const names[kDebridCount] = { "Off", "Real-Debrid", "AllDebrid", "Premiumize", "TorBox",
-                                                     "Debrid-Link" };
-    return names[service >= 0 && service < kDebridCount ? service : 0];
-}
 // Where the account's API key is found.
 inline const char* debridKeyPage(int service)
 {
@@ -631,17 +623,19 @@ struct StoreState {
     }
 
     // The key typed for the chosen service: spaces and line breaks around it go.
-    void setDebridKey(std::string key)
+    void setDebridKey(std::string key) { setDebridKeyFor(debrid, std::move(key)); }
+
+    // A key for any service: the console's keyboard uses the chosen one, a phone key names its own.
+    void setDebridKeyFor(int service, std::string key)
     {
-        while (!key.empty() && isspace(static_cast<unsigned char>(key.back()))) key.pop_back();
-        while (!key.empty() && isspace(static_cast<unsigned char>(key[0]))) key.erase(0, 1);
-        if (debrid <= 0) {
+        key = trimDebridKey(std::move(key));
+        if (service <= 0 || service >= kDebridCount) {
             return;
         }
         if (key.empty()) {
-            debridKeys.erase(debrid);
+            debridKeys.erase(service);
         } else {
-            debridKeys[debrid] = key;
+            debridKeys[service] = key;
         }
         std::string text;
         for (const auto& entry : debridKeys) {

@@ -86,7 +86,7 @@ build/service-client-driver: tests/service_client_driver.cpp src/service_client.
 	$(HOST_CXX) -DPORTAL_HOST -std=c++17 -O1 -g -fsanitize=address,undefined tests/service_client_driver.cpp src/service_client.cpp src/service_protocol.cpp -lpthread -o $@
 build/test_sources: tests/test_sources.cpp src/sources.h src/source_model.h src/catalog.h
 	$(HOST_CXX) -std=c++17 -O1 -g -fsanitize=address,undefined $< -o $@
-build/test_sources_server: tests/test_sources_server.cpp src/sources_server.cpp src/sources.h
+build/test_sources_server: tests/test_sources_server.cpp src/sources_server.cpp src/sources.h src/debrid_keys.h
 	$(HOST_CXX) -DPORTAL_HOST -std=c++17 -O1 -g -fsanitize=address,undefined $< src/sources_server.cpp -lpthread -o $@
 build/test_qr: tests/test_qr.cpp src/qr.h src/qrcodegen.c
 	$(HOST_CXX) -std=c++17 -O1 -g -fsanitize=address,undefined $< src/qrcodegen.c -o $@

@@ -1,5 +1,7 @@
 #include "app/Application.h"
 
+#include "debrid_keys.h"
+
 #include <cerrno>
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -382,6 +384,9 @@ void Application::handleKeyboard()
 void Application::handleRequests()
 {
     StoreState& ui = *ui_;
+
+    // Keys sent from the phone page are written here, on the UI thread, like the console keyboard.
+    drainDebridKeys([&ui](int service, const std::string& key) { ui.setDebridKeyFor(service, key); });
 
     if (ui.trailerOpen != trailerWasOpen_) {
         trailerWasOpen_ = ui.trailerOpen;

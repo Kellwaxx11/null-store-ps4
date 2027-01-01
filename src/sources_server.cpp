@@ -1,5 +1,6 @@
 #include "sources_server.h"
 #include "sources.h"
+#include "debrid_keys.h"
 #include "net_compat.h"
 #ifdef __ORBIS__
 #include <orbis/NetCtl.h>
@@ -94,6 +95,19 @@ button.ghost{background:#1f4436;color:#e8f5ee}
   <textarea id="raw" style="width:100%;height:180px;box-sizing:border-box;padding:10px;border-radius:8px;border:1px solid #2a5643;background:#0b1a14;color:#e8f5ee;font-family:ui-monospace,monospace;font-size:.85rem"></textarea>
   <button id="save">Save additional sources</button>
 </div>
+<h2>Debrid API key</h2>
+<div class="card">
+  <p class="lead">Enter a debrid key here instead of typing it on the console. The console saves it.</p>
+  <label>Service</label><select id="dsvc"></select>
+  <label>API key</label><input id="dkey" type="password" autocomplete="off" autocapitalize="off" spellcheck="false">
+  <button id="dsave">Save key</button>
+  <div id="dstatus" class="hint"></div>
+</div>
+<div class="card">
+  <label>Additional sources JSON (advanced)</label>
+  <textarea id="raw" style="width:100%;height:180px;box-sizing:border-box;padding:10px;border-radius:8px;border:1px solid #2a5643;background:#0b1a14;color:#e8f5ee;font-family:ui-monospace,monospace;font-size:.85rem"></textarea>
+  <button id="save">Save additional sources</button>
+</div>
 <script>
 const code=location.pathname.split('/').filter(Boolean).pop();
 const log=(m,ok)=>{const e=document.getElementById('log');e.textContent=m;e.className=ok?'ok':'bad'};
@@ -149,7 +163,28 @@ document.getElementById('test').onclick=()=>{
 document.getElementById('save').onclick=()=>{
   api('/api/save',document.getElementById('raw').value).then(d=>{log(d.ok?'Saved':'Could not save: '+(d.error||''),d.ok);if(d.ok)load()});
 };
+const dlog=(m,ok)=>{const e=document.getElementById('dstatus');e.textContent=m;e.className='hint '+(ok?'ok':'bad')};
+function loadDebrid(){
+  api('/api/debrid').then(d=>{
+    if(!d.ok)return;
+    const pick=document.getElementById('dsvc'), keep=pick.value;
+    pick.replaceChildren();
+    d.services.forEach(s=>{const o=document.createElement('option');o.value=s.id;o.textContent=s.name+(s.set?' (key saved)':' (no key)');pick.append(o)});
+    if(keep)pick.value=keep;
+  }).catch(()=>{});
+}
+document.getElementById('dsave').onclick=()=>{
+  const key=document.getElementById('dkey').value.trim();
+  const service=Number(document.getElementById('dsvc').value);
+  if(!key){dlog('Enter the key first.',false);return}
+  dlog('Sending…',true);
+  api('/api/debrid',JSON.stringify({service:service,key:key})).then(d=>{
+    if(d.ok){document.getElementById('dkey').value='';dlog('Sent. The console saves it in a moment.',true);setTimeout(loadDebrid,1500)}
+    else dlog('Could not save: '+(d.error||''),false);
+  }).catch(()=>dlog('Console not reachable',false));
+};
 load();
+loadDebrid();
 </script></body></html>)HTML";
     return page;
 }
@@ -180,6 +215,30 @@ std::string entryToSourceJSON(const std::string& body) {
     out += "\"blocked\":" + shapeListJSON(stringList(value.list("blocked")));
     out += "}}";
     return out;
+}
+
+// Which services have a key. The keys themselves are never sent back to the phone.
+std::string debridStatusJSON(const std::string& root) {
+    const auto keys = parseDebridKeys(readFile(root + "/debrid-keys.txt"));
+    std::string json = "{\"ok\":true,\"services\":[";
+    for (int service = 1; service < kDebridCount; ++service) {
+        if (service > 1) json += ",";
+        json += "{\"id\":" + std::to_string(service) + ",\"name\":" + jsonEscape(debridName(service)) +
+                ",\"set\":" + (keys.count(service) ? "true" : "false") + "}";
+    }
+    return json + "]}";
+}
+
+// Checks the request and queues the key; the UI thread writes the file.
+std::string debridSubmitJSON(const std::string& body) {
+    JValue request;
+    if (!jsonParse(body, request) || request.type != JValue::Object) return "{\"ok\":false,\"error\":\"Invalid request.\"}";
+    const int service = request.integer("service", 0);
+    if (service < 1 || service >= kDebridCount) return "{\"ok\":false,\"error\":\"Choose a service.\"}";
+    const std::string key = trimDebridKey(request.str("key"));
+    if (!validDebridKey(key)) return "{\"ok\":false,\"error\":\"The key is empty or has spaces in it.\"}";
+    queueDebridKey(service, key);
+    return "{\"ok\":true}";
 }
 
 static std::string localLanAddressImpl() {
@@ -414,6 +473,10 @@ void SourcesServer::handle(int client) {
                 : "{\"ok\":false,\"error\":\"the page could not be fetched\"}";
             reply = httpResponse("200 OK", "application/json", payload);
         }
+    } else if (method == "GET" && path == "/api/debrid") {
+        reply = httpResponse("200 OK", "application/json", debridStatusJSON(root));
+    } else if (method == "POST" && path == "/api/debrid") {
+        reply = httpResponse("200 OK", "application/json", debridSubmitJSON(body));
     } else {
         reply = httpResponse("404 Not Found", "text/plain", "not found");
     }
