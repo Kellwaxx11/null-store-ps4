@@ -126,12 +126,12 @@ int main(){
         assert(ps4InstallBackend().removeWorker(error) && !workerPresent && userRemoveCalls==2);
         workerPresent=1;
         workerInstallConfirmedThisSession=true;
-        assert(ps4WorkerInstallVerified());
+        assert(ps4WorkerInstallState()==WorkerInstallState::Current);
         installingWorker=true;
-        assert(!ps4WorkerInstallVerified());
+        assert(ps4WorkerInstallState()!=WorkerInstallState::Current);
         installingWorker=false;
         workerPresent=0;
-        assert(!ps4WorkerInstallVerified() && !workerInstallConfirmedThisSession);
+        assert(ps4WorkerInstallState()!=WorkerInstallState::Current && !workerInstallConfirmedThisSession);
         mappedNames.pop_back();
     }
  auto api=ps4InstallBackend();InstallPackage pkg;pkg.path="/data/portal-store/downloads/7/base.pkg";pkg.name="Base";pkg.contentId="IV0000-TEST00001_00-TESTPACKAGE00001";pkg.titleId="TEST00001";pkg.contentType=0x1a;pkg.bytes=12ULL*1024*1024*1024;
