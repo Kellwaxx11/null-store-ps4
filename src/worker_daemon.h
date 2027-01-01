@@ -4,11 +4,7 @@
 #include <orbis/SystemService.h>
 #include <orbis/UserService.h>
 
-// OpenOrbis provides this export in libSceLncUtil but omits its declaration.
-extern "C" int32_t sceLncUtilUnregisterDaemon(void);
-
-// The server must finish saving the queue before we release the daemon, and
-// the release must run before LoadExec("exit"), which may never return.
+// The worker registers as a system daemon. It does not unregister (worker group rule).
 class WorkerDaemon {
     bool ownsUserService = false;
 public:
@@ -27,10 +23,6 @@ public:
     WorkerDaemon& operator=(const WorkerDaemon&) = delete;
 
     ~WorkerDaemon() {
-        SERVICE_LOG("sceLncUtilUnregisterDaemon begin");
-        const auto result = sceLncUtilUnregisterDaemon();
-        SERVICE_LOG("sceLncUtilUnregisterDaemon => 0x%08X", static_cast<unsigned>(result));
-        (void)result;
         if (ownsUserService) sceUserServiceTerminate();
     }
 };

@@ -161,7 +161,7 @@ int main()
                     pthread_mutex_unlock(&mutex);
                 }
             } else if (!working && (edge & ORBIS_PAD_BUTTON_CIRCLE)) {
-                return sceSystemServiceLoadExec("exit", nullptr);
+                return 0; // leave by returning from main; no LoadExec
             }
         }
 

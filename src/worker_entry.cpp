@@ -43,10 +43,8 @@ int main(int argc, char** argv) {
     int result = 0;
     if (requested) result = runPackagedWorker();
     else answerHomeScreen();
+    // The worker leaves by returning from main. No LoadExec: the store's own exit is the only LoadExec path.
     SERVICE_LOG("Worker requested process exit; result=%d", result);
     serviceLogFlush();
-    const int exitResult = sceSystemServiceLoadExec("exit", nullptr);
-    SERVICE_LOG("Worker process exit returned 0x%08X", static_cast<unsigned>(exitResult));
-    (void)exitResult;
     return result;
 }

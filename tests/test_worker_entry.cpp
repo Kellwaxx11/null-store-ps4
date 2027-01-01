@@ -56,7 +56,8 @@ extern "C" int32_t sceKernelUsleep(uint32_t microseconds) {
     return 0;
 }
 extern "C" int32_t sceSystemServiceLoadExec(const char* path, const char* args[]) {
-    assert(std::strcmp(path, "exit") == 0 && args == nullptr);
+    // The worker must never reach this: it would be a LoadExec from the worker process.
+    (void)path; (void)args;
     events += 'E';
     ++exits;
     return 0;
@@ -74,7 +75,7 @@ int main() {
     assert(workerEntry(1, home) == 0);
     assert(workerEntry(2, other) == 0);
     assert(workerEntry(3, extras) == 0);
-    assert(starts == 0 && exits == 4 && events == "HNSEHNSEHNSEHNSE");
+    assert(starts == 0 && exits == 0 && events == "HNSHNSHNSHNS"); // no LoadExec: the worker returns from main
     assert(stayed >= 4 * 3000000u && stayed <= 4 * 10000000u);
     assert(notification.find("Descargas") != std::string::npos && notification.find("NULL_store") != std::string::npos);
     // Nothing on screen is no reason to leave sooner.
@@ -83,20 +84,19 @@ int main() {
     screenResult = -1;
     ns::setLanguage(ns::Language::English);
     assert(workerEntry(1, home) == 0);
-    assert(events == "HNSE" && stayed >= 3000000u);
+    assert(events == "HNS" && stayed >= 3000000u);
     assert(notification.find("Downloads") != std::string::npos);
-    exits = 4;
 
     char* launch[] = { expected, nullptr };
     char* prefixed[] = { executable, expected, nullptr };
     events.clear();
     assert(workerEntry(1, launch) == 17);
-    assert(events == "IRWUTE");
+    assert(events == "IRWT"); // registered, started, user service released; no unregister
     events.clear();
     initResult = -1;
     assert(workerEntry(2, prefixed) == 17);
-    assert(events == "IRWUE");
-    assert(starts == 2 && exits == 6);
+    assert(events == "IRW");
+    assert(starts == 2 && exits == 0);
 
     char folder[] = "/tmp/nullstore-worker-launch-XXXXXX";
     assert(mkdtemp(folder));
