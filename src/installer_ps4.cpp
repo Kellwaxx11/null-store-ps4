@@ -3,6 +3,9 @@
 #include "install_log.h"
 #include "bgft_abi.h"
 #include "worker_package.h"
+#include "worker_launch_gate.h"
+#include "data_root.h"
+#include "catalog.h"
 #include <orbis/Bgft.h>
 #include <orbis/Sysmodule.h>
 #include <orbis/UserService.h>
@@ -212,14 +215,35 @@ static int appInstallModule(std::string& error) {
     return handle;
 }
 
-static WorkerInstallState reportWorkerCheck(WorkerInstallState state, int result, int pkgError = 0, int manifestError = 0) {
+static WorkerInstallState reportWorkerCheck(WorkerInstallState state, int result, int pkgError = 0, int manifestError = 0,
+                                            const char* basis = "") {
     static auto previous = WorkerInstallState::Unchecked;
     if (state != previous) {
-        installLog("Worker inventory: state=%d result=0x%08X package errno=%d manifest errno=%d",
-                   static_cast<int>(state), static_cast<unsigned>(result), pkgError, manifestError);
+        installLog("Worker inventory: state=%d result=0x%08X package errno=%d manifest errno=%d basis=%s",
+                   static_cast<int>(state), static_cast<unsigned>(result), pkgError, manifestError, basis);
         previous = state;
     }
     return state;
+}
+
+// The verified-build record (worker_record.h) and the bundled build it must match.
+static std::string workerRecordPath() { return WorkerRecord::recordPath(nullStoreDataRoot()); }
+static bool bundledWorker(WorkerRecord::Record& bundled) {
+    return WorkerRecord::bundledRecord(readFile("/app0/assets/worker/build-id.txt"), kIncludedWorkerPkg, bundled);
+}
+// Written after a confirmed install or a matching build ID, so a later start after a PS4 restart can verify the
+// installed worker without reading the sandbox-hidden files. Written only when it differs from the bundled build.
+static void rememberVerifiedWorker(const WorkerRecord::Record& bundled) {
+    if (WorkerRecord::matchRecord(workerRecordPath(), bundled) == WorkerRecord::Match::Matches) return;
+    std::string error;
+    if (WorkerRecord::save(workerRecordPath(), bundled, error)) {
+        installLog("Worker record written: build=%s size=%lld", bundled.build.c_str(), bundled.size);
+    } else {
+        // Logged once per reason: this runs on each worker check.
+        static std::string reported;
+        if (error != reported) installLog("Worker record not written: %s", error.c_str());
+        reported = error;
+    }
 }
 
 static WorkerInstallState checkDownloadWorker() {
@@ -246,32 +270,43 @@ static WorkerInstallState checkDownloadWorker() {
     term();
     // The system's installing flag counts only while this app tracks a worker install,
     // live or confirmed in this session; a flag left behind by an earlier install does not.
+    WorkerRecord::Record bundled;
+    const bool haveBundled = bundledWorker(bundled);
     if (busy && (workerInstallTaskLive.load() || workerInstallConfirmedThisSession.load())) {
         // The expected build on disk means the install finished; a stale installing flag must not hide it.
         int pkgError = 0, manifestError = 0;
-        if (result == 0 && present && installedWorkerPackageMatch(pkgError, manifestError) == WorkerPackageMatch::Current)
-            return reportWorkerCheck(WorkerInstallState::Current, result, pkgError, manifestError);
+        if (result == 0 && present && installedWorkerPackageMatch(pkgError, manifestError) == WorkerPackageMatch::Current) {
+            if (haveBundled) rememberVerifiedWorker(bundled);
+            return reportWorkerCheck(WorkerInstallState::Current, result, pkgError, manifestError, "digest");
+        }
         return reportWorkerCheck(WorkerInstallState::Installing, 0);
     }
     if (result != 0) return reportWorkerCheck(WorkerInstallState::Unknown, result);
     if (!present) {
         workerInstallConfirmedThisSession = false;
+        WorkerRecord::clear(workerRecordPath());
         return reportWorkerCheck(WorkerInstallState::Missing, 0);
     }
     const bool installedHere = installingKnown && workerInstallConfirmedThisSession;
     int pkgError = 0, manifestError = 0;
     const auto match = installedWorkerPackageMatch(pkgError, manifestError);
-    if (match == WorkerPackageMatch::Different) {
+    const auto recordMatch = haveBundled ? WorkerRecord::matchRecord(workerRecordPath(), bundled) : WorkerRecord::Match::Absent;
+    const auto state = installedState(true, match, installedHere, recordMatch);
+    if (state == WorkerInstallState::Different) {
         workerInstallConfirmedThisSession = false;
-        return reportWorkerCheck(WorkerInstallState::Different, result, pkgError, manifestError);
+        WorkerRecord::clear(workerRecordPath());
+        return reportWorkerCheck(WorkerInstallState::Different, result, pkgError, manifestError, "digest");
     }
-    if (match == WorkerPackageMatch::Current || installedHere)
-        return reportWorkerCheck(WorkerInstallState::Current, result, pkgError, manifestError);
-    return reportWorkerCheck(WorkerInstallState::Installed, 0, pkgError, manifestError);
+    if (state == WorkerInstallState::Current) {
+        const char* basis = match == WorkerPackageMatch::Current ? "digest" : installedHere ? "install" : "record";
+        if (haveBundled && (match == WorkerPackageMatch::Current || installedHere)) rememberVerifiedWorker(bundled);
+        return reportWorkerCheck(WorkerInstallState::Current, result, pkgError, manifestError, basis);
+    }
+    return reportWorkerCheck(WorkerInstallState::Installed, 0, pkgError, manifestError, "none");
 }
 
-bool ps4WorkerInstallVerified() {
-    return checkDownloadWorker() == WorkerInstallState::Current;
+WorkerInstallState ps4WorkerInstallState() {
+    return checkDownloadWorker();
 }
 
 // The store's own update. BGFT refuses a package whose content ID is already installed,

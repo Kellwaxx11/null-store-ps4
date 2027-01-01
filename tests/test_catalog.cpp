@@ -4,6 +4,12 @@ using namespace ns;
 #include <cassert>
 #include <iostream>
 #include <sys/stat.h>
+static WorkerMenuView workerView(WorkerInstallState install, bool running = false) {
+    WorkerMenuView view;
+    view.install = install;
+    view.running = running;
+    return view;
+}
 int main(){
     {
         replaceSources(builtInSources());
@@ -292,16 +298,16 @@ int main(){
     ui.jobs.clear();ui.action(BACK);
     // Download queue: Settings stays closed, only finished downloads install, Square cancels and deletes.
     ui.action(TAB_PREV);assert(ui.tab==TAB_DOWNLOADS);ui.action(SETTINGS);assert(!ui.settings&&ui.torrentSettings&&ui.dialogOpen()&&ui.tab==TAB_DOWNLOADS&&ui.torrentSelected==0);ui.action(CONFIRM);assert(ui.torrent.activeDownloads()==3);ui.action(SETTINGS);assert(!ui.torrentSettings&&!ui.settings&&ui.tab==TAB_DOWNLOADS);ui.torrent=TorrentSettings();saveTorrentSettings("build/test-data",ui.torrent);ui.action(SEARCH);assert(!ui.installPicker);
-    ui.updateWorkerOptions(WorkerInstallState::Missing, false);
+    ui.updateWorkerOptions(workerView(WorkerInstallState::Missing, false));
     ui.action(MANAGE);assert(ui.workerActions.front()==WorkerAction::Install);
     ui.action(CONFIRM);assert(ui.installPicker&&ui.installScanRequest&&!ui.startWorker);ui.action(BACK);
     ui.installScanRequest=false;
-    ui.updateWorkerOptions(WorkerInstallState::Unknown, false);
+    ui.updateWorkerOptions(workerView(WorkerInstallState::Unknown, false));
     assert(ui.workerActions==std::vector<WorkerAction>{WorkerAction::Test});
-    ui.updateWorkerOptions(WorkerInstallState::Current, true);
+    ui.updateWorkerOptions(workerView(WorkerInstallState::Current, true));
     ui.action(MANAGE);assert(ui.workerActions.front()==WorkerAction::Pause);
     ui.action(CONFIRM);assert(ui.pauseWorker&&!ui.workerMenu);ui.pauseWorker=false;
-    ui.updateWorkerOptions(WorkerInstallState::Current, false);
+    ui.updateWorkerOptions(workerView(WorkerInstallState::Current, false));
     ui.action(MANAGE);assert(ui.workerActions.front()==WorkerAction::Start);
     ui.action(DOWN);ui.action(CONFIRM);
     assert(ui.confirmWorkerRemoval&&ui.confirmedWorkerAction==WorkerAction::Reinstall);
@@ -312,18 +318,18 @@ int main(){
     ui.action(CONFIRM);assert(ui.workerMenu&&!ui.uninstallWorker);
     ui.action(CONFIRM);ui.action(DOWN);ui.action(CONFIRM);
     assert(ui.uninstallWorker&&!ui.reinstallWorker&&!ui.confirmWorkerRemoval);ui.uninstallWorker=false;
-    ui.updateWorkerOptions(WorkerInstallState::Different, false);
-    ui.action(MANAGE);assert(ui.workerActions.front()==WorkerAction::Replace);ui.action(BACK);
-    // Installed but not verified after a restart: Start is offered first. While running, Pause comes first,
-    // Start resumes a paused worker, and Stop worker and exit ends it.
-    ui.updateWorkerOptions(WorkerInstallState::Installed, false);
+    ui.updateWorkerOptions(workerView(WorkerInstallState::Different, false));
+    ui.action(MANAGE);assert(ui.workerActions.front()==WorkerAction::Reinstall);ui.action(BACK);
+    // Installed but not verified after a restart: Start is offered first, then Reinstall. While running, Pause
+    // comes first, Stop (Exit) is offered, and no Start row is shown.
+    ui.updateWorkerOptions(workerView(WorkerInstallState::Installed, false));
     assert(ui.workerActions.front()==WorkerAction::Start);
-    assert(std::find(ui.workerActions.begin(), ui.workerActions.end(), WorkerAction::Replace)!=ui.workerActions.end());
-    ui.updateWorkerOptions(WorkerInstallState::Installed, true);
-    assert(std::find(ui.workerActions.begin(), ui.workerActions.end(), WorkerAction::Start)!=ui.workerActions.end());
+    assert(std::find(ui.workerActions.begin(), ui.workerActions.end(), WorkerAction::Reinstall)!=ui.workerActions.end());
+    ui.updateWorkerOptions(workerView(WorkerInstallState::Installed, true));
+    assert(std::find(ui.workerActions.begin(), ui.workerActions.end(), WorkerAction::Start)==ui.workerActions.end());
     assert(std::find(ui.workerActions.begin(), ui.workerActions.end(), WorkerAction::Exit)!=ui.workerActions.end());
     assert(ui.workerActions.front()==WorkerAction::Pause);
-    ui.updateWorkerOptions(WorkerInstallState::Installed, false);
+    ui.updateWorkerOptions(workerView(WorkerInstallState::Installed, false));
     ui.workerStarting=true;
     ui.action(TAB_NEXT);ui.action(MANAGE);ui.action(CONFIRM);
     assert(ui.tab==TAB_DOWNLOADS&&!ui.workerMenu&&!ui.startWorker);

@@ -181,7 +181,49 @@ const std::vector<Scene>& scenes()
         { "background-service", [](StoreState& ui) {
              showQueue(ui);
              ui.action(MANAGE);
-             ui.updateWorkerOptions(WorkerInstallState::Current, true);
+             WorkerMenuView view;
+             view.install = WorkerInstallState::Current;
+             view.running = true;
+             ui.updateWorkerOptions(view);
+         } },
+        // One scene per worker state: the rows and the status line (ui/worker_menu.h).
+        { "worker-not-installed", [](StoreState& ui) {
+             showQueue(ui);
+             ui.action(MANAGE);
+             WorkerMenuView view;
+             view.install = WorkerInstallState::Missing;
+             ui.updateWorkerOptions(view);
+         } },
+        { "worker-installed", [](StoreState& ui) {
+             showQueue(ui);
+             ui.action(MANAGE);
+             WorkerMenuView view;
+             view.install = WorkerInstallState::Current;
+             ui.updateWorkerOptions(view);
+         } },
+        { "worker-paused", [](StoreState& ui) {
+             showQueue(ui);
+             ui.action(MANAGE);
+             WorkerMenuView view;
+             view.install = WorkerInstallState::Current;
+             view.running = true;
+             view.paused = true;
+             ui.updateWorkerOptions(view);
+         } },
+        { "worker-restart", [](StoreState& ui) {
+             showQueue(ui);
+             ui.action(MANAGE);
+             WorkerMenuView view;
+             view.install = WorkerInstallState::Installed;
+             view.restartNeeded = true;
+             ui.updateWorkerOptions(view);
+         } },
+        { "worker-outdated", [](StoreState& ui) {
+             showQueue(ui);
+             ui.action(MANAGE);
+             WorkerMenuView view;
+             view.install = WorkerInstallState::Different;
+             ui.updateWorkerOptions(view);
          } },
         { "trailer-loading", [](StoreState& ui) {
              ui.action(CONFIRM);

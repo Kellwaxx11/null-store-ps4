@@ -7,7 +7,7 @@
 #include "network_ps4.h"
 #endif
 using namespace PortalIPC;
-ServiceClient::ServiceClient(std::string p):root(p){pthread_mutex_init(&mutex,0);pthread_cond_init(&changed,0);status="Connecting to background service...";}
+ServiceClient::ServiceClient(std::string p):root(p){pthread_mutex_init(&mutex,0);pthread_cond_init(&changed,0);status="Connecting to background service...";workerPausedByStore=!readFile(root+"/worker-paused.txt").empty();}
 ServiceClient::~ServiceClient(){pthread_mutex_lock(&mutex);quitting=true;pthread_cond_signal(&changed);pthread_mutex_unlock(&mutex);if(started)pthread_join(thread,0);pthread_cond_destroy(&changed);pthread_mutex_destroy(&mutex);}
 bool ServiceClient::start(){if(started)return true;started=pthread_create(&thread,0,entry,this)==0;return started;}
 void* ServiceClient::entry(void*p){static_cast<ServiceClient*>(p)->loop();return 0;}
@@ -40,6 +40,21 @@ std::string ServiceClient::connectionStatus(){pthread_mutex_lock(&mutex);auto s=
 void ServiceClient::setup(){pthread_mutex_lock(&mutex);setupRequested=true;setupBusy=true;pthread_cond_signal(&changed);pthread_mutex_unlock(&mutex);}
 void ServiceClient::pauseService(){pthread_mutex_lock(&mutex);pauseRequested=true;pthread_cond_signal(&changed);pthread_mutex_unlock(&mutex);}
 void ServiceClient::exitService(bool quiet){pthread_mutex_lock(&mutex);stopRequested=true;quietStop=quiet;pthread_cond_signal(&changed);pthread_mutex_unlock(&mutex);}
+// The pause is the store's own: the worker has no paused flag in its PING reply (protocol 11).
+void ServiceClient::rememberWorkerPaused(bool paused) {
+    pthread_mutex_lock(&mutex);
+    workerPausedByStore = paused;
+    pthread_mutex_unlock(&mutex);
+    const std::string path = root + "/worker-paused.txt";
+    if (paused) writeFile(path, "paused\n");
+    else unlink(path.c_str());
+}
+bool ServiceClient::workerPaused() {
+    pthread_mutex_lock(&mutex);
+    const bool paused = workerPausedByStore;
+    pthread_mutex_unlock(&mutex);
+    return paused;
+}
 void ServiceClient::workerStatus(bool& running, bool& current) {
     pthread_mutex_lock(&mutex);
     running = processRunning;
@@ -54,13 +69,13 @@ void ServiceClient::loop(){
 #endif
     unsigned verifiedPid=0;for(;;){pthread_mutex_lock(&mutex);if(quitting){pthread_mutex_unlock(&mutex);return;}bool setup=setupRequested,pauseReq=pauseRequested,stop=stopRequested,quiet=quietStop;setupRequested=pauseRequested=stopRequested=false;std::vector<std::string>pending;pending.swap(commands);pthread_mutex_unlock(&mutex);std::string error,reply;
 #ifndef PORTAL_HOST
-    if(setup){pthread_mutex_lock(&mutex);status="Setting up background service...";lastSetupError.clear();pthread_mutex_unlock(&mutex);bool ok=portalStartPackagedWorker(error);pthread_mutex_lock(&mutex);notice=ok?"Background service started. Downloads can continue after closing NULL_store.":error;lastSetupError=ok?std::string():error;pthread_mutex_unlock(&mutex);pthread_mutex_lock(&mutex);setupBusy=false;pthread_mutex_unlock(&mutex);}
+    if(setup){pthread_mutex_lock(&mutex);status="Setting up background service...";lastSetupError.clear();pthread_mutex_unlock(&mutex);bool ok=portalStartPackagedWorker(error);if(ok)rememberWorkerPaused(false);pthread_mutex_lock(&mutex);notice=ok?"Background service started. Downloads can continue after closing NULL_store.":error;lastSetupError=ok?std::string():error;pthread_mutex_unlock(&mutex);pthread_mutex_lock(&mutex);setupBusy=false;pthread_mutex_unlock(&mutex);}
 #endif
 #ifdef PORTAL_HOST
     if(setup){pthread_mutex_lock(&mutex);setupBusy=false;notice="Native service installation is unavailable in the host test.";pthread_mutex_unlock(&mutex);}
 #endif
-    if(pauseReq){Writer w;w.u32(WORKER_PAUSE);bool paused=call(w,reply,error);pthread_mutex_lock(&mutex);notice=paused?"Worker paused. Downloads wait until you choose Start worker.":"Could not pause the worker: "+error;pthread_mutex_unlock(&mutex);}
-    if(stop){Writer w;w.u32(WORKER_EXIT);bool exited=call(w,reply,error);pthread_mutex_lock(&mutex);if(!quiet)notice=exited?"Worker stopped. Restart the PS4 to start it again.":"Could not confirm worker shutdown: "+error;pthread_mutex_unlock(&mutex);}
+    if(pauseReq){Writer w;w.u32(WORKER_PAUSE);bool paused=call(w,reply,error);if(paused)rememberWorkerPaused(true);pthread_mutex_lock(&mutex);notice=paused?"Worker paused. Downloads wait until you choose Start worker.":"Could not pause the worker: "+error;pthread_mutex_unlock(&mutex);}
+    if(stop){Writer w;w.u32(WORKER_EXIT);bool exited=call(w,reply,error);if(exited)rememberWorkerPaused(false);pthread_mutex_lock(&mutex);if(!quiet)notice=exited?"Worker stopped. Restart the PS4 to start it again.":"Could not confirm worker shutdown: "+error;pthread_mutex_unlock(&mutex);}
     Writer ping;ping.u32(PING);bool ok=call(ping,reply,error);bool compatible=false;std::string runningBuild;if(ok){try{Reader r(reply);compatible=r.u32()==VERSION;runningBuild=r.string();const unsigned pid=r.u32();r.end();
 #ifndef PORTAL_HOST
         if(compatible && (!pid || pid!=verifiedPid)){

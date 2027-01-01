@@ -40,7 +40,7 @@ inline bool recordWorkerLaunch(const std::string& root, const std::string& path,
     const int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0644);
     if (fd < 0) {
         error = errno == EEXIST ?
-            "This worker's previous start failed or was interrupted. Keep NULL_store open to download." :
+            "The last worker start has not finished. Wait two minutes, then press Start worker again." :
             "Could not save the worker start record (errno " + std::to_string(errno) + ").";
         return false;
     }

@@ -70,9 +70,9 @@ Select **Play trailer** and press **X**, or press **L3** on the game page. On se
 
 ### Keep downloads running after closing the store
 
-1. Open **Downloads → L3 → Install included worker**. Confirm installation and wait for it to finish.
+1. Open **Downloads → L3 → Install worker**. Confirm installation and wait for it to finish.
 2. Open **Downloads → L3 → Start worker**. Once the menu offers **Pause worker**, you can close NULL_store and leave the PS4 awake with HEN active.
-3. **Pause worker** holds the downloads and keeps the worker running; **Start worker** resumes them. **Stop worker and exit** ends the worker. After that, restart the PS4 before you start the worker again. **Uninstall worker** removes the worker and keeps the queue and downloaded files.
+3. **Pause worker** holds the downloads and keeps the worker running; **Start worker** resumes them. **Stop worker** ends the worker. After that, restart the PS4 before you start the worker again. **Uninstall worker** removes the worker and keeps the queue and downloaded files.
 
 ![Background downloads menu showing the actions for an installed, running worker](screenshots/background-service.png)
 

@@ -190,6 +190,21 @@ build/test_native_storage: tests/test_native_storage.c src/native_storage.h
 test-native-storage: build/test_native_storage
 	./build/test_native_storage
 
+# Worker verification after a restart (record, install state, launch gate) and the worker menu rows (pure logic).
+build/test_worker_record: tests/test_worker_record.cpp src/worker_record.h src/worker_launch_gate.h src/worker_install_state.h src/worker_package.h src/json_lite.h
+	$(HOST_CXX) -std=c++17 -O1 -g -fsanitize=address,undefined -Isrc tests/test_worker_record.cpp -o $@
+.PHONY: test-worker-record
+test: test-worker-record
+test-worker-record: build/test_worker_record
+	./build/test_worker_record
+
+build/test_worker_menu: tests/test_worker_menu.cpp src/ui/worker_menu.h src/worker_install_state.h
+	$(HOST_CXX) -std=c++17 -O1 -g -fsanitize=address,undefined -Isrc tests/test_worker_menu.cpp -o $@
+.PHONY: test-worker-menu
+test: test-worker-menu
+test-worker-menu: build/test_worker_menu
+	./build/test_worker_menu
+
 # Worker start decision and boot markers (pure logic), and the control commands against a live service loop.
 build/test_worker_start_decision: tests/test_worker_start_decision.cpp src/worker_boot_state.h
 	$(HOST_CXX) -std=c++17 -O1 -g -fsanitize=address,undefined -Isrc tests/test_worker_start_decision.cpp -o $@

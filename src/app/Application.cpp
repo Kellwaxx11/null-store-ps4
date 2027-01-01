@@ -677,17 +677,24 @@ void Application::syncWorkers()
             nextWorkerCheck_ = now + 2000000;
             installer_->checkWorker();
         }
+        if (now >= nextRestartCheck_) {
+            nextRestartCheck_ = now + 2000000;
+            workerRestartNeeded_ = portalWorkerNeedsRestart();
+        }
         auto installed = installer_->workerInstallState();
         bool running = false, verified = false;
         downloads_->workerStatus(running, verified);
         if (verified && running) installed = WorkerInstallState::Current;
-        if (ui.workerInstall != installed || ui.workerRunning != running ||
-            ui.workerRemovalBusy != workerMenuWasBusy_) {
-            ui.updateWorkerOptions(installed, running);
-            workerMenuWasBusy_ = ui.workerRemovalBusy;
-        }
+        WorkerMenuView view;
+        view.install = installed;
+        view.running = running;
+        view.paused = running && downloads_->workerPaused();
+        view.restartNeeded = !running && workerRestartNeeded_;
+        view.busy = ui.workerRemovalBusy;
+        if (ui.workerView != view) ui.updateWorkerOptions(view);
     } else {
         nextWorkerCheck_ = 0;
+        nextRestartCheck_ = 0;
     }
     const std::string connection = downloads_->connectionStatus();
     if (connection != ui.serviceStatus) {

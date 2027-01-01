@@ -5,6 +5,10 @@
 #include "worker_entry.h"
 #include "worker_launch_attempt.h"
 #include "worker_boot_state.h"
+#include "worker_package.h"
+#include "worker_record.h"
+#include "worker_launch_gate.h"
+#include "data_root.h"
 #include <orbis/SystemService.h>
 #include <orbis/UserService.h>
 #include <orbis/libkernel.h>
@@ -58,13 +62,45 @@ bool portalWorkerBuildCompatible(const std::string& build){
     return build.size()==64 && build==bundled;
 }
 
+// Boot markers for this boot. A marker counts as this boot when it matches, or when the clock is untrusted
+// (fail closed). Shared by the start decision and the menu.
+struct BootMarkers {
+    WorkerBoot::MarkerCheck launchCheck, exitCheck;
+    bool launched = false, exited = false;
+};
+
+static BootMarkers readBootMarkers(const std::string& root, const WorkerBoot::BootReadings& clock) {
+    WorkerBoot::Marker launchRecord, exitRecord;
+    const bool launchPresent = WorkerBoot::readMarker(root + "/worker-boot-launch.txt", launchRecord);
+    const bool exitPresent = WorkerBoot::readMarker(root + "/worker-boot-exit.txt", exitRecord);
+    BootMarkers markers;
+    markers.launchCheck = WorkerBoot::checkMarker(launchPresent, launchRecord, clock);
+    markers.exitCheck = WorkerBoot::checkMarker(exitPresent, exitRecord, clock);
+    markers.launched = markers.launchCheck.state == WorkerBoot::MarkerState::ThisBoot ||
+                       markers.launchCheck.state == WorkerBoot::MarkerState::Untrusted;
+    markers.exited = markers.exitCheck.state == WorkerBoot::MarkerState::ThisBoot ||
+                     markers.exitCheck.state == WorkerBoot::MarkerState::Untrusted;
+    return markers;
+}
+
+// True when this boot already launched or stopped the worker, so Start is refused until the PS4 restarts.
+// Read for the worker menu only: nothing is written and nothing is logged.
+bool portalWorkerNeedsRestart() {
+    WorkerBoot::BootReadings clock;
+    std::string clockError;
+    const long long processAge = static_cast<long long>(sceKernelGetProcessTime() / 1000000ULL);
+    if (!WorkerBoot::readBootClocks(processAge, clock, clockError)) return false;
+    const BootMarkers markers = readBootMarkers(nullStoreDataRoot(), clock);
+    return WorkerBoot::decideStart(false, markers.launched, markers.exited) == WorkerBoot::StartDecision::RefuseUntilReboot;
+}
+
 // Resumes a worker that is already running (after Pause worker). No PS4 launch is made.
 static bool portalWorkerResume(std::string& error) {
     PortalIPC::Writer w;
     w.u32(PortalIPC::WORKER_RESUME);
     std::string reply, why;
     if (!PortalIPC::request(w.bytes, reply, why)) {
-        error = "Could not resume the worker. Keep NULL_store open to download.";
+        error = "The worker did not respond to Resume worker. Press Resume worker again. If it still fails, restart the PS4.";
         serviceSetupLog(false, "Worker resume failed: %s", why.c_str());
         return false;
     }
@@ -96,11 +132,9 @@ bool portalStartPackagedWorker(std::string& error) {
             return false;
         }
         serviceSetupLog(false, "boot clocks: %s", WorkerBoot::describeBootReadings(clock).c_str());
-        WorkerBoot::Marker launchRecord, exitRecord;
-        const bool launchPresent = WorkerBoot::readMarker(root + "/worker-boot-launch.txt", launchRecord);
-        const bool exitPresent = WorkerBoot::readMarker(root + "/worker-boot-exit.txt", exitRecord);
-        const WorkerBoot::MarkerCheck launchCheck = WorkerBoot::checkMarker(launchPresent, launchRecord, clock);
-        const WorkerBoot::MarkerCheck exitCheck = WorkerBoot::checkMarker(exitPresent, exitRecord, clock);
+        const BootMarkers markers = readBootMarkers(root, clock);
+        const WorkerBoot::MarkerCheck& launchCheck = markers.launchCheck;
+        const WorkerBoot::MarkerCheck& exitCheck = markers.exitCheck;
         const WorkerBoot::MarkerState launchState = launchCheck.state, exitState = exitCheck.state;
         for (const auto* check : {&launchCheck, &exitCheck}) {
             if (!check->disagrees) continue;
@@ -108,11 +142,9 @@ bool portalStartPackagedWorker(std::string& error) {
                             "marker counts as this boot (fail closed)", check->wallDelta, check->uptimeDelta,
                             WorkerBoot::kSameBootToleranceSeconds);
         }
-        // An untrusted clock with a marker fails closed: the marker counts as this boot.
-        launchedThisBoot = launchState == WorkerBoot::MarkerState::ThisBoot ||
-                           launchState == WorkerBoot::MarkerState::Untrusted;
-        exitedThisBoot = exitState == WorkerBoot::MarkerState::ThisBoot ||
-                         exitState == WorkerBoot::MarkerState::Untrusted;
+        // An untrusted clock with a marker fails closed: the marker counts as this boot (readBootMarkers).
+        launchedThisBoot = markers.launched;
+        exitedThisBoot = markers.exited;
         serviceSetupLog(false, "boot marker check: boot=%lld trusted=%d launch=%s exit=%s", clock.boot,
                         clock.trusted ? 1 : 0, WorkerBoot::markerStateName(launchState),
                         WorkerBoot::markerStateName(exitState));
@@ -157,15 +189,24 @@ bool portalStartPackagedWorker(std::string& error) {
     const std::string attempt = root + "/worker-launch-" + expected + ".pending";
     if (access(attempt.c_str(), F_OK) == 0) {
         if (!workerLaunchRecordStale(attempt, 120, time(nullptr))) {
-            error = "This worker's previous start failed or was interrupted. Keep NULL_store open to download.";
+            error = "The last worker start has not finished. Wait two minutes, then press Start worker again.";
             serviceSetupLog(false, "Worker launch blocked by previous start record");
             return false;
         }
         serviceSetupLog(false, "Removing stale worker start record");
         unlink(attempt.c_str());
     }
-    if (!ps4WorkerInstallVerified()) {
-        error = "The installed worker could not be verified. Keep NULL_store open to download.";
+    // The install state and the verified-build record decide (worker_launch_gate.h). LaunchAndCheck is the one
+    // launch allowed when the installed worker cannot be read: the running worker must report the bundled build
+    // over IPC below, and then the record is written.
+    WorkerRecord::Record bundled;
+    const bool haveBundled = WorkerRecord::bundledRecord(expected, kIncludedWorkerPkg, bundled);
+    const auto recordMatch = haveBundled ?
+        WorkerRecord::matchRecord(WorkerRecord::recordPath(root), bundled) : WorkerRecord::Match::Absent;
+    const LaunchGate gate = launchGate(ps4WorkerInstallState(), recordMatch);
+    serviceSetupLog(false, "Worker launch gate: %s (record %s)", launchGateName(gate), WorkerRecord::matchName(recordMatch));
+    if (gate != LaunchGate::Verified && gate != LaunchGate::LaunchAndCheck) {
+        error = launchGateMessage(gate);
         serviceSetupLog(false, "Worker launch skipped: %s", error.c_str());
         return false;
     }
@@ -220,11 +261,23 @@ bool portalStartPackagedWorker(std::string& error) {
         error = "Download Worker did not answer. Restart the PS4 before trying again.";
         serviceSetupLog(false, "Worker did not answer after launch; boot record kept");
     } else if (!portalWorkerBuildCompatible(runningBuild())) {
-        error = "A different worker is running. Finish its downloads before switching builds.";
+        // The worker that answered is not the bundled build, so the installed one is outdated. It is not
+        // relaunched in this boot (the boot launch record stays), and the record is cleared.
+        error = launchGateMessage(LaunchGate::Outdated);
+        WorkerRecord::clear(WorkerRecord::recordPath(root));
+        serviceSetupLog(false, "Worker answered with a build other than the bundled one; record cleared; no relaunch this boot");
     } else {
         if (unlink(attempt.c_str()) != 0 && errno != ENOENT)
             serviceSetupLog(false, "Could not clear the completed worker start record: errno=%d", errno);
         removeWorkerLaunchRecords(root, "");
+        if (gate == LaunchGate::LaunchAndCheck && haveBundled) {
+            std::string recordError;
+            if (WorkerRecord::save(WorkerRecord::recordPath(root), bundled, recordError))
+                serviceSetupLog(false, "Worker build verified over IPC; record written: build=%s size=%lld",
+                                bundled.build.c_str(), bundled.size);
+            else
+                serviceSetupLog(false, "Worker build verified over IPC; record not written: %s", recordError.c_str());
+        }
     }
     serviceSetupLog(false, "Packaged worker result: %s", error.empty() ? "ready" : error.c_str());
     return error.empty();

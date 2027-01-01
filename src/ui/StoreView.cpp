@@ -201,11 +201,9 @@ void StoreView::draw(StoreState& s, float dt, const Texture* trailerFrame, Trail
             dialogHints(frame, {{{Key::Cross}, tr("Select")}, {{Key::Circle}, tr("Back")}});
         } else if (s.confirmWorkerRemoval) {
             const bool uninstall = s.confirmedWorkerAction == WorkerAction::Uninstall;
-            const Rect frame = dialog(1000, 500, uninstall ? "Uninstall download worker?" :
-                                      s.confirmedWorkerAction == WorkerAction::Reinstall ?
-                                      "Reinstall download worker?" : "Replace download worker?");
+            const Rect frame = dialog(1000, 500, uninstall ? "Uninstall download worker?" : "Reinstall download worker?");
             r_.textFit(uninstall ? "Downloads can continue in the open store. Your files and queue are kept." :
-                       "The current worker will be removed. You can then install the included build.",
+                       "The current worker will be removed. Then the included build is installed.",
                        frame.x + 56, frame.y + 145, kFontBody, kDim, frame.w - 112);
             option(box(frame.x + 56, frame.y + 195, frame.w - 112, 58), tr("Cancel"), kFontBody, s.menuChoice == 0);
             option(box(frame.x + 56, frame.y + 265, frame.w - 112, 58), uninstall ? "Uninstall worker" : tr("Continue"), kFontBody, s.menuChoice == 1);
@@ -214,18 +212,11 @@ void StoreView::draw(StoreState& s, float dt, const Texture* trailerFrame, Trail
             const char* remove[] = {"Remove and keep files", "Remove and delete files", "Cancel"};
             const int count = s.workerMenu ? static_cast<int>(s.workerActions.size()) : 3;
             const Rect frame = dialog(1000, 240 + 70 * count, s.workerMenu ? "Background downloads" : "Remove download");
-            if (s.workerMenu && s.workerActions.size() == 1) {
-                const char* status = s.workerRemovalBusy ? "Updating worker…" :
-                                     s.workerInstall == WorkerInstallState::Installing ? "Worker installation is in progress…" :
-                                     s.workerInstall == WorkerInstallState::Unknown ? "Could not determine whether the worker is installed." :
-                                     "Checking worker installation…";
-                const bool busy = s.workerRemovalBusy || s.workerInstall == WorkerInstallState::Installing ||
-                                  s.workerInstall == WorkerInstallState::Unchecked;
+            if (s.workerMenu) {
+                // The status line above the rows, from the same rules as the rows (ui/worker_menu.h).
+                const bool busy = workerMenuBusyStatus(s.workerView);
                 if (busy) spinner(frame.x + 68, frame.y + 120, 9);
-                r_.textFit(status, frame.x + (busy ? 92 : 56), frame.y + 126, kFontLabel, kDim, frame.w - 148);
-            } else if (s.workerMenu && s.workerInstall == WorkerInstallState::Installed) {
-                r_.textFit(s.workerRunning ? "Worker installed and running." : "Worker installed. Not running.",
-                           frame.x + 56, frame.y + 126, kFontLabel, kDim, frame.w - 112);
+                r_.textFit(s.workerStatus, frame.x + (busy ? 92 : 56), frame.y + 126, kFontLabel, kDim, frame.w - 148);
             }
             for (int i = 0; i < count; ++i)
                 option(box(frame.x + 56, frame.y + 150 + i * 70, frame.w - 112, 58),

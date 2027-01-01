@@ -11,7 +11,7 @@ inline std::string installStatusText(const InstallPackage& package){
     if(package.percent>0&&package.percent<100)return "Installing  "+std::to_string(package.percent)+"%";
     return "Installing";
 }
-enum class WorkerInstallState { Unchecked, Unknown, Missing, Current, Different, Installed, Installing };
+#include "worker_install_state.h"
 
 struct InstallBackend {
     bool (*registerTask)(const InstallPackage&,int&,std::string&);
@@ -61,7 +61,9 @@ public:
     void scan(int);void scan(int,const std::string&,bool extractArchives=false);void submit(const std::string&);void submitAll(int);void continueInstallAll();void cancelRemaining();bool snapshot(uint64_t&,std::vector<InstallPackage>&,bool&,std::string&,InstallBatchProgress* = nullptr);
 };
 InstallBackend ps4InstallBackend();
-bool ps4WorkerInstallVerified();
+// The worker install state as the store sees it now. Start is launched only for Current (or, with no record,
+// one launch checked over IPC): see worker_launch_gate.h.
+WorkerInstallState ps4WorkerInstallState();
 // Applies a verified package to the installed store in place (see installer_ps4.cpp).
 bool installPackageInPlace(const std::string&, std::string&);
 bool ps4QueueDirectDownload(const std::string& url, const std::string& contentId, const std::string& contentName,

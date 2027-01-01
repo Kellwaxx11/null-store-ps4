@@ -8,6 +8,7 @@
 #include "install_log.h"
 #include "bgft_abi.h"
 #include "worker_launch_attempt.h"
+#include "worker_record.h"
 #include <dirent.h>
 #include <sys/stat.h>
 #include <fcntl.h>
@@ -307,6 +308,7 @@ void PackageInstaller::loop(){for(;;){pthread_mutex_lock(&mutex);if(quitting){pt
             unlink((root + "/worker-enabled.txt").c_str());
             unlink(workerPath(root).c_str());
             removeWorkerLaunchRecords(root, "");
+            WorkerRecord::clear(WorkerRecord::recordPath(root));
             const auto previous = tasks.size();
             tasks.erase(std::remove_if(tasks.begin(), tasks.end(), [](const InstallPackage& p) {
                 return p.jobId == 0 && p.contentId == workerContentId;

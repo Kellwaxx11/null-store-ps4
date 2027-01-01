@@ -11,6 +11,7 @@
 #include "download_model.h"
 #include "download_paths.h"
 #include "installer.h"
+#include "ui/worker_menu.h"
 #include "archive_extractor.h"
 #include "game_details.h"
 #ifdef _WIN32
@@ -54,22 +55,7 @@ enum Action {
     SETTINGS  // OPTIONS on the catalogue
 };
 
-enum class WorkerAction { Start, Pause, Exit, Install, Replace, Reinstall, Uninstall, Test };
 enum class DetailFocus { Version, Download, Media };
-
-inline const char* workerActionLabel(WorkerAction action) {
-    switch (action) {
-        case WorkerAction::Start: return "Start worker";
-        case WorkerAction::Pause: return "Pause worker";
-        case WorkerAction::Exit: return "Stop worker and exit";
-        case WorkerAction::Install:
-        case WorkerAction::Replace: return "Install included worker";
-        case WorkerAction::Reinstall: return "Reinstall worker";
-        case WorkerAction::Uninstall: return "Uninstall worker";
-        case WorkerAction::Test: return "Test torrent connection";
-    }
-    return "";
-}
 
 // The rows of Settings, top to bottom.
 enum SettingsRow {
@@ -193,39 +179,24 @@ struct StoreState {
     bool startWorker = false, pauseWorker = false, exitWorker = false, probeTorrent = false;
     // Circle on the main screen: the exit menu, and the requests it makes of the application.
     bool exitMenu = false, exitRequest = false, quitRequest = false, stopAndQuitRequest = false;
-    bool workerRunning = false, workerStarting = false, reinstallWorker = false;
+    bool workerStarting = false, reinstallWorker = false;
     WorkerAction confirmedWorkerAction = WorkerAction::Uninstall;
+    // The worker menu's state, its rows and its status line (ui/worker_menu.h).
+    WorkerMenuView workerView;
     WorkerInstallState workerInstall = WorkerInstallState::Unchecked;
+    bool workerRunning = false;
+    std::string workerStatus;
     std::vector<WorkerAction> workerActions{WorkerAction::Test};
 
-    void updateWorkerOptions(WorkerInstallState installed, bool running) {
-        workerInstall = installed;
-        workerRunning = running;
+    void updateWorkerOptions(const WorkerMenuView& view) {
+        workerView = view;
+        workerInstall = view.install;
+        workerRunning = view.running;
         const bool hadOptions = workerActions.size() > 1;
         const int previous = std::clamp(menuChoice, 0, static_cast<int>(workerActions.size()) - 1);
         const WorkerAction selectedAction = workerActions[previous];
-        workerActions.clear();
-        if (!workerRemovalBusy) {
-            // Start is offered while the worker runs too: it resumes a paused worker and changes nothing otherwise.
-            if (running) {
-                workerActions.push_back(WorkerAction::Pause);
-                if (installed != WorkerInstallState::Different) workerActions.push_back(WorkerAction::Start);
-                workerActions.push_back(WorkerAction::Exit);
-            }
-            if (installed == WorkerInstallState::Current) {
-                if (!running) workerActions.push_back(WorkerAction::Start);
-                workerActions.push_back(WorkerAction::Reinstall);
-                workerActions.push_back(WorkerAction::Uninstall);
-            } else if (installed == WorkerInstallState::Installed || installed == WorkerInstallState::Different) {
-                // Installed but not verified after a restart: the store still offers Start, as for a Current worker.
-                if (!running && installed == WorkerInstallState::Installed) workerActions.push_back(WorkerAction::Start);
-                workerActions.push_back(WorkerAction::Replace);
-                workerActions.push_back(WorkerAction::Uninstall);
-            } else if (!running && installed == WorkerInstallState::Missing) {
-                workerActions.push_back(WorkerAction::Install);
-            }
-        }
-        workerActions.push_back(WorkerAction::Test);
+        workerActions = workerMenuRows(view);
+        workerStatus = workerMenuStatus(view);
         if (workerMenu) {
             const auto found = std::find(workerActions.begin(), workerActions.end(), selectedAction);
             menuChoice = !hadOptions || found == workerActions.end() ? 0 : static_cast<int>(found - workerActions.begin());
@@ -901,12 +872,12 @@ struct StoreState {
                     hideDeletedJobs();
                 } else if (workerMenu) {
                     switch (workerActions[menuChoice]) {
-                        case WorkerAction::Start: startWorker = true; break;
+                        case WorkerAction::Start:
+                        case WorkerAction::Resume: startWorker = true; break;
                         case WorkerAction::Pause: pauseWorker = true; break;
                         case WorkerAction::Exit: exitWorker = true; break;
                         case WorkerAction::Install: openWorkerInstaller(); break;
                         case WorkerAction::Test: probeTorrent = true; break;
-                        case WorkerAction::Replace:
                         case WorkerAction::Reinstall:
                         case WorkerAction::Uninstall:
                             confirmedWorkerAction = workerActions[menuChoice];
