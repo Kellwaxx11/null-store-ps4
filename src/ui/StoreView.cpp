@@ -162,6 +162,18 @@ void StoreView::draw(StoreState& s, float dt, const Texture* trailerFrame, Trail
     if (open) {
         r_.rect(box(0, 0, kScreenW, kScreenH), kScrim.withAlpha(kScrim.a * shown));
         r_.pushOpacity(shown);
+        // Settings is the lowest overlay: every dialog drawn below is on top of it. Its own choices
+        // (the pickers) replace the panel and are drawn last, in their own chain.
+        const bool settingsUnder = s.settings && !(s.downloadLocationPicker || s.sourceFilterPicker || s.sortPicker ||
+                                                   s.downloadPolicyPicker || s.debridPicker || s.torrentSettings);
+        if (settingsUnder) {
+            drawSettings(s);
+            // A dialog opened over Settings dims the panel under it, as it dims the screen under any dialog.
+            // The dialog panels are translucent, so without this the rows show through them.
+            if (open & ~(8u | 16u | 32u | 64u | 128u | 16384u | 65536u)) {
+                r_.rect(box(0, 0, kScreenW, kScreenH), kScrim.withAlpha(kScrim.a * shown));
+            }
+        }
         if (s.workerStarting) {
             const Rect frame = dialog(1000, 340, tr("Starting BG worker"));
             spinner(frame.x + 74, frame.y + 147, 12);
@@ -210,7 +222,7 @@ void StoreView::draw(StoreState& s, float dt, const Texture* trailerFrame, Trail
         if (s.versionPicker) drawVersionPicker(s);
         if (s.screenshotOpen) drawScreenshot(s);
         if (s.trailerOpen) drawTrailer(s, trailerStatus, trailerProgress);
-        // Settings and the choices it opens: only the one on top is drawn.
+        // The choices Settings opens: only the one on top is drawn, over the panel.
         if (s.downloadLocationPicker) {
             drawLocationPicker(s);
         } else if (s.sourceFilterPicker) {
@@ -223,9 +235,6 @@ void StoreView::draw(StoreState& s, float dt, const Texture* trailerFrame, Trail
             drawDebridPicker(s);
         } else if (s.torrentSettings) {
             drawTorrentSettings(s);
-        } else if (s.settings && !s.updateInstallDialog) {
-            // The Install update dialog opens over Settings: Settings is not drawn under it.
-            drawSettings(s);
         }
         r_.popOpacity();
     }
