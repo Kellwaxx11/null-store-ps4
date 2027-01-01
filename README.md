@@ -179,6 +179,10 @@ Special thanks to Phoenixx1202 for the Piglet storefront redesign, grouped game 
 
 Thanks to notnameddev for phone-based catalogue setup, and to everyone who tested builds and reported issues. [Phone setup PR](https://github.com/lastrowcritic/null-store-ps4/pull/5)
 
+Thanks to ntamas94 for magnet-link downloads, the BTDigg, BT4G, The Pirate Bay, BitSearch and Torrents-CSV sources, the Hungarian interface and the update check from the fork's releases.
+
+Thanks to Kellwa for direct Real-Debrid PKG downloads, parallel archive downloads, the archive picker, and game descriptions and metadata in the store.
+
 ## Third-party software
 
 Trailer playback uses [FFmpeg 8.1.3](https://ffmpeg.org/releases/ffmpeg-8.1.3.tar.xz) for H.264 video and AAC audio. The package includes the [LGPL notice](assets/licenses/FFmpeg-LGPL-2.1.txt).
