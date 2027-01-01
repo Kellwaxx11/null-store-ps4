@@ -203,3 +203,10 @@ build/test_download_method: tests/test_download_method.cpp tests/test_source_set
 test: test-download-method
 test-download-method: build/test_download_method
 	./build/test_download_method
+build/test_update: tests/test_update.cpp src/update_model.h src/json_min.h
+	@mkdir -p build
+	$(HOST_CXX) -std=c++17 -O1 -g -fsanitize=address,undefined -Isrc tests/test_update.cpp -o $@
+.PHONY: test-update
+test: test-update
+test-update: build/test_update
+	./build/test_update
