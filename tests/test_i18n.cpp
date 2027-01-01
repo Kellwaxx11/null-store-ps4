@@ -45,6 +45,13 @@ int main()
     assert(trMessage("Verifying saved pieces: 50%") == "Vérification des parties enregistrées : 50 %");
     assert(trMessage("Installing  73%") == "Installation  73 %");
 
+    // Hungarian: the PC preview code and the console code, and rows with their own Hungarian text.
+    assert(languageFromName("hu") == Language::Hungarian && languageFromConsole(24) == Language::Hungarian);
+    setLanguage(Language::Hungarian);
+    assert(std::string(tr("Close NULL_store")) == "NULL_store bez\xC3\xA1rása");
+    assert(std::string(tr("The newest release has no SHA256SUMS.txt.")) == "A legfrissebb kiadásban nincs SHA256SUMS.txt fájl.");
+    setLanguage(Language::English);
+
     for (const auto language : {Language::Portuguese, Language::Spanish, Language::Turkish, Language::French, Language::Italian}) {
         setLanguage(language);
         for (const auto* label : {"BG worker", "Install BG worker", "Start BG worker", "Stop BG worker",

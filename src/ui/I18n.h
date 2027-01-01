@@ -5,7 +5,7 @@
 // -----------------------------------------------------------------------------
 // The store's texts in the console's language. English is written in the
 // code and is the default; src/ui/I18n.cpp holds a row per text with its
-// Brazilian Portuguese, Spanish, Turkish, French and Italian versions.
+// Brazilian Portuguese, Spanish, Turkish, French, Italian and Hungarian versions.
 //
 // A text whose parts vary is written with {0}, {1}, {2}:
 //     trf("{0} versions", "3")              -> "3 versões"
@@ -16,7 +16,7 @@
 // -----------------------------------------------------------------------------
 namespace ns {
 
-enum class Language { English, Portuguese, Spanish, Turkish, French, Italian, Count };
+enum class Language { English, Portuguese, Spanish, Turkish, French, Italian, Hungarian, Count };
 
 void setLanguage(Language language);
 Language currentLanguage();
