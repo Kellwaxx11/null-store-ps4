@@ -162,16 +162,13 @@ void StoreView::draw(StoreState& s, float dt, const Texture* trailerFrame, Trail
     if (open) {
         r_.rect(box(0, 0, kScreenW, kScreenH), kScrim.withAlpha(kScrim.a * shown));
         r_.pushOpacity(shown);
-        // Settings is the lowest overlay: every dialog drawn below is on top of it. Its own choices
-        // (the pickers) replace the panel and are drawn last, in their own chain.
-        const bool settingsUnder = s.settings && !(s.downloadLocationPicker || s.sourceFilterPicker || s.sortPicker ||
-                                                   s.downloadPolicyPicker || s.debridPicker || s.torrentSettings);
-        if (settingsUnder) {
-            drawSettings(s);
-            // A dialog opened over Settings dims the panel under it, as it dims the screen under any dialog.
-            // The dialog panels are translucent, so without this the rows show through them.
-            if (open & ~(8u | 16u | 32u | 64u | 128u | 16384u | 65536u)) {
-                r_.rect(box(0, 0, kScreenW, kScreenH), kScrim.withAlpha(kScrim.a * shown));
+        // Settings is drawn only when it is the top overlay. Under another dialog it would show through
+        // the translucent panel; the other dialogs sit over the dimmed screen instead.
+        const unsigned settingsChoices = 16u | 32u | 64u | 128u | 16384u | 65536u;
+        if (s.settings && !(open & ~(8u | settingsChoices))) {
+            if (!(s.downloadLocationPicker || s.sourceFilterPicker || s.sortPicker || s.downloadPolicyPicker ||
+                  s.debridPicker || s.torrentSettings)) {
+                drawSettings(s);
             }
         }
         if (s.workerStarting) {
