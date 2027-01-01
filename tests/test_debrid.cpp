@@ -336,6 +336,33 @@ int main()
         assert(readFile(dir + "/update.pkg") == std::string(64, 'a'));
     }
 
+    // Premiumize: the key travels in the Authorization header, never in a URL or body. The first
+    // call is refused on purpose; only the requests are checked. The settings are restored after.
+    {
+        writeFile("build/debrid-test/settings.txt", "debrid=3\n");
+        writeFile("build/debrid-test/debrid-keys.txt", "3=pm-secret-key\n");
+        Script s;
+        script = &s;
+        s.answer = [&](const Call& call, int&) -> std::string {
+            (void)call;
+            return "{\"status\":\"error\",\"message\":\"refused\"}";
+        };
+        clean(dir);
+        torrent_callbacks cb = callbacks();
+        assert(debridRun(net, debridConfig("build/debrid-test"), meta, "build/debrid-test/state", dir, &cb) != 0);
+        assert(!s.calls.empty());
+        for (const Call& call : s.calls) {
+            assert(call.url.find("pm-secret-key") == std::string::npos);
+            assert(call.url.find("apikey") == std::string::npos);
+            assert(call.body.find("pm-secret-key") == std::string::npos);
+        }
+        bool bearer = false;
+        for (const std::string& header : s.calls[0].headers) bearer = bearer || header == "Authorization: Bearer pm-secret-key";
+        assert(bearer);
+        writeFile("build/debrid-test/settings.txt", "source=0\nsort=0\nofficial-art=1\ndebrid=4\n");
+        writeFile("build/debrid-test/debrid-keys.txt", "1=rd-key\n4=tb-key\n");
+    }
+
     // A large file: parts over four connections, two of them interrupted; then
     // a server that ignores ranges (the file comes in one piece instead).
     for (int ignore = 0; ignore < 2; ignore++) {
