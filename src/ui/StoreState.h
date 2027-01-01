@@ -254,13 +254,8 @@ struct StoreState {
     // After a package is saved, Install update opens a dialog: close the store, open Settings once, or cancel.
     bool updateSaved = false;
     std::string updateSavedPath;
-    bool updateInstallDialog = false, updateSettingsRequest = false, updateSettingsTried = false;
+    bool updateInstallDialog = false;
     int updateInstallChoice = 0;
-    // What the one Settings launch left to say: nothing, refused (raw code in updateSettingsCode),
-    // no foreground user (no call made), or pressed again (the call is never repeated).
-    enum class SettingsNote { None, Refused, Blocked, Repeat };
-    SettingsNote updateSettingsNote = SettingsNote::None;
-    std::string updateSettingsCode;
     // Names list: the Settings row asks, the application downloads it (src/app/NamesUpdate.cpp).
     bool namesRequest = false;
     std::string namesStatus = "Bundled list";
@@ -818,17 +813,12 @@ struct StoreState {
 
         if (updateInstallDialog) {
             if (a == UP) updateInstallChoice = std::max(0, updateInstallChoice - 1);
-            if (a == DOWN) updateInstallChoice = std::min(2, updateInstallChoice + 1);
+            if (a == DOWN) updateInstallChoice = std::min(1, updateInstallChoice + 1);
             if (a == BACK) { updateInstallDialog = false; return; }
             if (a == CONFIRM) {
                 if (updateInstallChoice == 0) {
                     updateInstallDialog = false;
                     quitRequest = true; // a clean close, as Exit NULL_store does
-                } else if (updateInstallChoice == 1) {
-                    if (updateSettingsTried)
-                        updateSettingsNote = SettingsNote::Repeat;
-                    else
-                        updateSettingsRequest = true; // Application makes the single launch call
                 } else {
                     updateInstallDialog = false;
                 }
@@ -1048,7 +1038,6 @@ struct StoreState {
                     if (updateSaved && !updateAvailable) {
                         updateInstallDialog = true;
                         updateInstallChoice = 0;
-                        updateSettingsNote = SettingsNote::None;
                     } else {
                         updateRequest = true;
                     }

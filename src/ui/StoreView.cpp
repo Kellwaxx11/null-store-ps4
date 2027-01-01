@@ -185,19 +185,8 @@ void StoreView::draw(StoreState& s, float dt, const Texture* trailerFrame, Trail
             const Rect frame = dialog(1000, 680, tr("Install update"));
             r_.textLines(trf("The update is saved at {0}. Close NULL_store, then install it with Settings > Debug Settings > Game > Package Installer.", s.updateSavedPath),
                          frame.x + 56, frame.y + 145, kFontBody, kDim, frame.w - 112, 2);
-            option(box(frame.x + 56, frame.y + 285, frame.w - 112, 58), tr("Close NULL_store"), kFontBody, s.updateInstallChoice == 0);
-            option(box(frame.x + 56, frame.y + 355, frame.w - 112, 58), tr("Open PS4 Settings"), kFontBody, s.updateInstallChoice == 1);
-            option(box(frame.x + 56, frame.y + 425, frame.w - 112, 58), tr("Cancel"), kFontBody, s.updateInstallChoice == 2);
-            // Each note carries the manual path, so the user can finish the install without Settings opening.
-            if (s.updateSettingsNote == StoreState::SettingsNote::Refused)
-                r_.textLines(trf("Could not open Settings ({0}). Open it yourself: Settings > Debug Settings > Game > Package Installer.", s.updateSettingsCode),
-                             frame.x + 56, frame.y + 520, kFontSmall, kDim, frame.w - 112, 2);
-            else if (s.updateSettingsNote == StoreState::SettingsNote::Blocked)
-                r_.textLines(tr("Could not open Settings. Open it yourself: Settings > Debug Settings > Game > Package Installer."),
-                             frame.x + 56, frame.y + 520, kFontSmall, kDim, frame.w - 112, 2);
-            else if (s.updateSettingsNote == StoreState::SettingsNote::Repeat)
-                r_.textLines(tr("Settings was already opened once in this run. Open it yourself: Settings > Debug Settings > Game > Package Installer."),
-                             frame.x + 56, frame.y + 520, kFontSmall, kDim, frame.w - 112, 2);
+            option(box(frame.x + 56, frame.y + 355, frame.w - 112, 58), tr("Close NULL_store"), kFontBody, s.updateInstallChoice == 0);
+            option(box(frame.x + 56, frame.y + 425, frame.w - 112, 58), tr("Cancel"), kFontBody, s.updateInstallChoice == 1);
             dialogHints(frame, {{{Key::Cross}, tr("Select")}, {{Key::Circle}, tr("Back")}});
         } else if (s.confirmWorkerRemoval) {
             const bool uninstall = s.confirmedWorkerAction == WorkerAction::Uninstall;
