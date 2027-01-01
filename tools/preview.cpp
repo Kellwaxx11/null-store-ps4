@@ -204,6 +204,101 @@ const std::vector<Scene>& scenes()
              ui.action(DOWN);
              ui.action(CONFIRM);
          } },
+        { "over-settings-worker-starting", [](StoreState& ui) {
+             // Settings open, then this dialog on top (the draw-order check).
+             ui.action(SETTINGS);
+             ui.workerStarting = true;
+         } },
+        { "over-settings-worker-uninstall", [](StoreState& ui) {
+             // Settings open, then this dialog on top (the draw-order check).
+             ui.action(SETTINGS);
+             ui.confirmWorkerRemoval = true;
+         } },
+        { "over-settings-worker-menu", [](StoreState& ui) {
+             // Settings open, then this dialog on top (the draw-order check).
+             ui.action(SETTINGS);
+             ui.workerActions = { WorkerAction::Start, WorkerAction::Reinstall, WorkerAction::Uninstall };
+             ui.workerMenu = true;
+         } },
+        { "over-settings-remove-menu", [](StoreState& ui) {
+             // Not reachable from Settings in normal use: drawn under Settings to check the draw order.
+             showQueue(ui);
+             ui.cancelJob = 1; // a real job, so the removal menu stays open
+             ui.settings = true; // drawn under the menu, as it would be if opened from there
+             ui.removeMenu = true;
+         } },
+        { "over-settings-source-picker", [](StoreState& ui) {
+             // Settings open, then this dialog on top (the draw-order check).
+             ui.action(SETTINGS);
+             ui.sourcePicker = true;
+         } },
+        { "over-settings-keyboard", [](StoreState& ui) {
+             // Settings open, then this dialog on top (the draw-order check).
+             ui.action(SETTINGS);
+             ui.keyboard = true;
+         } },
+        { "over-settings-install-picker", [](StoreState& ui) {
+             // Settings open, then this dialog on top (the draw-order check).
+             ui.action(SETTINGS);
+             ui.installPicker = true;
+         } },
+        { "over-settings-version-picker", [](StoreState& ui) {
+             // Settings open, then this dialog on top (the draw-order check).
+             ui.action(SETTINGS);
+             ui.versionPicker = true;
+         } },
+        { "over-settings-screenshot", [](StoreState& ui) {
+             // The same setup as details-screenshot (it has artwork), then Settings under the view.
+             ui.action(CONFIRM);
+             ui.screenshotOpen = ui.detail;
+             ui.settings = true;
+         } },
+        { "over-settings-trailer", [](StoreState& ui) {
+             // Settings open, then this dialog on top (the draw-order check).
+             ui.action(SETTINGS);
+             ui.trailerOpen = true;
+         } },
+        { "over-settings-download-options", [](StoreState& ui) {
+             // Not reachable from Settings in normal use: drawn under Settings to check the draw order.
+             showDebridDownload(ui);
+             ui.action(JOB_OPTIONS);
+             ui.settings = true;
+         } },
+        { "over-settings-download-method", [](StoreState& ui) {
+             // Settings open, then this dialog on top (the draw-order check).
+             ui.action(SETTINGS);
+             ui.downloadMethodPrompt = true;
+         } },
+        { "over-settings-location-picker", [](StoreState& ui) {
+             // Settings open, then this dialog on top (the draw-order check).
+             ui.action(SETTINGS);
+             ui.downloadLocationPicker = true;
+         } },
+        { "over-settings-source-filter", [](StoreState& ui) {
+             // Settings open, then this dialog on top (the draw-order check).
+             ui.action(SETTINGS);
+             ui.sourceFilterPicker = true;
+         } },
+        { "over-settings-sort-picker", [](StoreState& ui) {
+             // Settings open, then this dialog on top (the draw-order check).
+             ui.action(SETTINGS);
+             ui.sortPicker = true;
+         } },
+        { "over-settings-download-policy", [](StoreState& ui) {
+             // Settings open, then this dialog on top (the draw-order check).
+             ui.action(SETTINGS);
+             ui.downloadPolicyPicker = true;
+         } },
+        { "over-settings-debrid-picker", [](StoreState& ui) {
+             // Settings open, then this dialog on top (the draw-order check).
+             ui.action(SETTINGS);
+             ui.debridPicker = true;
+         } },
+        { "over-settings-torrent-settings", [](StoreState& ui) {
+             // Settings open, then this dialog on top (the draw-order check).
+             ui.action(SETTINGS);
+             ui.torrentSettings = true;
+         } },
         { "download", [](StoreState& ui) {
              ui.action(CONFIRM);
              ui.action(CONFIRM);

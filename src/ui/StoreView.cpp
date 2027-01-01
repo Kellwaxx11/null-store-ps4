@@ -185,11 +185,11 @@ void StoreView::draw(StoreState& s, float dt, const Texture* trailerFrame, Trail
             option(box(frame.x + 56, frame.y + 425, frame.w - 112, 58), tr("Cancel"), kFontBody, s.updateInstallChoice == 1);
             dialogHints(frame, {{{Key::Cross}, tr("Select")}, {{Key::Circle}, tr("Back")}});
         } else if (s.confirmWorkerRemoval) {
-            const Rect frame = dialog(1000, 500, tr("Uninstall BG worker?"));
-            r_.textFit(tr("Your files and queue are saved. With the worker uninstalled, downloads continue only while NULL_store is open."),
-                       frame.x + 56, frame.y + 145, kFontBody, kDim, frame.w - 112);
-            option(box(frame.x + 56, frame.y + 195, frame.w - 112, 58), tr("Cancel"), kFontBody, s.menuChoice == 0);
-            option(box(frame.x + 56, frame.y + 265, frame.w - 112, 58), tr("Uninstall BG worker"), kFontBody, s.menuChoice == 1);
+            const Rect frame = dialog(1000, 560, tr("Uninstall BG worker?"));
+            r_.textLines(tr("Your files and queue are saved. With the worker uninstalled, downloads continue only while NULL_store is open."),
+                         frame.x + 56, frame.y + 145, kFontBody, kDim, frame.w - 112, 2);
+            option(box(frame.x + 56, frame.y + 255, frame.w - 112, 58), tr("Cancel"), kFontBody, s.menuChoice == 0);
+            option(box(frame.x + 56, frame.y + 325, frame.w - 112, 58), tr("Uninstall BG worker"), kFontBody, s.menuChoice == 1);
             dialogHints(frame, {{{Key::Cross}, tr("Select")}, {{Key::Circle}, tr("Back")}});
         } else if (s.workerMenu || s.removeMenu) {
             const char* remove[] = {"Remove and keep files", "Remove and delete files", "Cancel"};
