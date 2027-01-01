@@ -43,7 +43,8 @@ int main() {
     std::string error;
     assert(recordWorkerLaunch(folder, pending, error));
     assert(!recordWorkerLaunch(folder, pending, error));
-    assert(error.find("previous start failed") != std::string::npos);
+    assert(error.find("The last worker start has not finished") != std::string::npos);
+    assert(error.find("Keep NULL_store open") == std::string::npos);
     assert(unlink(pending.c_str()) == 0);
     assert(recordWorkerLaunch(folder, pending, error));
     assert(unlink(pending.c_str()) == 0);
