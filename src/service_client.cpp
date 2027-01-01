@@ -1,13 +1,45 @@
 #include "service_client.h"
 #include "download_paths.h"
 #include "catalog.h"
+#include "worker_paused_state.h"
 #include <unistd.h>
 #ifndef PORTAL_HOST
 #include "service_start_ps4.h"
 #include "network_ps4.h"
+#include "service_setup_log.h"
 #endif
 using namespace PortalIPC;
-ServiceClient::ServiceClient(std::string p):root(p){pthread_mutex_init(&mutex,0);pthread_cond_init(&changed,0);status="Connecting to background service...";workerPausedByStore=!readFile(root+"/worker-paused.txt").empty();}
+// Seconds since this process started. The PS4 value comes from the packaged launch code; the host has no PS4 clock.
+static long long pauseProcessAgeSeconds() {
+#ifndef PORTAL_HOST
+    return portalProcessAgeSeconds();
+#else
+    return 0;
+#endif
+}
+// Setup log line for the Pause record. The host build writes no log.
+static void pauseRecordLog(const std::string& text) {
+#ifndef PORTAL_HOST
+    serviceSetupLog(false, "%s", text.c_str());
+#else
+    (void)text;
+#endif
+}
+// The Pause record counts only when it was written in this boot. A record from an earlier boot is removed here,
+// so the menu never shows "Worker paused" after a restart or a new launch.
+static bool pausedAtStart(const std::string& root) {
+    const std::string text = readFile(WorkerPausedState::recordPath(root));
+    WorkerBoot::BootReadings now;
+    std::string clockError;
+    const bool clockOk = WorkerBoot::readBootClocks(pauseProcessAgeSeconds(), now, clockError);
+    const bool paused = clockOk && WorkerPausedState::pausedInThisBoot(!text.empty(), text, now);
+    if (!text.empty() && !paused) {
+        WorkerPausedState::clear(root);
+        pauseRecordLog(std::string("Worker pause record removed: ") + (clockOk ? "not written in this boot" : clockError));
+    }
+    return paused;
+}
+ServiceClient::ServiceClient(std::string p):root(p){pthread_mutex_init(&mutex,0);pthread_cond_init(&changed,0);status="Connecting to background service...";workerPausedByStore=pausedAtStart(root);}
 ServiceClient::~ServiceClient(){pthread_mutex_lock(&mutex);quitting=true;pthread_cond_signal(&changed);pthread_mutex_unlock(&mutex);if(started)pthread_join(thread,0);pthread_cond_destroy(&changed);pthread_mutex_destroy(&mutex);}
 bool ServiceClient::start(){if(started)return true;started=pthread_create(&thread,0,entry,this)==0;return started;}
 void* ServiceClient::entry(void*p){static_cast<ServiceClient*>(p)->loop();return 0;}
@@ -45,9 +77,19 @@ void ServiceClient::rememberWorkerPaused(bool paused) {
     pthread_mutex_lock(&mutex);
     workerPausedByStore = paused;
     pthread_mutex_unlock(&mutex);
-    const std::string path = root + "/worker-paused.txt";
-    if (paused) writeFile(path, "paused\n");
-    else unlink(path.c_str());
+    if (!paused) {
+        WorkerPausedState::clear(root);
+        return;
+    }
+    WorkerBoot::BootReadings now;
+    std::string clockError;
+    if (!WorkerBoot::readBootClocks(pauseProcessAgeSeconds(), now, clockError)) {
+        pauseRecordLog("Worker pause record not saved: " + clockError);
+        return;
+    }
+    std::string error;
+    if (!WorkerPausedState::remember(root, now, error)) pauseRecordLog("Worker pause record not saved: " + error);
+    else pauseRecordLog("Worker pause record saved: " + WorkerBoot::describeBootReadings(now));
 }
 bool ServiceClient::workerPaused() {
     pthread_mutex_lock(&mutex);
@@ -75,7 +117,7 @@ void ServiceClient::loop(){
     if(setup){pthread_mutex_lock(&mutex);setupBusy=false;notice="Native service installation is unavailable in the host test.";pthread_mutex_unlock(&mutex);}
 #endif
     if(pauseReq){Writer w;w.u32(WORKER_PAUSE);bool paused=call(w,reply,error);if(paused)rememberWorkerPaused(true);pthread_mutex_lock(&mutex);notice=paused?"Worker paused. Downloads wait until you choose Start worker.":"Could not pause the worker: "+error;pthread_mutex_unlock(&mutex);}
-    if(stop){Writer w;w.u32(WORKER_EXIT);bool exited=call(w,reply,error);if(exited)rememberWorkerPaused(false);pthread_mutex_lock(&mutex);if(!quiet)notice=exited?"Worker stopped. Restart the PS4 to start it again.":"Could not confirm worker shutdown: "+error;pthread_mutex_unlock(&mutex);}
+    if(stop){Writer w;w.u32(WORKER_EXIT);bool exited=call(w,reply,error);rememberWorkerPaused(false);pthread_mutex_lock(&mutex);if(!quiet)notice=exited?"Worker stopped. Restart the PS4 to start it again.":"Could not confirm worker shutdown: "+error;pthread_mutex_unlock(&mutex);}
     Writer ping;ping.u32(PING);bool ok=call(ping,reply,error);bool compatible=false;std::string runningBuild;if(ok){try{Reader r(reply);compatible=r.u32()==VERSION;runningBuild=r.string();const unsigned pid=r.u32();r.end();
 #ifndef PORTAL_HOST
         if(compatible && (!pid || pid!=verifiedPid)){
@@ -90,11 +132,15 @@ if(!compatible)error="Background service version is incompatible. Stop it before
     if(!ok)verifiedPid=0;
 #endif
     pthread_mutex_lock(&mutex);launchBusy=false;processRunning=ok;if(ok)verifiedCurrent=compatible;connected=ok&&compatible;if(!connected)queueReady=false;
+    // A worker that does not answer is not paused: drop the store's Pause record (written for this boot only).
+    const bool pauseEnded=!ok&&workerPausedByStore;
+    if(pauseEnded)workerPausedByStore=false;
     if(connected)status="Background service connected | "+runningBuild+" | continues after closing";
     else if(ok)status=error+" | L3 Service";
     else if(!lastSetupError.empty())status="Service setup failed: "+lastSetupError+" | L3 to retry";
     else status="Background service stopped | L3 to start";
     pthread_mutex_unlock(&mutex);
+    if(pauseEnded)WorkerPausedState::clear(root);
     if(ok&&compatible){
         for(auto&packet:pending){Writer w;w.bytes=packet;std::string why;Reader command(packet);auto op=command.u32();Game dispatchedGame;bool dispatchedDiscovery=op==DISCOVER;if(dispatchedDiscovery)dispatchedGame=game(command);bool success=call(w,reply,why);pthread_mutex_lock(&mutex);if(success&&dispatchedDiscovery&&pendingGame.id==dispatchedGame.id)sourceRequestSentGameId=dispatchedGame.id;if(!success){notice=op==ENQUEUE_FOLDER&&why=="Unsupported service command"?"Update the background service via Downloads > L3 to use this folder.":why;if(op==DISCOVER){sourceError=why;sourcesReady=true;discovering=false;}}else if(op==ENQUEUE||op==ENQUEUE_FOLDER){try{Reader r(reply);notice=r.string();}catch(...){notice="Refresh Downloads to check whether the request was accepted.";}}pthread_mutex_unlock(&mutex);}
         Writer queue;queue.u32(QUEUE);if(call(queue,reply,error)){try{Reader r(reply);auto count=r.u32();if(count>128)throw std::runtime_error("Service queue is too large");std::vector<DownloadRow>next;for(unsigned i=0;i<count;i++)next.push_back(row(r));r.end();pthread_mutex_lock(&mutex);jobs=next;queueReady=true;++version;pthread_mutex_unlock(&mutex);}catch(const std::exception&e){pthread_mutex_lock(&mutex);notice=e.what();pthread_mutex_unlock(&mutex);}}

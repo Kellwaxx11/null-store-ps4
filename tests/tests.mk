@@ -205,6 +205,13 @@ test: test-worker-menu
 test-worker-menu: build/test_worker_menu
 	./build/test_worker_menu
 
+build/test_worker_paused: tests/test_worker_paused.cpp src/worker_paused_state.h src/worker_boot_state.h src/service_client.cpp src/service_client.h src/service_protocol.cpp src/service_protocol.h
+	$(HOST_CXX) -DPORTAL_HOST -std=c++17 -O1 -g -fsanitize=address,undefined -Isrc tests/test_worker_paused.cpp src/service_client.cpp src/service_protocol.cpp -lpthread -o $@
+.PHONY: test-worker-paused
+test: test-worker-paused
+test-worker-paused: build/test_worker_paused
+	./build/test_worker_paused
+
 # Worker start decision and boot markers (pure logic), and the control commands against a live service loop.
 build/test_worker_start_decision: tests/test_worker_start_decision.cpp src/worker_boot_state.h
 	$(HOST_CXX) -std=c++17 -O1 -g -fsanitize=address,undefined -Isrc tests/test_worker_start_decision.cpp -o $@

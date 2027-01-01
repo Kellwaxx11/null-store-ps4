@@ -8,6 +8,7 @@
 #include "worker_package.h"
 #include "worker_record.h"
 #include "worker_launch_gate.h"
+#include "worker_paused_state.h"
 #include "data_root.h"
 #include <orbis/SystemService.h>
 #include <orbis/UserService.h>
@@ -107,6 +108,10 @@ static bool portalWorkerResume(std::string& error) {
     return true;
 }
 
+long long portalProcessAgeSeconds() {
+    return static_cast<long long>(sceKernelGetProcessTime() / 1000000ULL);
+}
+
 bool portalStartPackagedWorker(std::string& error) {
     const auto expected = readFile("/app0/assets/worker/build-id.txt");
     error.clear();
@@ -171,6 +176,8 @@ bool portalStartPackagedWorker(std::string& error) {
         return false;
     }
 
+    // No worker answers, so none is paused: a Pause record from an earlier launch must not show as paused.
+    WorkerPausedState::clear(root);
     // A previous instance that the system still lists would collide with this start, so it is refused.
     // The worker's own id is NULL00003; PRTS00001 is the rooted service and is not checked here.
     const uint32_t listed = workerInstanceLogged("before start");

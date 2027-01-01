@@ -5,7 +5,8 @@ class ServiceClient {
     std::string root;pthread_mutex_t mutex;pthread_cond_t changed;pthread_t thread;bool started=false,quitting=false,connected=false,queueReady=false;uint64_t version=1;std::vector<DownloadRow>jobs;std::vector<std::string>commands;
     Game pendingGame;int sourceRequestSentGameId=0;bool discovering=false,sourcesReady=false;std::vector<TorrentLink>links;std::string sourceError,notice,status,lastSetupError;
     bool processRunning=false, verifiedCurrent=false;
-    // Set by a successful Pause worker; cleared by Stop, Start or Resume. Kept in <data>/worker-paused.txt.
+    // Set by a successful Pause worker; cleared by Stop, Start, Resume, a worker that stops answering, and any
+    // record from an earlier boot. Kept in <data>/worker-paused.txt (worker_paused_state.h).
     bool workerPausedByStore=false;
     void rememberWorkerPaused(bool paused);
     bool setupRequested=false,pauseRequested=false,stopRequested=false,quietStop=false,setupBusy=false,launchBusy=false;
