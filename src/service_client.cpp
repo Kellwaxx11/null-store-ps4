@@ -358,7 +358,7 @@ void ServiceClient::loop() {
 #endif
                 pthread_mutex_lock(&mutex);
                 if (exited) processRunning = verifiedCurrent = false;
-                if (!quiet) notice = exited ? "BG worker stopped. Keep NULL_store open to download." : error;
+                if (!quiet) notice = exited ? "BG worker stopped. Downloads continue only while NULL_store is open." : error;
                 pthread_mutex_unlock(&mutex);
             } else if (!quiet) {
                 pthread_mutex_lock(&mutex);

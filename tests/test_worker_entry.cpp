@@ -104,7 +104,7 @@ int main() {
     std::string error;
     assert(recordWorkerLaunch(folder, pending, error));
     assert(!recordWorkerLaunch(folder, pending, error));
-    assert(error == "The last worker start did not finish. Restart the PS4 and try again.");
+    assert(error == "The last worker start did not finish. Try again, or reinstall the worker from this menu.");
     assert(unlink(pending.c_str()) == 0);
     assert(recordWorkerLaunch(folder, pending, error));
     assert(unlink(pending.c_str()) == 0);
@@ -114,7 +114,7 @@ int main() {
     assert(workerLaunchGuard(folder) == WorkerLaunchGuard::Clear);
     assert(recordWorkerLaunch(folder, oldGuard, error));
     assert(!canLaunchWorker(folder,error) && workerLaunchGuard(folder) == WorkerLaunchGuard::Blocked);
-    assert(error == "The last worker start did not finish. Restart the PS4 and try again.");
+    assert(error == "The last worker start did not finish. Try again, or reinstall the worker from this menu.");
     assert(unlink(oldGuard.c_str()) == 0);
     const auto archive = oldGuard + ".archive";
     assert(recordWorkerLaunch(folder, archive, error));

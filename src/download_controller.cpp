@@ -193,7 +193,7 @@ bool DownloadController::snapshot(uint64_t& stamp, std::vector<DownloadRow>& out
     return publish;
 }
 bool DownloadController::takeNotice(std::string&out){pthread_mutex_lock(&mutex);bool found=!notice.empty();if(found){out=notice;notice.clear();}pthread_mutex_unlock(&mutex);return found||remote.takeNotice(out);}
-std::string DownloadController::connectionStatus(){pthread_mutex_lock(&mutex);auto status=switching?"Starting BG worker. Your progress is saved.":local?"In-app downloads | Keep NULL_store open. Press L3 to set up the BG worker.":!localError.empty()?localError:remote.connectionStatus();pthread_mutex_unlock(&mutex);return status;}
+std::string DownloadController::connectionStatus(){pthread_mutex_lock(&mutex);auto status=switching?"Starting BG worker. Your progress is saved.":local?"In-app downloads: they continue only while NULL_store is open. Press L3 to set up the BG worker.":!localError.empty()?localError:remote.connectionStatus();pthread_mutex_unlock(&mutex);return status;}
 void DownloadController::setup(bool replacement) {
 #ifndef PORTAL_HOST
     if (portalWorkerProbeMode()) {

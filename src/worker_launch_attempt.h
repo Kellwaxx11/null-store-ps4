@@ -91,7 +91,7 @@ inline bool canLaunchWorker(WorkerLaunchGuard guard, bool replacement, std::stri
     if (guard == WorkerLaunchGuard::PreviousBuild)
         error = "Open Downloads and press L3 to set up the BG worker.";
     else if (guard == WorkerLaunchGuard::Blocked)
-        error = "The last worker start did not finish. Restart the PS4 and try again.";
+        error = "The last worker start did not finish. Try again, or reinstall the worker from this menu.";
     else
         error = "Could not read the worker start history. Restart the PS4 and try again.";
     return false;
@@ -141,7 +141,7 @@ inline bool recordWorkerLaunch(const std::string& root, const std::string& path,
     const int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0644);
     if (fd < 0) {
         error = errno == EEXIST ?
-            "The last worker start did not finish. Restart the PS4 and try again." :
+            "The last worker start did not finish. Try again, or reinstall the worker from this menu." :
             "Could not save the worker start record (errno " + std::to_string(errno) + ").";
         return false;
     }
