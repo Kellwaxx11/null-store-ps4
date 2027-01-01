@@ -138,7 +138,7 @@ bool portalStartPackagedWorker(std::string& error, bool replacement) {
         char code[16];
         snprintf(code, sizeof code, "0x%08X", static_cast<unsigned>(result));
         error = std::string("Could not start the BG worker (") + code +
-                "). Keep NULL_store open to download.";
+                "). Restart the PS4 before trying again.";
         return false;
     } else if (!ready) {
         error = probe ? "The heartbeat probe did not report readiness. See service.log."
