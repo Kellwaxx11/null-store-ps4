@@ -2,7 +2,7 @@
 // The check runs the same checkPeer() flow the store uses. Each scripted peer
 // records every command it is sent, and a peer that does not speak VERSION
 // counts any command from 14 upward as a handler hit: such a hit is a failure.
-#include "service_protocol.h"
+#include "../src/service_protocol.h"
 #include <cassert>
 #include <cstdio>
 #include <set>
