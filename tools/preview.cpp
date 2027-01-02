@@ -229,7 +229,19 @@ const std::vector<Scene>& scenes()
          } },
         { "over-settings-source-picker", [](StoreState& ui) {
              // Settings open, then this dialog on top (the draw-order check).
+             // Representative entries: a short name, a long name (selected), and a third.
              ui.action(SETTINGS);
+             ui.downloadGame.id = 1;
+             ui.downloadGame.title = "Sugar Rush Rescue";
+             ui.downloadGame.size = "340.6 MB";
+             ui.sourceLoading = false;
+             ui.sourceError.clear();
+             ui.sources = {
+                 { "Sugar Rush Rescue (PS4) 340 MB v1.01", "" },
+                 { "Sugar Rush Rescue PS4 CUSA59927 v1.01 with extra language pack, soundtrack and bonus art 2026 release group", "" },
+                 { "Sugar Rush Rescue PS4 repack", "" },
+             };
+             ui.sourceSelected = 1;
              ui.sourcePicker = true;
          } },
         { "over-settings-keyboard", [](StoreState& ui) {
@@ -271,7 +283,9 @@ const std::vector<Scene>& scenes()
          } },
         { "over-settings-location-picker", [](StoreState& ui) {
              // Settings open, then this dialog on top (the draw-order check).
+             // Opening the picker lists the folders first, as the app does.
              ui.action(SETTINGS);
+             ui.browseDownloadFolder("/");
              ui.downloadLocationPicker = true;
          } },
         { "over-settings-source-filter", [](StoreState& ui) {
