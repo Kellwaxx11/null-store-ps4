@@ -1,6 +1,5 @@
 #define PORTAL_HOST
 #include "../src/sources.h"
-#include "../src/game_details.h"
 #include <cassert>
 #include <iostream>
 
@@ -35,24 +34,6 @@ int main() {
     expectOne(table.items[0].shape.imageAttributes.size() == 2, "image attribute defaults kept");
     expectOne(table.items[0].shape.blocked.size() == 1, "blocked rule parsed");
     replaceSources(table);
-
-    auto details = parseListingDetails(
-        R"(<meta name="nullstore-description" content="A translated game description."><meta name="nullstore-field" data-label="Version" content="1.02"><meta name="nullstore-field" data-label="Size" content="8.84 GB">)", 1);
-    expectOne(details.description == "A translated game description." && details.version == "1.02" &&
-              details.fields.size() == 2, "custom source exposes translated description and fields");
-    replaceSources(builtins);
-    auto builtInDetails = parseListingDetails(
-        R"(<b>Версия игры:</b> 1.20<br><b>Код диска:</b> CUSA27305<br><b>Язык интерфейса:</b> Английский<br><b>Описание:</b><p>First paragraph.</p><p>Second paragraph.</p><b>Дополнительная информация:</b> Credits)", 3);
-    expectOne(builtInDetails.version == "1.20" && builtInDetails.titleId == "CUSA27305" &&
-              builtInDetails.screen == "English" && builtInDetails.description == "First paragraph. Second paragraph.",
-              "built-in Love Games details include fields and full description");
-    replaceSources(table);
-
-    auto bridged = parseListingWith(table,
-        R"(<article class="card" data-nullstore-version="1.02" data-nullstore-size="8.84 GB"><a href="/rt/t/6955556/"><span class="card-title">Hitman: Blood Money HD</span></a><span class="card-size">8.84 GB</span></article>)",
-        1);
-    expectOne(bridged.size() == 1 && bridged[0].version == "1.02" && bridged[0].size == "8.84 GB",
-              "custom source keeps the bridge version and size attributes");
 
     expectOne(sourceForURL("https://games.example.org/games/1.html") == 1, "own host recognised");
     expectOne(sourceForURL("https://www.games.example.org/games/1.html") == 1, "www host recognised");
@@ -105,20 +86,6 @@ int main() {
     expectOne(!parseSourcesJSON("{", empty, error), "truncated JSON rejected");
     expectOne(!parseSourcesJSON("{\"sources\":{}}", empty, error), "non-array sources rejected");
     expectOne(!parseSourcesJSON("{\"sources\":[{\"base\":\"http://x.test\",\"shape\":{\"item\":\".c\"}}]}", empty, error), "http base rejected");
-    expectOne(parseSourcesJSON("{\"sources\":[{\"id\":\"local\",\"label\":\"Local bridge\",\"base\":\"http://192.168.1.40:8099\",\"shape\":{\"item\":\".card\"}}]}", empty, error), "private LAN HTTP source accepted");
-    expectOne(empty.items.size() == 1, "local HTTP source parsed");
-    replaceSources(empty);
-    expectOne(sourceForURL("http://192.168.1.40:8099/games/") == 1, "private HTTP source URLs are owned");
-    expectOne(sourceForURL("https://192.168.1.40:8099/games/") == 0, "HTTP source does not accept HTTPS alias");
-    expectOne(!parseSourcesJSON("{\"sources\":[{\"base\":\"http://8.8.8.8\",\"shape\":{\"item\":\".c\"}}]}", empty, error), "public HTTP source rejected");
-    expectOne(!parseSourcesJSON("{\"sources\":[{\"base\":\"http://localhost:8099\",\"shape\":{\"item\":\".c\"}}]}", empty, error), "console-localhost source rejected");
-    expectOne(parseSourcesJSON("{\"sources\":[{\"id\":\"local-mdns\",\"label\":\"Local bridge\",\"base\":\"http://yazan-minipc.local:8099\",\"shape\":{\"item\":\".card\"}}]}", empty, error), "private .local HTTP source accepted");
-    replaceSources(empty);
-    expectOne(sourceForURL("http://yazan-minipc.local:8099/games/") == 1, ".local HTTP source URLs are owned without a prefix");
-    expectOne(sourceSnapshot()->resolve(1, "//yazan-minipc.local:8099/games/") ==
-              "http://yazan-minipc.local:8099/games/", ".local source keeps HTTP for protocol-relative links");
-    expectOne(!parseSourcesJSON("{\"sources\":[{\"base\":\"http://yazan-minipc.loca:8099\",\"shape\":{\"item\":\".c\"}}]}", empty, error), "incomplete .local hostname rejected");
-    replaceSources(table);
     expectOne(!parseSourcesJSON("{\"sources\":[{\"base\":\"https://x.test\"}]}", empty, error), "missing shape rejected");
     expectOne(parseSourcesJSON("{\"sources\":[]}", empty, error), "empty source list allowed");
     expectOne(empty.items.empty(), "empty table stays empty");

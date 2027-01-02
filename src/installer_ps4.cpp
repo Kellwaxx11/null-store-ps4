@@ -3,16 +3,11 @@
 #include "install_log.h"
 #include "bgft_abi.h"
 #include "worker_package.h"
-#include <orbis/Bgft.h>
+#include "worker_launch_attempt.h"
 #include <orbis/Sysmodule.h>
 #include <orbis/UserService.h>
 #include <orbis/AppInstUtil.h>
-#if !defined(PORTAL_HOST)
-#include "core/Log.h"
-#define BGFT_DIAG(...) NS_LOG_INFO(__VA_ARGS__)
-#else
-#define BGFT_DIAG(...) ((void)0)
-#endif
+#include <orbis/_types/bgft.h>
 #ifndef PORTAL_HOST
 #include <orbis/libkernel.h>
 #else
@@ -30,50 +25,19 @@ extern "C" int32_t sceKernelDlsym(int32_t,const char*,void**);
 #include <time.h>
 // PS4 Games Installer uses a public BGFT session with StorageEx for local PKGs.
 // Keep task start, resume and progress on that same session.
-using NullBGFT::ParamsEx;using NullBGFT::Progress;
+using NullBGFT::Init;using NullBGFT::ParamsEx;using NullBGFT::Progress;
+extern "C" int bgftInit(Init*) __asm__("sceBgftServiceInit");
+extern "C" int bgftTerm() __asm__("sceBgftServiceTerm");
 extern "C" int bgftRegister(ParamsEx*,int*) __asm__("sceBgftServiceIntDownloadRegisterTaskByStorageEx");
-extern "C" int bgftRegisterDirect(NullBGFT::Params*,int*) __asm__("sceBgftServiceIntDownloadRegisterTask");
 extern "C" int bgftStart(int) __asm__("sceBgftServiceDownloadStartTask");
 extern "C" int bgftResume(int) __asm__("sceBgftServiceDownloadResumeTask");
 extern "C" int bgftProgress(int,Progress*) __asm__("sceBgftServiceDownloadGetProgress");
 static bool bgftReady=false,moduleReady=false,cleanupRegistered=false;static void*heap=nullptr;
 static std::map<int,int>progressReports;
-static std::mutex bgftMutex;
-static std::string apiError(const char*what,int code){installLog("%s: 0x%08X",what,(unsigned)code);BGFT_DIAG("%s: 0x%08X",what,(unsigned)code);char s[240];snprintf(s,sizeof s,"%s (0x%08X). See installer.log for details.",what,(unsigned)code);return s;}
-static bool initialize(std::string&error);
+static std::string apiError(const char*what,int code){installLog("%s: 0x%08X",what,(unsigned)code);char s[240];snprintf(s,sizeof s,"%s (0x%08X). See installer.log for details.",what,(unsigned)code);return s;}
 static void finalize(){
-    if(bgftReady){int r=sceBgftServiceIntTerm();installLog("sceBgftServiceIntTerm: 0x%08X",(unsigned)r);BGFT_DIAG("sceBgftServiceIntTerm result=0x%08X",(unsigned)r);bgftReady=false;}
+    if(bgftReady){int r=bgftTerm();installLog("sceBgftServiceTerm: 0x%08X",(unsigned)r);bgftReady=false;}
     free(heap);heap=nullptr;
-}
-bool ps4QueueDirectDownload(const std::string&url,const std::string&contentId,const std::string&contentName,
-                            uint64_t packageSize,std::string&error){
-    std::lock_guard<std::mutex> guard(bgftMutex);
-    if(url.compare(0,8,"https://")!=0||contentId.size()!=36||contentName.empty()||!packageSize){
-        error="Invalid direct package download parameters";return false;
-    }
-    if(!initialize(error))return false;
-    int user=-1;int r=sceUserServiceGetInitialUser(&user);
-    installLog("Direct PKG initial user: result=0x%08X user=%d",(unsigned)r,user);
-    BGFT_DIAG("Direct PKG initial user result=0x%08X user=%d",(unsigned)r,user);
-    if(r){error=apiError("Cannot determine download user",r);return false;}
-    if(user<0){error="Sign in to a PS4 user before downloading a package.";return false;}
-    NullBGFT::Params params={};
-    params.userId=user;params.entitlementType=5;params.id=contentId.c_str();params.url=url.c_str();
-    params.name=contentName.c_str();params.icon="";params.option=0;params.scenario="0";
-    params.type="PS4GD";params.subtype="";params.size=packageSize;
-    int id=-1;
-    r=bgftRegisterDirect(&params,&id);
-    installLog("sceBgftServiceIntDownloadRegisterTask: result=0x%08X task=%d content=%s size=%llu",
-               (unsigned)r,id,contentId.c_str(),(unsigned long long)packageSize);
-    BGFT_DIAG("sceBgftServiceIntDownloadRegisterTask result=0x%08X task=%d content=%s packageSize=%llu",
-              (unsigned)r,id,contentId.c_str(),(unsigned long long)packageSize);
-    if(r){error=apiError("Could not register direct package download",r);return false;}
-    if(id<0){error="PS4 returned no direct download task ID.";return false;}
-    r=bgftStart(id);
-    installLog("sceBgftServiceDownloadStartTask: direct task=%d result=0x%08X",id,(unsigned)r);
-    BGFT_DIAG("sceBgftServiceDownloadStartTask direct task=%d result=0x%08X",id,(unsigned)r);
-    if(r){error=apiError("Could not start direct package download",r);return false;}
-    return true;
 }
 static bool loadNativeModule(const char*name,const char*path,std::string&error){
     // Match flatz/module.c: titles see system libraries through a randomized
@@ -107,7 +71,7 @@ static bool loadModule(OrbisSysModuleInternal id,const char*name,const char*path
 }
 static bool initialize(std::string&error){
     if(bgftReady)return true;
-    installLog("NULL_store 1.1 local PKG installer: opening public BGFT session (module ready=%d, SELF installer auth configured)",moduleReady);
+    installLog("NULL_store " NS_VERSION " local PKG installer: opening public BGFT session (module ready=%d, SELF installer auth configured)",moduleReady);
     if(!moduleReady){
         if(!loadModule(ORBIS_SYSMODULE_INTERNAL_BGFT,"BGFT","/system/common/lib/libSceBgft.sprx",error))return false;
         moduleReady=true;
@@ -115,14 +79,23 @@ static bool initialize(std::string&error){
     if(!cleanupRegistered){if(atexit(finalize)){error="Could not register installer cleanup";return false;}cleanupRegistered=true;}
     const size_t bytes=1024*1024;
     heap=calloc(1,bytes);if(!heap){error="Cannot allocate installer memory";return false;}
-    OrbisBgftInitParams params={heap,bytes};int r=sceBgftServiceIntInit(&params);installLog("sceBgftServiceIntInit: heap=%zu params=%zu result=0x%08X",bytes,sizeof params,(unsigned)r);BGFT_DIAG("sceBgftServiceIntInit result=0x%08X",(unsigned)r);
+    Init params={heap,bytes};int r=bgftInit(&params);installLog("sceBgftServiceInit: heap=%zu params=%zu result=0x%08X",bytes,sizeof params,(unsigned)r);
     if(r){free(heap);heap=nullptr;error=apiError("BGFT service initialization failed",r);return false;}
     bgftReady=true;return true;
 }
+static constexpr const char* kWorkerContent = "IV0000-NULL00003_00-NULLSTOREWORKER0";
+static constexpr const char* kWorkerTitle = "NULL00003";
+static bool verifiedWorker(const InstallPackage& pkg) {
+    return pkg.jobId == 0 && pkg.verifiedWorkerInstall && pkg.contentId == kWorkerContent &&
+           pkg.titleId == kWorkerTitle && pkg.contentType == 0x1a && !pkg.patch;
+}
 static bool registerTask(const InstallPackage&pkg,int&id,std::string&error){
-    std::lock_guard<std::mutex> guard(bgftMutex);
     id=-1;const char*type=NullBGFT::packageType(pkg.contentType);
     if(!type){error="Unsupported PS4 package type";return false;}
+    if (pkg.workerUpdate && !verifiedWorker(pkg)) {
+        error = "Could not verify the BG worker package.";
+        return false;
+    }
     if(!initialize(error))return false;
     if(pkg.contentId.size()!=36||pkg.titleId.size()!=9||pkg.contentId.substr(7,9)!=pkg.titleId){error="Package identity does not match its verified PKG header";return false;}
     const char*title=pkg.titleId.c_str();
@@ -135,25 +108,30 @@ static bool registerTask(const InstallPackage&pkg,int&id,std::string&error){
     std::string path=storageInstallPath(pkg.path);ParamsEx params={};
     params.params.userId=user;params.params.entitlementType=5;params.params.id=pkg.contentId.c_str();params.params.url=path.c_str();params.params.name=pkg.name.c_str();params.params.icon="";params.params.scenario="0";
     params.params.option=NullBGFT::DisableCDNQuery;params.params.type=type;params.params.subtype="";params.params.size=pkg.bytes;params.slot=0;
+    // A verified, installed BG worker uses the system update task. Never
+    // apply this option to a game, fresh installation, or unrelated PKG.
+    if (pkg.workerUpdate) params.params.option |= ORBIS_BGFT_TASK_OPT_FORCE_UPDATE;
     installLog("StorageEx register: %s content=%s type=%s flags=0x%08X patch=%d size=%llu user=%d option=0x%X",path.c_str(),pkg.contentId.c_str(),type,pkg.contentFlags,pkg.patch,(unsigned long long)pkg.bytes,user,params.params.option);
     r=bgftRegister(&params,&id);installLog("sceBgftServiceIntDownloadRegisterTaskByStorageEx: result=0x%08X task=%d",(unsigned)r,id);
+    if (r && pkg.workerUpdate && static_cast<uint32_t>(r) == 0x8099008Bu) {
+        id = -1;
+        error = "PS4 declined the BG worker update (0x8099008B). Restart the PS4 and try again.";
+        return false;
+    }
     if(r){id=-1;if((uint32_t)r==0x80990088u)error=apiError("This package is already installed",r);else if((uint32_t)r==0x80990015u||(uint32_t)r==0x80990086u)error=apiError("A system installation task already exists",r);else error=apiError("Could not register installation",r);return false;}
     if(id<0){error="PS4 returned no installation task ID.";return false;}return true;
 }
 static bool startTask(int id,std::string&error){
-    std::lock_guard<std::mutex> guard(bgftMutex);
     if(id<0){error="Invalid installation task ID";return false;}if(!initialize(error))return false;
     int r=bgftStart(id);installLog("sceBgftServiceDownloadStartTask: task=%d result=0x%08X",id,(unsigned)r);if(r){error=apiError("Could not start system installation",r);return false;}return true;
 }
 static bool resumeTask(int id,std::string&error){
-    std::lock_guard<std::mutex> guard(bgftMutex);
     if(id<0){error="Invalid installation task ID";return false;}if(!initialize(error))return false;
     int r=bgftResume(id);installLog("sceBgftServiceDownloadResumeTask: task=%d result=0x%08X",id,(unsigned)r);
     // A registered task that has not started yet needs Start rather than Resume.
-    if(r){r=bgftStart(id);installLog("sceBgftServiceDownloadStartTask: task=%d result=0x%08X",id,(unsigned)r);if(r){error=apiError("Could not start system installation",r);return false;}}return true;
+    if(r)return startTask(id,error);return true;
 }
 static bool pollTask(int id,int&percent,bool&complete,std::string&error){
-    std::lock_guard<std::mutex> guard(bgftMutex);
     complete=false;if(id<0){error="Invalid installation task ID";return false;}if(!initialize(error))return false;
     Progress p={};int r=bgftProgress(id,&p);
     if(r||p.error){installLog("BGFT progress failed: task=%d result=0x%08X error=0x%08X bits=0x%X",id,(unsigned)r,(unsigned)p.error,p.bits);error=apiError("System installation needs attention",r?r:p.error);return false;}
@@ -186,8 +164,32 @@ static bool appInstSymbol(int handle, const char* name, Function& function, std:
 }
 
 static std::mutex workerInventoryMutex;
-static constexpr const char* kWorkerTitle = "NULL00003";
-static constexpr const char* kWorkerContent = "IV0000-NULL00003_00-NULLSTOREWORKER0";
+
+// Import from the same library as sceLncUtilLaunchApp. A failed module
+// inventory must never be cached as permission to skip the shutdown check.
+extern "C" int32_t sceLncUtilInitialize(void);
+extern "C" int32_t sceLncUtilGetAppId(const char*);
+bool ps4WaitForWorkerExit(std::string& error) {
+    static const auto initialized = [] {
+        const auto result = sceLncUtilInitialize();
+        installLog("Worker launcher initialization: 0x%08X", static_cast<unsigned>(result));
+        return result;
+    }();
+    (void)initialized;
+    const auto hasAppId = [](uint32_t id) { return (id & 0xFF000000u) == 0x60000000u; };
+    auto id = static_cast<uint32_t>(sceLncUtilGetAppId(kWorkerTitle));
+    installLog("PS4 worker runtime status (%s): 0x%08X", kWorkerTitle, id);
+    for (int attempt = 0; hasAppId(id) && attempt < 50; ++attempt) {
+        const timespec pause{0, 100000000};
+        nanosleep(&pause, nullptr);
+        id = static_cast<uint32_t>(sceLncUtilGetAppId(kWorkerTitle));
+    }
+    if (!hasAppId(id)) return true;
+
+    installLog("PS4 still reports worker runtime ID 0x%08X after waiting", id);
+    error = "The PS4 is still closing the BG worker. If this continues, restart the PS4.";
+    return false;
+}
 
 static int appInstallModule(std::string& error) {
     int handle = loadedModule("libSceAppInstUtil");
@@ -210,6 +212,14 @@ static WorkerInstallState reportWorkerCheck(WorkerInstallState state, int result
     return state;
 }
 
+static bool workerUpdateInProgress(int handle) {
+    decltype(&sceAppInstUtilAppIsInUpdating) updating;
+    std::string ignored;
+    int32_t busy = 0;
+    return appInstSymbol(handle, "sceAppInstUtilAppIsInUpdating", updating, ignored) &&
+           updating(kWorkerTitle, &busy) == 0 && busy != 0;
+}
+
 static WorkerInstallState checkDownloadWorker() {
     const std::lock_guard<std::mutex> lock(workerInventoryMutex);
     std::string error;
@@ -230,31 +240,58 @@ static WorkerInstallState checkDownloadWorker() {
     result = exists(kWorkerTitle, &present);
     decltype(&sceAppInstUtilAppIsInInstalling) installing;
     const bool installingKnown = appInstSymbol(handle, "sceAppInstUtilAppIsInInstalling", installing, error);
-    const bool busy = installingKnown && installing(kWorkerContent);
+    const bool busy = (installingKnown && installing(kWorkerContent)) ||
+                      (!result && present && workerUpdateInProgress(handle));
     term();
     if (busy) return reportWorkerCheck(WorkerInstallState::Installing, 0);
     if (result != 0) return reportWorkerCheck(WorkerInstallState::Unknown, result);
     if (!present) {
-        workerInstallConfirmedThisSession = false;
+        if (!forgetWorkerInstallReceipt(nullStoreDataRoot()))
+            installLog("Could not clear absent worker confirmation: errno=%d", errno);
         return reportWorkerCheck(WorkerInstallState::Missing, 0);
     }
-    const bool installedHere = installingKnown && workerInstallConfirmedThisSession;
+    const auto build = bundledWorkerBuildId();
+    const std::string root = nullStoreDataRoot();
+    const auto launchGuard = workerLaunchHistory(root, build).guard;
+    if (launchGuard == WorkerLaunchGuard::Blocked)
+        return reportWorkerCheck(WorkerInstallState::LaunchBlocked, result);
+    const bool needsRepair = workerLaunchNeedsRepair(root, build);
+    const bool managedInstall = installingKnown && workerInstallReceiptMatches(root, build);
     int pkgError = 0, manifestError = 0;
     const auto match = installedWorkerPackageMatch(pkgError, manifestError);
-    if (match == WorkerPackageMatch::Different) {
-        workerInstallConfirmedThisSession = false;
-        return reportWorkerCheck(WorkerInstallState::Different, result, pkgError, manifestError);
+    // A previous build's receipt is still valid for that build. Do not lose
+    // it merely by opening Downloads or if the new registration is refused.
+    if (match == WorkerPackageMatch::Different && managedInstall) {
+        if (!forgetWorkerInstallReceipt(root))
+            installLog("Could not clear superseded worker confirmation: errno=%d", errno);
     }
-    if (match == WorkerPackageMatch::Current || installedHere)
+    if (launchGuard == WorkerLaunchGuard::PreviousBuild) {
+        const auto state = managedInstall && !needsRepair && match != WorkerPackageMatch::Different
+            ? WorkerInstallState::ReplacementReady : WorkerInstallState::ReplacementAvailable;
+        return reportWorkerCheck(state, result, pkgError, manifestError);
+    }
+    if (needsRepair) return reportWorkerCheck(WorkerInstallState::RepairRequired, result);
+    if (match == WorkerPackageMatch::Different)
+        return reportWorkerCheck(WorkerInstallState::Different, result, pkgError, manifestError);
+    if (match == WorkerPackageMatch::Current || managedInstall || (installingKnown && workerInstallConfirmedThisSession))
         return reportWorkerCheck(WorkerInstallState::Current, result, pkgError, manifestError);
     return reportWorkerCheck(WorkerInstallState::Installed, 0, pkgError, manifestError);
 }
 
-bool ps4WorkerInstallVerified() {
-    return checkDownloadWorker() == WorkerInstallState::Current;
+bool ps4WorkerInstallVerified(bool replacement) {
+    auto state = checkDownloadWorker();
+    // File copy can finish while the system is still publishing the title.
+    for (int attempt = 0; state == WorkerInstallState::Installing && attempt < 24; ++attempt) {
+        const timespec pause{0, 250000000};
+        nanosleep(&pause, nullptr);
+        state = checkDownloadWorker();
+    }
+    return state == WorkerInstallState::Current || (replacement && state == WorkerInstallState::ReplacementReady);
 }
 
 static bool uninstallDownloadWorker(std::string& error) {
+    error.clear();
+    if (!ps4WaitForWorkerExit(error)) return false;
     const std::lock_guard<std::mutex> lock(workerInventoryMutex);
     const int handle = appInstallModule(error);
     if (handle < 0) return false;
@@ -273,7 +310,7 @@ static bool uninstallDownloadWorker(std::string& error) {
     int result = init();
     if (result) { error = apiError("Could not initialize worker removal", result); return false; }
     int32_t present = 0;
-    if (installing(kWorkerContent)) {
+    if (installing(kWorkerContent) || workerUpdateInProgress(handle)) {
         error = "Wait for the worker installation to finish before removing it.";
     } else if ((result = exists(kWorkerTitle, &present)) != 0) {
         error = apiError("Could not check the installed worker", result);
@@ -295,24 +332,58 @@ static bool uninstallDownloadWorker(std::string& error) {
                 }
             }
         }
-        if (result != 0) {
-            char code[16];
-            snprintf(code, sizeof code, "0x%08X", static_cast<unsigned>(result));
-            error = std::string("PS4 refused to remove the worker (") + code +
-                "). Remove NULL_store Download Worker in PS4 Settings > Storage, then try again.";
-        } else {
-            for (int attempt = 0; attempt < 12; ++attempt) {
-                result = exists(kWorkerTitle, &present);
-                if (result || !present) break;
-                const timespec pause{0, 250000000};
-                nanosleep(&pause, nullptr);
-            }
-            if (result) error = apiError("Could not verify worker removal", result);
-            else if (present) error = "PS4 is still removing the worker. Check Notifications before reinstalling.";
+        // Removal may complete asynchronously even when the request reports an
+        // error. The installed-title inventory is the observable result.
+        const int removalCode = result;
+        for (int attempt = 0; attempt < 12; ++attempt) {
+            result = exists(kWorkerTitle, &present);
+            if (result || !present || attempt == 11) break;
+            const timespec pause{0, 250000000};
+            nanosleep(&pause, nullptr);
+        }
+        if (result) error = apiError("Could not verify worker removal", result);
+        else if (present && removalCode) {
+            error = apiError("PS4 refused to remove the worker", removalCode);
+            if (static_cast<uint32_t>(removalCode) == 0x8099008Bu)
+                error = "PS4 declined removal (0x8099008B). Restart the PS4 before trying again.";
+        } else if (present) {
+            error = "The worker is still listed. Check PS4 Notifications before trying removal again.";
         }
     }
     term();
     installLog("Download Worker uninstall (%s): %s", kWorkerTitle, error.empty() ? "confirmed absent" : error.c_str());
     return error.empty();
 }
-InstallBackend ps4InstallBackend(){return {registerTask,startTask,pollTask,resumeTask,uninstallDownloadWorker,checkDownloadWorker};}
+
+static bool prepareWorkerInstall(InstallPackage& pkg, std::string& error) {
+    pkg.workerUpdate = false;
+    error.clear();
+    if (!verifiedWorker(pkg)) {
+        error = "Could not verify the BG worker package.";
+        return false;
+    }
+    if (!ps4WaitForWorkerExit(error)) return false;
+    const auto state = checkDownloadWorker();
+    if (state == WorkerInstallState::Missing) return true;
+    if (state == WorkerInstallState::Unknown || state == WorkerInstallState::Unchecked) {
+        error = "Could not check the BG worker.";
+        return false;
+    }
+    if (state == WorkerInstallState::Installing) {
+        error = "Wait for the PS4 to finish installing the BG worker.";
+        return false;
+    }
+    if (state == WorkerInstallState::LaunchBlocked) {
+        error = "Startup failed. Update NULL_store to try again.";
+        return false;
+    }
+    // A .repair marker from an earlier failed update is valid here. Only
+    // a completed managed task may clear it. Never remove the old title
+    // in order to register its update.
+    pkg.workerUpdate = true;
+    installLog("Worker present and stopped (state=%d). Requesting in-place BGFT update.", static_cast<int>(state));
+    return true;
+}
+
+InstallBackend ps4InstallBackend(){return {registerTask,startTask,pollTask,resumeTask,
+    uninstallDownloadWorker,checkDownloadWorker,prepareWorkerInstall};}

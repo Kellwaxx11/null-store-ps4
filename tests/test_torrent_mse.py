@@ -128,7 +128,7 @@ class EncryptedSeed(socketserver.BaseRequestHandler):
 
 class Mse(unittest.TestCase):
     def fixture(self, **options):
-        folder = Path(tempfile.mkdtemp())
+        folder = Path(tempfile.mkdtemp()).resolve()
         self.addCleanup(lambda: __import__('shutil').rmtree(folder, ignore_errors=True))
         meta, tracker, plain_server, payload = base.Transfers.setup_transfer(self, folder)
         plain_server.shutdown()  # the helper's plaintext seed is replaced by ours
@@ -181,6 +181,15 @@ class Mse(unittest.TestCase):
         self.assertEqual(server.encrypted_connections, 0)
 
     def test_incoming_encrypted_connection_is_served(self):
+        self.serve_incoming(int.from_bytes(os.urandom(20), 'big'))
+
+    def test_incoming_key_that_starts_like_a_plain_handshake(self):
+        # One public key in 256 starts with byte 19, which is also the first byte of the plain handshake.
+        x = next(x for x in iter(lambda: int.from_bytes(os.urandom(20), 'big'), None)
+                 if pow(2, x, P).to_bytes(96, 'big')[0] == 19)
+        self.serve_incoming(x)
+
+    def serve_incoming(self, x):
         folder, meta, tracker, server, payload = self.fixture()
         server.shutdown()
         tracker.write_bytes(base.enc({'interval': 60, 'peers': b''}))  # nobody to dial: the peer must come to us
@@ -199,7 +208,6 @@ class Mse(unittest.TestCase):
         threading.Thread(target=lambda: [lines.append(l) for l in engine.stderr], daemon=True).start()
         sock = socket.create_connection(('127.0.0.1', port), timeout=10)
         self.addCleanup(sock.close)
-        x = int.from_bytes(os.urandom(20), 'big')
         sock.sendall(pow(2, x, P).to_bytes(96, 'big') + os.urandom(23))
         secret = pow(int.from_bytes(base.exact(sock, 96), 'big'), x, P).to_bytes(96, 'big')
         rx, tx = keys(secret, server.ihash, True)

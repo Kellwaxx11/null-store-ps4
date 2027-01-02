@@ -9,8 +9,10 @@ for argument in sys.argv[1:]:
     digest.update(argument.encode() + b"\0")
     contents = source.read_bytes()
     if argument == "Makefile":
-        # Store-only decoder rules do not change the installed worker.
+        # Store-only decoder and version dependencies do not change the installed worker.
         contents = contents.replace(b"include tools/trailer.mk\n", b"")
+        contents = contents.replace(b"sce_sys/param.sfo: tools/package.py VERSION\n",
+                                    b"sce_sys/param.sfo: tools/package.py\n")
     digest.update(hashlib.sha256(contents).digest())
 build_id = digest.hexdigest()
 

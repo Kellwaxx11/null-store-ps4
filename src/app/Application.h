@@ -2,18 +2,17 @@
 
 #include <cstdint>
 #include <memory>
-#include <set>
 #include <string>
 
 #include "app/CatalogRefresh.h"
 #include "app/ListingLookup.h"
 #include "app/TrailerPlayer.h"
+#include "app/UpdateCheck.h"
 #include "sources_server.h"
 #include "download_controller.h"
 #include "graphics/Renderer.h"
 #include "input/Gamepad.h"
 #include "installer.h"
-#include "archive_extractor.h"
 #include "text_input_ps4.h"
 #include "ui/CoverCache.h"
 #include "ui/GameArt.h"
@@ -50,8 +49,8 @@ private:
     std::unique_ptr<StoreState> ui_;
     std::unique_ptr<DownloadController> downloads_;
     std::unique_ptr<PackageInstaller> installer_;
-    std::unique_ptr<ArchiveExtractor> archiveExtractor_;
     std::unique_ptr<CatalogRefresh> refresh_;
+    std::unique_ptr<UpdateCheck> update_;
     std::unique_ptr<CoverCache> covers_;
     std::unique_ptr<GameArt> art_;
     std::unique_ptr<TrailerPlayer> trailer_;
@@ -64,13 +63,12 @@ private:
     bool downloadsReady_ = false;
     bool trailerWasOpen_ = false;
     bool catalogueRefreshStarted_ = false;
+    bool quitRequested_ = false; // Close NULL_store was chosen: frame() ends the run
     std::shared_ptr<const SourceTable> displayedSources_;
     bool resumeAttempted_ = false;
     uint64_t workerStopDeadline_ = 0, nextWorkerCheck_ = 0;
-    bool reinstallAfterRemoval_ = false, workerMenuWasBusy_ = false;
+    bool workerMenuWasBusy_ = false;
     bool installerReady_ = false;
-    bool archiveExtractorReady_ = false;
-    std::set<int> archiveScanNotified_;
     bool keyboardFallback_ = false;
     bool keyboardForKey_ = false; // the open keyboard types the Debrid key
     std::u16string keyboardTitle_, keyboardHint_; // held while the keyboard is open
@@ -80,8 +78,6 @@ private:
     uint64_t downloadVersion_ = 0;
     ListingLookup lookup_;
     std::set<std::string> sizeAttempts_, detailAttempts_;
-    bool detailWasOpen_ = false;
-    std::string detailPageUrl_;
     uint64_t nextLookup_ = 0, nextSetupAddressCheck_ = 0;
     void updateDetails(bool refreshed);
     uint64_t installVersion_ = 0;

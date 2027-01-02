@@ -12,7 +12,6 @@
 // name is kept for SNI, the certificate check and the Host header.
 
 #include "network_ps4.h"
-#include "source_model.h"
 
 #include "core/Platform.h"
 #include "net/Socket.h"
@@ -59,7 +58,6 @@ struct Addresses {
     uint32_t ip[4];
     int count = 0;    // public addresses found
     bool tried = false;
-    bool allowPrivate = false;
     uint64_t until = 0; // process microseconds; 0 = not cached
 };
 
@@ -99,15 +97,6 @@ bool publicIp(uint32_t address)
     return b[0] != 0 && b[0] != 10 && b[0] != 127 && b[0] < 224 &&
         !(b[0] == 169 && b[1] == 254) && !(b[0] == 172 && b[1] >= 16 && b[1] <= 31) &&
         !(b[0] == 192 && b[1] == 168) && !(b[0] == 100 && b[1] >= 64 && b[1] <= 127);
-}
-
-bool privateIp(uint32_t address)
-{
-    const auto* b = reinterpret_cast<const uint8_t*>(&address);
-    return b[0] == 10 || b[0] == 127 ||
-        (b[0] == 169 && b[1] == 254) ||
-        (b[0] == 172 && b[1] >= 16 && b[1] <= 31) ||
-        (b[0] == 192 && b[1] == 168);
 }
 
 bool publicIpv4Text(const char* text, uint32_t* out)
@@ -202,7 +191,7 @@ bool dnsRaw(uint32_t server, const char* host, uint32_t* ip)
 
 // Resolves `host` into up to `limit` public addresses. `bypass` says whether
 // the public fallback servers may be asked when the system resolver fails.
-int resolveHost(const char* host, uint32_t* out, int limit, bool bypass, bool allowPrivate)
+int resolveHost(const char* host, uint32_t* out, int limit, bool bypass)
 {
     if (strlen(host) >= sizeof cache[0].host) {
         return 0;
@@ -210,8 +199,7 @@ int resolveHost(const char* host, uint32_t* out, int limit, bool bypass, bool al
     uint64_t now = dusk::platform::nowMicros();
     pthread_mutex_lock(&dnsMutex);
     for (int i = 0; i < 32; i++) {
-        if (cache[i].host[0] && !strcmp(cache[i].host, host) &&
-            cache[i].allowPrivate == allowPrivate && cache[i].until > now) {
+        if (cache[i].host[0] && !strcmp(cache[i].host, host) && cache[i].until > now) {
             const int count = cache[i].count < limit ? cache[i].count : limit;
             for (int k = 0; k < count; k++) {
                 out[k] = cache[i].ip[k];
@@ -232,7 +220,7 @@ int resolveHost(const char* host, uint32_t* out, int limit, bool bypass, bool al
         if (result < 0) {
             result = sceNetResolverStartNtoa(resolver, host, &address, 5, 2, 0);
         }
-        if (result >= 0 && (publicIp(address.s_addr) || (allowPrivate && privateIp(address.s_addr))) && found < limit) {
+        if (result >= 0 && publicIp(address.s_addr) && found < limit) {
             out[found++] = address.s_addr;
         }
         pthread_mutex_unlock(&resolveMutex);
@@ -247,7 +235,8 @@ int resolveHost(const char* host, uint32_t* out, int limit, bool bypass, bool al
         }
     }
 
-    const uint64_t ttl = now + (found ? 30 : 60) * 60 * 1000000ULL;
+    // A failure is remembered only long enough to stop a burst of retries: the network may be back in seconds.
+    const uint64_t ttl = now + (found ? 30 * 60 : 30) * 1000000ULL;
     pthread_mutex_lock(&dnsMutex);
     Addresses& entry = cache[cacheNext++ % 32];
     snprintf(entry.host, sizeof entry.host, "%s", host);
@@ -256,7 +245,6 @@ int resolveHost(const char* host, uint32_t* out, int limit, bool bypass, bool al
     }
     entry.count = found;
     entry.tried = true;
-    entry.allowPrivate = allowPrivate;
     entry.until = ttl;
     pthread_mutex_unlock(&dnsMutex);
     return found ? found : -1;
@@ -497,20 +485,19 @@ bool readHead(Connection& c, Head& head, std::string& why)
 
 // Where a body goes: false stops reading (the sink says why through `why`).
 using Sink = std::function<bool(const unsigned char*, size_t)>;
-constexpr size_t kBodyBufferSize = 512 * 1024;
 
 // `count` bytes of the body, in pieces, to the sink.
 bool pass(Connection& c, uint64_t count, const Sink& sink, std::string& why)
 {
-    std::vector<unsigned char> buffer(static_cast<size_t>(std::min<uint64_t>(count, kBodyBufferSize)));
+    unsigned char buffer[16384];
     while (count > 0) {
-        const size_t want = static_cast<size_t>(std::min<uint64_t>(count, buffer.size()));
-        const int n = c.read(buffer.data(), want);
+        const size_t want = static_cast<size_t>(std::min<uint64_t>(count, sizeof buffer));
+        const int n = c.read(buffer, want);
         if (n <= 0) {
             why = c.expired() ? "body_timeout" : "body_read";
             return false;
         }
-        if (!sink(buffer.data(), static_cast<size_t>(n))) {
+        if (!sink(buffer, static_cast<size_t>(n))) {
             if (why.empty()) why = "sink";
             return false;
         }
@@ -566,9 +553,9 @@ bool readBody(Connection& c, const Head& head, const Sink& sink, std::string& wh
         return pass(c, static_cast<uint64_t>(size), sink, why);
     }
     // Neither: the body ends when the server closes the connection.
-    std::vector<unsigned char> buffer(kBodyBufferSize);
+    unsigned char buffer[16384];
     for (;;) {
-        const int n = c.read(buffer.data(), buffer.size());
+        const int n = c.read(buffer, sizeof buffer);
         if (n == 0) {
             return true;
         }
@@ -576,7 +563,7 @@ bool readBody(Connection& c, const Head& head, const Sink& sink, std::string& wh
             why = c.expired() ? "body_timeout" : "body_read";
             return false;
         }
-        if (!sink(buffer.data(), static_cast<size_t>(n))) {
+        if (!sink(buffer, static_cast<size_t>(n))) {
             if (why.empty()) why = "sink";
             return false;
         }
@@ -606,11 +593,7 @@ bool exchangeOnce(const dusk::net::Url& url, const Exchange& ex, const std::func
     if (dusk::net::parseIpv4(url.host, addresses[0])) {
         count = 1;
     } else {
-        std::string origin = url.scheme + "://" + url.host;
-        if ((url.scheme == "http" && url.port != 80) || (url.scheme == "https" && url.port != 443))
-            origin += ":" + std::to_string(url.port);
-        const bool localHttpSource = url.scheme == "http" && sourceURL(origin + "/");
-        count = resolveHost(url.host.c_str(), addresses, 4, !localHttpSource, localHttpSource);
+        count = resolveHost(url.host.c_str(), addresses, 4, true);
     }
     if (count <= 0) {
         why = "dns_unavailable";
@@ -706,21 +689,19 @@ bool exchangeOnce(const dusk::net::Url& url, const Exchange& ex, const std::func
         if (why.empty()) why = "http_status";
         return false;
     }
-    if (ex.method == "HEAD") {
-        return true;
-    }
     return readBody(c, head, sink, why);
 }
 
 // Follows redirects; a 301, 302 or 303 turns a POST into a GET.
 bool exchange(const std::string& url, Exchange ex, const std::function<bool(const Head&)>& onHead, const Sink& sink,
-              const std::function<void()>& restart, int& status)
+              const std::function<void()>& restart, int& status, std::string* failure=nullptr)
 {
     std::string current = url;
     for (int hop = 0; hop < 6; hop++) {
         dusk::net::Url parsed;
         if (!dusk::net::parseUrl(current, parsed) || (parsed.scheme != "https" && parsed.scheme != "http")) {
-            portalNetworkTrace("%s failed url=%.120s hop=%d reason=invalid_url", ex.method.c_str(), current.c_str(), hop);
+            portalNetworkTrace("%s failed hop=%d reason=invalid_url", ex.method.c_str(), hop);
+            if (failure) *failure = "invalid_url";
             return false;
         }
         std::string why, location;
@@ -731,6 +712,7 @@ bool exchange(const std::string& url, Exchange ex, const std::function<bool(cons
         }
         restart();
         if (location.empty()) {
+            if (failure) *failure = why;
             portalNetworkTrace("%s failed host=%s hop=%d reason=%s status=%d", ex.method.c_str(), parsed.host.c_str(),
                                hop, why.c_str(), status);
             return false;
@@ -741,13 +723,14 @@ bool exchange(const std::string& url, Exchange ex, const std::function<bool(cons
                                parsed.host.c_str(), hop);
             return false;
         }
-        if (status != 307 && status != 308 && (ex.method == "POST" || ex.method == "PUT")) {
+        if (status != 307 && status != 308 && ex.method != "GET") {
             ex.method = "GET";
             ex.body = nullptr;
         }
         current = next;
     }
-    portalNetworkTrace("%s failed url=%.120s reason=redirect_limit", ex.method.c_str(), current.c_str());
+    portalNetworkTrace("%s failed reason=redirect_limit", ex.method.c_str());
+    if (failure) *failure = "redirect_limit";
     return false;
 }
 
@@ -765,14 +748,33 @@ Sink keep(std::string& out, size_t cap)
 
 } // namespace
 
-bool portalSocketFetch(const std::string& url, std::string& out, size_t cap, const std::string& referer)
+bool portalSocketFetch(const std::string& url, std::string& out, size_t cap, const std::string& referer,
+                       FetchAnswer& answer, const std::function<bool()>& stopped)
 {
     out.clear();
+    answer = {};
     Exchange ex;
+    ex.cancel = &stopped;
     ex.referer = referer;
     int status = 0;
-    return exchange(url, ex, [](const Head& head) { return head.status == 200; }, keep(out, cap),
-                    [&out] { out.clear(); }, status);
+    std::string why;
+    const auto onHead = [&answer](const Head& head) {
+        const auto wait = head.headers.find("retry-after"); // seconds; the form with a date reads as 0
+        if (wait != head.headers.end()) {
+            answer.retryAfter = static_cast<int>(std::min(3600L, std::max(0L, strtol(wait->second.c_str(), nullptr, 10))));
+        }
+        return head.status == 200;
+    };
+    if (exchange(url, ex, onHead, keep(out, cap), [&out] { out.clear(); }, status, &why)) {
+        return true;
+    }
+    // A connection lost on the way, before or after the head, may work the next time.
+    const auto began = [&why](const char* text) { return why.compare(0, strlen(text), text) == 0; };
+    const bool lost = began("connect_failed") || began("tls_error") || began("send_request") || began("header_read") ||
+                      began("header_timeout") || began("body_read") || began("body_timeout");
+    answer.status = lost ? 0 : status;
+    answer.final = !lost && why != "http_status";
+    return false;
 }
 
 bool portalSocketRequest(const std::string& url, const PortalRequest& request, std::string& out, size_t cap,
@@ -784,18 +786,8 @@ bool portalSocketRequest(const std::string& url, const PortalRequest& request, s
     ex.headers = &request.headers;
     ex.body = request.method == "GET" ? nullptr : &request.body;
     ex.referer = request.referer;
+    ex.cancel = &request.stopped;
     return exchange(url, ex, [](const Head&) { return true; }, keep(out, cap), [&out] { out.clear(); }, status);
-}
-
-bool portalSocketHead(const std::string& url, std::map<std::string, std::string>& headers, int& status)
-{
-    headers.clear();
-    Exchange ex;
-    ex.method = "HEAD";
-    return exchange(url, ex, [&headers](const Head& head) {
-        headers = head.headers;
-        return true;
-    }, [](const unsigned char*, size_t) { return true; }, [] {}, status);
 }
 
 bool portalSocketDownload(const std::string& url, PortalStream& stream, std::string& why)
@@ -807,7 +799,7 @@ bool portalSocketDownload(const std::string& url, PortalStream& stream, std::str
     ex.longTransfer = true;
     ex.cancel = &stream.stopped;
     int status = 0;
-    bool refused = false;
+    std::string rangeError;
     const auto onHead = [&](const Head& head) {
         uint64_t start = 0, total = 0;
         const auto length = head.headers.find("content-length");
@@ -816,31 +808,38 @@ bool portalSocketDownload(const std::string& url, PortalStream& stream, std::str
             // "bytes 100-199/200"
             const auto range = head.headers.find("content-range");
             if (range == head.headers.end()) {
-                refused = true;
+                rangeError = "invalid_content_range";
                 return false;
             }
-            const char* text = range->second.c_str();
-            const char* bytes = strstr(text, "bytes ");
-            start = strtoull(bytes ? bytes + 6 : text, nullptr, 10);
-            const char* slash = strchr(text, '/');
-            total = slash && slash[1] != '*' ? strtoull(slash + 1, nullptr, 10) : 0;
+            unsigned long long first=0,last=0,size=0;
+            int parsed=0;
+            const auto& value=range->second;
+            if (sscanf(value.c_str(), "bytes %llu-%llu/%llu%n", &first, &last, &size, &parsed)!=3 ||
+                static_cast<size_t>(parsed)!=value.size() || first!=stream.offset || last<first || last>=size ||
+                (stream.end && last>=stream.end) || (body && body!=last-first+1)) {
+                rangeError = "invalid_content_range";
+                return false;
+            }
+            start=first;
+            total=size;
         } else if (head.status == 200) {
+            if (stream.end) {
+                rangeError = "range_ignored";
+                return false;
+            }
             total = body; // the whole file, from its first byte
-        } else if (head.status == 416 && stream.offset > 0) {
-            // Nothing after the offset: the file is complete.
-            refused = !stream.begin(stream.offset, stream.offset);
-            return false;
         } else {
-            refused = true;
             return false;
         }
         if (!stream.begin(start, total)) {
-            refused = true;
+            rangeError = "range_rejected";
             return false;
         }
         return true;
     };
-    const bool ok = exchange(url, ex, onHead, stream.write, [] {}, status);
-    why = ok ? "" : status == 416 && !refused ? "complete" : "http " + std::to_string(status);
-    return ok || (status == 416 && !refused);
+    why.clear();
+    const bool ok = exchange(url, ex, onHead, stream.write, [] {}, status, &why);
+    if (!ok && !rangeError.empty()) why=rangeError;
+    else if (!ok && status && (why.empty() || why=="http_status")) why="http "+std::to_string(status);
+    return ok;
 }

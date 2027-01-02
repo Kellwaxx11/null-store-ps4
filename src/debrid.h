@@ -4,7 +4,6 @@
 
 #include <cstdint>
 #include <functional>
-#include <map>
 #include <string>
 #include <vector>
 
@@ -25,12 +24,8 @@
 struct DebridNet {
     // Any method; true when an answer arrived, whatever its status.
     std::function<bool(const std::string& method, const std::string& url, const std::vector<std::string>& headers,
-                       const std::string& body, std::string& out, int& status)>
+                       const std::string& body, std::string& out, int& status, const std::function<bool()>& stopped)>
         request;
-    // HEAD with redirects followed; response header names are lower-case.
-    std::function<bool(const std::string& url, std::map<std::string, std::string>& headers, int& status,
-                       std::string& why)>
-        head;
     // A GET of the bytes from `offset` up to `end` (exclusive; 0: the rest),
     // straight to `write` (see PortalStream). Safe to call from several threads.
     std::function<bool(const std::string& url, uint64_t offset, uint64_t end,
@@ -38,13 +33,10 @@ struct DebridNet {
                        const std::function<bool(const unsigned char*, size_t)>& write,
                        const std::function<bool()>& stopped, std::string& why)>
         download;
-    // Hands a validated direct PKG URL to the platform's system downloader.
-    std::function<bool(const std::string& url, const std::string& contentId, const std::string& contentName,
-                       uint64_t packageSize, std::string& why)>
-        queuePackage;
-    std::function<void(const std::string& message)> log;
     // Waits a little (tests do not wait).
     std::function<void(int milliseconds)> sleep;
+    std::function<void(const char* operation, int status)> trace;
+    std::function<void(size_t fileIndex, uint64_t previousSize, uint64_t manifestSize)> recoveredSize;
 };
 
 struct DebridConfig {
@@ -53,16 +45,30 @@ struct DebridConfig {
     bool enabled() const { return service > 0 && !key.empty(); }
 };
 
-DebridConfig debridConfig(const std::string& dataRoot);
+DebridConfig debridConfig(const std::string& dataRoot, int service = -1);
 const char* debridServiceName(int service);
 
-// Returns 0 when every file arrived, 1 when stopped with files kept, 3 when a
-// package was queued in the system downloader, or -1 on failure
-// (callbacks->error says why). `statePath` keeps the transfer's id at the
-// service, so a resumed download does not add the torrent again.
+// Like torrent_run(): 0 when every file arrived, 1 when stopped with the files
+// kept, -1 on failure (callbacks->error says why). `statePath` keeps the
+// transfer's id at the service, so a resumed download does not add the
+// torrent again.
 int debridRun(const DebridNet& net, const DebridConfig& config, const std::string& metainfo,
               const std::string& statePath, const std::string& destination, const torrent_callbacks* callbacks,
-              const std::string& contentName = "");
+              const std::string& receiptPath = {});
+
+// Hashes the files of a finished download without contacting the service: 0 intact and recorded in the
+// receipt, 1 stopped, -1 the files could not be read, DEBRID_DAMAGED when debridRun() has to repair them.
+// Then callbacks->checked is called and the receipt removed before the damaged parts are marked.
+enum { DEBRID_DAMAGED = 2 };
+int debridVerify(const std::string& metainfo, const std::string& destination, const torrent_callbacks* callbacks,
+                 const std::string& receiptPath);
+// Every file is on the drive at its full size, so only its hashes are left to check.
+bool debridFilesPresent(const std::string& metainfo, const std::string& destination);
+
+// A torrent keeps its folders, a Debrid download puts all files side by side. Renames the files that are
+// already there for the other method; what is in them has to be hashed afterwards. After an interruption or
+// an error (false, see errno) the next call goes on with the rest.
+bool changeDownloadLayout(const std::string& metainfo, const std::string& destination, bool debrid);
 
 // For tests: the magnet link of a torrent (its info hash, name and trackers).
 std::string debridMagnet(const std::string& metainfo);

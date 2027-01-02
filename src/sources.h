@@ -156,7 +156,8 @@ inline int builtInLastPage(const std::string& html, SourceKind kind) {
     return last;
 }
 
-inline std::vector<Game> parseBuiltInListing(const SourceTable& table, const std::string& html, int index) {
+inline std::vector<Game> parseBuiltInListing(const SourceTable& table, const std::string& html, int index,
+                                            std::set<int>* excluded = nullptr) {
     const auto& source = *table.at(index);
     const bool ps4 = source.kind == SourceKind::PS4Torrent;
     const bool love = source.kind == SourceKind::LoveGames;
@@ -212,16 +213,23 @@ inline std::vector<Game> parseBuiltInListing(const SourceTable& table, const std
         } else {
             game.year = elementText(block, ".year").substr(0, 4);
         }
+        if (ps4 && (nonGameListing(game, source.kind) || hasClass(tag, "item--ad") ||
+                    hasClass(tag, "sponsored") ||
+                    (" " + lower(attr(tag, "rel")) + " ").find(" sponsored ") != std::string::npos)) {
+            if (excluded) excluded->insert(game.id);
+            continue;
+        }
         games.push_back(std::move(game));
     }
     return games;
 }
 
-inline std::vector<Game> parseListingWith(const SourceTable& table, const std::string& html, int source) {
+inline std::vector<Game> parseListingWith(const SourceTable& table, const std::string& html, int source,
+                                         std::set<int>* excluded = nullptr) {
     std::vector<Game> games;
     const Source* source_ = table.at(source);
     if (!source_ || !source_->enabled || html.empty()) return games;
-    if (source_->kind != SourceKind::Custom) return parseBuiltInListing(table, html, source);
+    if (source_->kind != SourceKind::Custom) return parseBuiltInListing(table, html, source, excluded);
     if (source_->shape.item.empty()) return games;
     size_t p = 0;
     while ((p = html.find('<', p)) != std::string::npos) {
@@ -249,16 +257,6 @@ inline std::vector<Game> parseListingWith(const SourceTable& table, const std::s
         if (game.title.empty()) game.title = attr(anchor, "title");
         game.image = firstImage(table, block, source_->shape, source);
         game.size = elementText(block, source_->shape.size);
-        game.version = attr(tag, "data-nullstore-version");
-        game.region = attr(tag, "data-nullstore-region");
-        game.languages = attr(tag, "data-nullstore-languages");
-        game.edition = attr(tag, "data-nullstore-edition");
-        game.platform = attr(tag, "data-nullstore-platform");
-        game.titleId = attr(tag, "data-nullstore-title-id");
-        game.flags = attr(tag, "data-nullstore-flags");
-        game.notes = attr(tag, "data-nullstore-notes");
-        game.extra = attr(tag, "data-nullstore-extra");
-        if (game.size.empty()) game.size = attr(tag, "data-nullstore-size");
         if (game.title.empty()) continue;
         games.push_back(game);
     }
@@ -366,10 +364,7 @@ inline bool sourceFromJSON(const JValue& value, Source& source, std::string& err
     source.maxPages = value.integer("maxPages", 20);
     source.enabled = value.boolean("enabled", true);
     if (source.id.empty()) source.id = sourceSlug(source.label);
-    if (!supportedSourceOrigin(source.base)) {
-        error = "use HTTPS, or HTTP for a private LAN address";
-        return false;
-    }
+    if (source.base.compare(0, 8, "https://") != 0) { error = "base must start with https://"; return false; }
     if (urlHost(source.base).empty()) { error = "base has no host"; return false; }
     if (source.id.empty()) { error = "id and label are both empty"; return false; }
     if (source.maxPages < 1) source.maxPages = 1;

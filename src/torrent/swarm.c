@@ -1,9 +1,23 @@
 // Swarm event loop.
 #include "internal.h"
 
+/* Verified pieces plus the blocks received for unfinished ones, so the size moves while a large piece arrives. Only the
+   last verified piece makes it whole. */
+static uint64_t received_bytes(void) {
+    uint64_t n = g_have_bytes;
+    if (g_nhave == g_t->npieces)
+        return n;
+    for (int a = 0; a < nact; a++) {
+        const active_t *p = &act[a];
+        n += (uint64_t)p->ngot * BLOCK;
+        if (p->got[p->nblocks - 1])
+            n -= BLOCK - blen(p, p->nblocks - 1);
+    }
+    return n < g_t->total ? n : g_t->total - 1;
+}
 void tr_report_now(const char *phase, unsigned peers) {
     if (callbacks && callbacks->progress)
-        callbacks->progress(callbacks->user, phase, g_have_bytes, g_t->total, peers);
+        callbacks->progress(callbacks->user, phase, received_bytes(), g_t->total, peers);
     if (callbacks && callbacks->traffic)
         callbacks->traffic(callbacks->user, stats.payload_bytes);
 }
@@ -79,6 +93,8 @@ static void refill_tokens(int64_t now) {
 
 /* Answer the blocks a peer asked for. Under an upload limit each peer gets one block per pass, so none starves the others. */
 static void serve_uploads(torrent_t *t, conn_t *c) {
+    if (tr_hasher_saving()) // a read can wait as long as the flush that is running; the requests stay queued
+        return;
     while (c->nup && c->wlen < 128 * 1024 && !c->dead && !c->am_choking && opts.upload) {
         if (opts.up_limit && up_tokens <= 0)
             break;
@@ -91,14 +107,22 @@ static void serve_uploads(torrent_t *t, conn_t *c) {
         blk[4] = 7;
         put32(blk + 5, r.piece);
         put32(blk + 9, r.off);
+        if (tr_prove_piece(t, r.piece) > 0) {
+            free(blk);
+            LOG("Seeding stopped: piece %u on disk does not match the torrent", r.piece);
+            tr_fail(TORRENT_SEED_DAMAGED);
+            io_failed = 1;
+            break;
+        }
         if (tr_io_range(t, (uint64_t)r.piece * t->plen + r.off, blk + 13, r.len, 0)) {
             free(blk);
             break;
         }
         tr_wq(c, blk, 13 + r.len);
         free(blk);
-        c->sent += r.len;
-        g_up_bytes += r.len;
+        if (c->dead)
+            break;
+        c->pending_upload += r.len;
         if (opts.up_limit) {
             up_tokens -= r.len;
             break;
@@ -118,8 +142,14 @@ static int64_t request_timeout_ms(const conn_t *c) {
         timeout = REQUEST_TIMEOUT_MIN_MS;
     if (timeout > REQUEST_TIMEOUT_MAX_MS)
         timeout = REQUEST_TIMEOUT_MAX_MS;
+#ifdef PORTAL_HOST
+    if (getenv("PORTAL_TEST_FAST_TIMEOUT"))
+        timeout = 1000;
+#endif
     return timeout;
 }
+
+static int running_swarms; /* torrents exchanging data in this process, downloads and seeds */
 
 int tr_swarm(torrent_t *t) {
     B *pf = tr_bget(tr_bget(t->root, "info"), "private");
@@ -140,10 +170,14 @@ int tr_swarm(torrent_t *t) {
     for (int k = 0; k < MAX_CONN; k++)
         conns[k].fd = -1;
     conn_cap = opts.max_conn;
+    const int sharing = __atomic_add_fetch(&running_swarms, 1, __ATOMIC_ACQ_REL);
     peer_log_budget = 60;
     size_t bl = (t->npieces + 7) / 8;
     g_maxmsg = (uint32_t)((1 + bl > 9 + 131072 ? 1 + bl : 9 + 131072) + 16);
-    act_cap = (int)(16u * 1024 * 1024 / t->plen);
+    uint32_t piece_budget = PROCESS_PIECE_BYTES / (uint32_t)sharing;
+    if (piece_budget > 16u * 1024 * 1024)
+        piece_budget = 16u * 1024 * 1024;
+    act_cap = (int)(piece_budget / t->plen);
     if (act_cap < 1)
         act_cap = 1;
     if (act_cap > 64)
@@ -164,6 +198,7 @@ int tr_swarm(torrent_t *t) {
     act_flag = calloc(t->npieces, 1);
     avail = calloc(t->npieces, sizeof *avail);
     nact = 0;
+    int64_t last_idle_check = 0;
     int rc = -1, lfd = -1, resume_ready = 0, stalled = 0;
     int64_t shutdown_start = 0;
     pthread_t th[4];
@@ -178,7 +213,7 @@ int tr_swarm(torrent_t *t) {
         goto cleanup;
     }
     resume_ready = 1;
-    tr_checkpoint_save(t, 1);
+    tr_checkpoint_save(t);
     if (tr_init_socket_transport()) {
         tr_fail("Socket transport probe failed; see torrent.log");
         goto cleanup;
@@ -213,7 +248,8 @@ int tr_swarm(torrent_t *t) {
             }
         pthread_attr_destroy(&attr);
     }
-    int64_t seed_start = 0;
+    int64_t seed_start = 0, last_seed_report = 0, accept_retry_at = 0;
+    int conn_share = conn_cap;
     int64_t start = tr_now_ms(), last_stop = 0, last_report = 0, last_status = start, last_choke = 0, last_opt = 0,
             last_rate = start, last_eval = 0, last_budget = start;
     tr_session_current()->ctx_rate_clock = start;
@@ -226,8 +262,12 @@ int tr_swarm(torrent_t *t) {
     int cursor = 0;
     struct pollfd pfd[MAX_CONN + 1];
     int pmap[MAX_CONN + 1];
+    int64_t woke = 0;
     while (!g_halt && !io_failed) {
         int64_t now = tr_now_ms();
+        /* Nothing below may wait for the drive or a lock for long: every peer waits with it. */
+        if (woke && now - woke >= 1000)
+            LOG("Transfer loop was held up for %lldms", (long long)(now - woke));
         if (now - last_stop >= 50) {
             last_stop = now;
             if (tr_stopped()) {
@@ -236,7 +276,7 @@ int tr_swarm(torrent_t *t) {
                 break;
             }
         }
-        tr_checkpoint_save(t, 0);
+        tr_checkpoint_request(t, now);
         if (now - last_budget >= 60000) {
             last_budget = now;
             peer_log_budget += 20;
@@ -255,7 +295,8 @@ int tr_swarm(torrent_t *t) {
             for (size_t i = 0; i < ncands; i++)
                 if (cands[i].state == C_IDLE && cands[i].retry_at <= now)
                     eligible++;
-            need_peers = useful < MIN_USEFUL_PEERS && eligible < MIN_ELIGIBLE_PEERS;
+            /* A seed has nothing to fetch: the normal announce interval is enough. */
+            need_peers = g_nhave < t->npieces && useful < MIN_USEFUL_PEERS && eligible < MIN_ELIGIBLE_PEERS;
             st_left = t->total - g_have_bytes;
             st_up = g_up_bytes;
             pthread_mutex_unlock(&st_lock);
@@ -303,7 +344,7 @@ int tr_swarm(torrent_t *t) {
                         PLOG("Peer %s: request timed out after %ds; reducing its queue", c->addr,
                              (int)(timeout / 1000));
                     c->snubbed = 1;
-                    tr_req_drop(c, i, 1);
+                    tr_req_expire(c, i);
                 }
             if (now - c->last_send > 90000) {
                 uint8_t z[4] = {0, 0, 0, 0};
@@ -320,7 +361,11 @@ int tr_swarm(torrent_t *t) {
                         half++;
                 }
             int max_half = socket_compat ? 12 : MAX_HALF;
-            for (int attempted = 0; now >= tr_session_current()->ctx_connect_retry_at && open < conn_cap &&
+            int share = PROCESS_CONN / __atomic_load_n(&running_swarms, __ATOMIC_ACQUIRE);
+            if (share < 4)
+                share = 4;
+            conn_share = share < conn_cap ? share : conn_cap;
+            for (int attempted = 0; now >= tr_session_current()->ctx_connect_retry_at && open < conn_share &&
                                     half < max_half && attempted < 8;
                  attempted++) {
                 int ci = -1;
@@ -417,7 +462,7 @@ int tr_swarm(torrent_t *t) {
         }
         /* poll */
         int np = 0;
-        if (lfd >= 0) {
+        if (lfd >= 0 && now >= accept_retry_at) {
             pfd[np].fd = lfd;
             pfd[np].events = POLLIN;
             pfd[np].revents = 0;
@@ -438,8 +483,13 @@ int tr_swarm(torrent_t *t) {
             LOG("poll failed: " EFMT, EARG(e));
             tr_sleep_ms(100);
         }
-        now = tr_now_ms();
+        woke = now = tr_now_ms();
+        const int was_saving = tr_hasher_saving();
         tr_hasher_collect(t, now);
+        if (was_saving && !tr_hasher_saving())
+            for (int k = 0; k < MAX_CONN; k++)
+                if (conns[k].state == PS_ACTIVE && !conns[k].dead)
+                    serve_uploads(t, &conns[k]); /* what peers asked for during the save; the next pass sends it */
         for (int i = 0; pr > 0 && i < np && !g_halt; i++) {
             if (!pfd[i].revents)
                 continue;
@@ -451,11 +501,15 @@ int tr_swarm(torrent_t *t) {
                     if (fd < 0) {
                         if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
                             int e = errno;
-                            LOG("Peer accept failed: " EFMT, EARG(e));
+                            LOG("Peer accept failed: " EFMT "; pausing incoming peers for 5s", EARG(e));
+                            accept_retry_at = now + 5000; /* poll would report the same error again at once */
                         }
                         break;
                     }
-                    int k = tr_conn_slot();
+                    int used = 0;
+                    for (int j = 0; j < MAX_CONN; j++)
+                        used += conns[j].state != 0;
+                    int k = used < conn_share ? tr_conn_slot() : -1;
                     if (k < 0) {
                         close(fd);
                         continue;
@@ -470,6 +524,10 @@ int tr_swarm(torrent_t *t) {
             conn_t *c = &conns[pmap[i]];
             if (!c->state || c->dead)
                 continue;
+            if (pfd[i].revents & POLLNVAL) { /* never clears by itself: poll would return at once forever */
+                tr_conn_kill(c, K_FAIL, "socket is no longer valid");
+                continue;
+            }
             if (c->state == PS_CONNECTING) {
                 int e = 0;
                 socklen_t el = sizeof e;
@@ -520,16 +578,29 @@ int tr_swarm(torrent_t *t) {
                served until the ratio or the time is reached, or stopped() says so. */
             if (!opts.seed_mode || tr_hasher_pending())
                 break;
+            if (!seed_start && tr_hasher_saving())
+                continue; /* the last save writes the same index */
             if (!seed_start) {
                 if (tr_finish_files(t))
                     break;
                 seed_start = now;
-                LOG("Download complete; seeding %s", opts.seed_mode == 1 ? "until the upload ratio is reached" : "for the chosen time");
+                LOG("Download complete; seeding %s", opts.seed_mode == 1   ? "until the upload ratio is reached"
+                                                     : opts.seed_mode == 2 ? "for the chosen time"
+                                                                           : "until stopped");
                 if (callbacks->completed)
                     callbacks->completed(callbacks->user);
             }
-            if (opts.seed_mode == 1 ? (uint64_t)g_up_bytes * 100 >= (uint64_t)opts.seed_value * t->total
-                                    : now - seed_start >= (int64_t)opts.seed_value * 60000) {
+            const uint64_t shared = opts.seed_uploaded + g_up_bytes;
+            const uint64_t spent = opts.seed_elapsed_ms + (uint64_t)(now - seed_start);
+            if (callbacks->seeding && (!last_seed_report || now - last_seed_report >= 1000)) {
+                last_seed_report = now;
+                callbacks->seeding(callbacks->user, shared, spent);
+            }
+            if (opts.seed_mode == 1   ? shared * 100 >= (uint64_t)opts.seed_value * t->total
+                : opts.seed_mode == 2 ? spent >= (uint64_t)opts.seed_value * 60000
+                                      : 0) {
+                if (callbacks->seeding)
+                    callbacks->seeding(callbacks->user, shared, spent);
                 LOG("Seeding finished: %llu bytes uploaded in %lld s", (unsigned long long)g_up_bytes,
                     (long long)((now - seed_start) / 1000));
                 break;
@@ -548,7 +619,7 @@ int tr_swarm(torrent_t *t) {
             char ph[200];
             if (seed_start)
                 snprintf(ph, sizeof ph, "Seeding: %u peers, %llu MB uploaded", peers,
-                         (unsigned long long)(g_up_bytes / (1024 * 1024)));
+                         (unsigned long long)((opts.seed_uploaded + g_up_bytes) / (1024 * 1024)));
             else if (g_last_block && now - g_last_block < 10000)
                 snprintf(ph, sizeof ph, "Downloading");
             else if (!known) {
@@ -572,12 +643,19 @@ int tr_swarm(torrent_t *t) {
         }
         if (now - last_status >= (now - start < 60000 ? 5000 : 30000)) {
             last_status = now;
-            unsigned peers = 0, half = 0, unchoked = 0;
+            unsigned peers = 0, half = 0, unchoked = 0, sending = 0, queued = 0, window = 0;
             for (int k = 0; k < MAX_CONN; k++) {
                 if (conns[k].state == PS_ACTIVE) {
                     peers++;
-                    if (!conns[k].peer_choking)
+                    if (conns[k].last_block && now - conns[k].last_block < 5000)
+                        sending++;
+                    if (!conns[k].peer_choking) {
                         unchoked++;
+                        if (conns[k].am_interested) {
+                            queued += conns[k].nrq;
+                            window += conns[k].request_window;
+                        }
+                    }
                 } else if (conns[k].state)
                     half++;
             }
@@ -594,13 +672,29 @@ int tr_swarm(torrent_t *t) {
                 stats.ok, stats.attempts, stats.refused, stats.timeout, stats.unreach, stats.other, stats.hs_fail,
                 stats.choked_out, stats.incoming, stats.hashfail);
             LOG("Transport: %s; %u completed handshakes, %llu payload blocks / %llu bytes, %d connector workers "
-                "(process total)",
+                "(process total), %u senders in 5s, %u/%u requests in flight, %llu late requests",
                 socket_compat ? "compatibility" : "descriptor nonblocking", stats.handshakes,
                 (unsigned long long)stats.blocks, (unsigned long long)stats.payload_bytes,
-                __atomic_load_n(&tr_connect_workers, __ATOMIC_ACQUIRE));
+                __atomic_load_n(&tr_connect_workers, __ATOMIC_ACQUIRE), sending, queued, window,
+                (unsigned long long)stats.late_requests);
             LOG("Trackers: %s | %s", ts, ds);
         }
         int64_t quiet = now - (g_last_block > start ? g_last_block : start);
+        int64_t minute = 60000;
+#ifdef PORTAL_HOST
+        if (getenv("PORTAL_TEST_FAST_IDLE")) minute = 100;
+#endif
+        if (!seed_start && callbacks->yield_if_idle) {
+            const int64_t threshold = (known ? opts.stall_minutes : opts.no_peers_minutes) * minute;
+            if (quiet >= threshold && now - last_idle_check >= 1000) {
+                last_idle_check = now;
+                if (callbacks->yield_if_idle(callbacks->user)) {
+                    stalled = 1;
+                    break;
+                }
+            }
+            continue;
+        }
         if (!seed_start && !known && now - start > (int64_t)opts.no_peers_minutes * 60000) {
             char ts[200], ds[120];
             tr_tracker_summary(ts, sizeof ts);
@@ -648,16 +742,17 @@ cleanup:
             pthread_join(th[i], NULL);
     tr_hasher_stop(t, tr_now_ms());
     if (resume_ready)
-        tr_checkpoint_save(t, 1);
+        tr_checkpoint_save(t);
     if (socket_compat)
         LOG("Compatibility shutdown: %d connector workers still completing kernel calls (no torrent state retained)",
             __atomic_load_n(&tr_connect_workers, __ATOMIC_ACQUIRE));
     if (g_stopped)
         LOG("Swarm stop completed after %lld ms", (long long)(tr_now_ms() - shutdown_start));
     LOG("Swarm end: %u/%u pieces, %llu blocks received, %llu bytes uploaded, %u peers known, %u handshakes, %u hash "
-        "fails%s",
+        "fails, %llu late requests%s",
         g_nhave, t->npieces, (unsigned long long)stats.blocks, (unsigned long long)g_up_bytes, (unsigned)ncands,
-        stats.handshakes, stats.hashfail, g_stopped ? " (stopped)" : "");
+        stats.handshakes, stats.hashfail, (unsigned long long)stats.late_requests, g_stopped ? " (stopped)" : "");
+    __atomic_sub_fetch(&running_swarms, 1, __ATOMIC_ACQ_REL);
     if (act)
         for (int a = nact - 1; a >= 0; a--)
             tr_act_free(a);

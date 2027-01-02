@@ -21,7 +21,7 @@ DESCRIPTION = b"""<?xml version="1.0"?><root><device><deviceList><device><device
 
 class PortMap(unittest.TestCase):
     def transfer(self, extra_env):
-        folder = Path(tempfile.mkdtemp())
+        folder = Path(tempfile.mkdtemp()).resolve()
         self.addCleanup(lambda: __import__('shutil').rmtree(folder, ignore_errors=True))
         meta, tracker, server, payload = base.Transfers.setup_transfer(self, folder)
         server.block_delay = .05  # keep the swarm alive long enough for the router conversation

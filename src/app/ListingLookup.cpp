@@ -1,9 +1,17 @@
 #include "app/ListingLookup.h"
 #include "sources.h"
 #include "network_ps4.h"
+#include "recent_fetches.h"
 #include "download_model.h"
 #include "torrent.h"
 #include <cstring>
+
+static RecentFetches recent;
+
+bool fetchForDownload(const std::string& url, std::string& out, size_t cap, const std::string& referer) {
+    if (recent.take(url, out) && out.size() <= cap) return true;
+    return portalNetworkFetch(url, out, cap, referer);
+}
 
 static unsigned char* fetchSwarmPreview(void*,const char* url,size_t* bytes){
     *bytes = 0;
@@ -55,16 +63,20 @@ void ListingLookup::fetch() {
         bytes = strtoull(cached.c_str() + prefix.size(), nullptr, 10);
     if (bytes && !swarm_) { details_.size = bytesText(bytes); return; }
     std::string html;
-    if (!portalNetworkFetch(game_.url, html, 4*1024*1024, table->origin(source) + "/")) return;
+    // The user waits for the details, not for a size in the grid.
+    const auto fetch = swarm_ ? portalNetworkFetch : portalNetworkFetchOnce;
+    if (!fetch(game_.url, html, 4*1024*1024, table->origin(source) + "/")) return;
+    if (swarm_) recent.put(game_.url, html);
     details_ = parseListingDetails(html, source);
     const bool wantSize = !bytes && details_.size.empty() && sizeMB(game_.size) == 0;
     const bool wantSwarm = swarm_ && (details_.seeds < 0 || details_.leeches < 0);
     if (wantSize || wantSwarm) {
         auto links = parseDownloadLinksWith(*table, html, source);
         std::string metadata;
-        if (links.size() == 1 && portalNetworkFetch(links[0].url, metadata, 8*1024*1024, game_.url)) {
+        if (links.size() == 1 && fetch(links[0].url, metadata, 8*1024*1024, game_.url)) {
             const auto* raw = reinterpret_cast<const unsigned char*>(metadata.data());
             bytes = torrent_metadata_size(raw, metadata.size());
+            if (swarm_ && bytes) recent.put(links[0].url, metadata);
             if (bytes) writeFile(cacheFile, prefix + std::to_string(bytes));
             if (wantSwarm) torrent_swarm_preview(raw, metadata.size(), fetchSwarmPreview, nullptr,
                                                  &details_.seeds, &details_.leeches);

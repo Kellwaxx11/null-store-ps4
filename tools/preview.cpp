@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "graphics/Renderer.h"
+#include "firmware_version.h"
 #include "ui/CoverCache.h"
 #include "ui/GameArt.h"
 #include "ui/StoreState.h"
@@ -49,6 +50,7 @@ DownloadRow sampleJob(int id, const char* title, DownloadState state, uint64_t d
 void showQueue(StoreState& ui)
 {
     ui.tab = TAB_DOWNLOADS;
+    ui.queueState = DownloadQueueState::Ready;
     ui.serviceStatus = "Background service connected (preview)";
     ui.jobs.push_back(sampleJob(1, "Generated sample / sample.torrent", DownloadState::Active, 34000000, 100000000));
     ui.jobs.push_back(sampleJob(2, "Second sample / waiting", DownloadState::Queued, 0, 0));
@@ -56,6 +58,58 @@ void showQueue(StoreState& ui)
     DownloadRow failed = sampleJob(4, "Unreachable sample", DownloadState::Failed, 1200000, 90000000);
     failed.error = "No peers answered. Retry later or try another source.";
     ui.jobs.push_back(failed);
+}
+
+void showSeeding(StoreState& ui)
+{
+    showQueue(ui);
+    ui.jobs.clear();
+    DownloadRow job = sampleJob(1, "Shared sample", DownloadState::Complete, 700000000, 700000000);
+    job.phase = "Seeding: 3 peers, 128 MB uploaded";
+    job.rate = 1800000;
+    job.peers = 3;
+    ui.jobs.push_back(job);
+    job = sampleJob(2, "Sample waiting for its turn", DownloadState::Complete, 700000000, 700000000);
+    job.phase = "Waiting to seed";
+    ui.jobs.push_back(job);
+    ui.jobs.push_back(sampleJob(3, "Finished sample", DownloadState::Complete, 700000000, 700000000));
+    job = sampleJob(4, "Finished through a Debrid service", DownloadState::Complete, 47490859008, 47490859008);
+    job.phase = "Debrid downloads are not seeded.";
+    ui.jobs.push_back(job);
+    job = sampleJob(5, "Finished with uploads turned off", DownloadState::Complete, 700000000, 700000000);
+    job.phase = "Uploads are off in the torrent client settings.";
+    ui.jobs.push_back(job);
+}
+
+// A download that was started through one service while another one is set up now.
+void showDebridDownload(StoreState& ui)
+{
+    showQueue(ui);
+    std::filesystem::create_directories(std::string(kData) + "/torrents");
+    writeFile(std::string(kData) + "/torrents/9.torrent.transport", "4\n");
+    DownloadRow job = sampleJob(9, "Sample through a Debrid service", DownloadState::Failed, 34000000, 100000000);
+    job.error = "The TorBox API key was refused. Check it in Settings.";
+    ui.jobs.insert(ui.jobs.begin(), job);
+    ui.debrid = 1;
+    ui.debridKeys[1] = "sample";
+}
+
+void showInstallError(StoreState& ui)
+{
+    showQueue(ui);
+    ui.jobSelected = 2;
+    ui.action(SEARCH);
+    ui.installLoading = false;
+    InstallPackage package;
+    package.jobId = ui.installJob;
+    package.taskId = 12;
+    package.name = "Sample.pkg";
+    package.titleId = "TEST00001";
+    package.bytes = 700000000;
+    package.state = InstallState::Error;
+    package.note = "System installation needs attention (0x80990019). See installer.log for details.";
+    ui.installError = package.note;
+    ui.packages = {package};
 }
 
 struct Scene {
@@ -126,6 +180,15 @@ const std::vector<Scene>& scenes()
              ui.action(CONFIRM);
              ui.action(CONFIRM); // the game page's Download
          } },
+        { "settings-install-update", [](StoreState& ui) {
+             // Settings, with a saved update and its Install update dialog open on top (the z-order case).
+             ui.action(SETTINGS);
+             ui.settingsSelected = SETTING_UPDATE;
+             ui.updateSaved = true;
+             ui.updateSavedPath = "/data/pkg/NULL_store-update.pkg";
+             ui.updateInstallDialog = true;
+             ui.updateInstallChoice = 0;
+         } },
         { "settings-debrid", [](StoreState& ui) {
              ui.action(SETTINGS);
              ui.settingsSelected = SETTING_DEBRID;
@@ -141,6 +204,115 @@ const std::vector<Scene>& scenes()
              ui.action(DOWN);
              ui.action(CONFIRM);
          } },
+        { "over-settings-worker-starting", [](StoreState& ui) {
+             // Settings open, then this dialog on top (the draw-order check).
+             ui.action(SETTINGS);
+             ui.workerStarting = true;
+         } },
+        { "over-settings-worker-uninstall", [](StoreState& ui) {
+             // Settings open, then this dialog on top (the draw-order check).
+             ui.action(SETTINGS);
+             ui.confirmWorkerRemoval = true;
+         } },
+        { "over-settings-worker-menu", [](StoreState& ui) {
+             // Settings open, then this dialog on top (the draw-order check).
+             ui.action(SETTINGS);
+             ui.workerActions = { WorkerAction::Start, WorkerAction::Reinstall, WorkerAction::Uninstall };
+             ui.workerMenu = true;
+         } },
+        { "over-settings-remove-menu", [](StoreState& ui) {
+             // Not reachable from Settings in normal use: drawn under Settings to check the draw order.
+             showQueue(ui);
+             ui.cancelJob = 1; // a real job, so the removal menu stays open
+             ui.settings = true; // drawn under the menu, as it would be if opened from there
+             ui.removeMenu = true;
+         } },
+        { "over-settings-source-picker", [](StoreState& ui) {
+             // Settings open, then this dialog on top (the draw-order check).
+             // Representative entries: a short name, a long name (selected), and a third.
+             ui.action(SETTINGS);
+             ui.downloadGame.id = 1;
+             ui.downloadGame.title = "Sugar Rush Rescue";
+             ui.downloadGame.size = "340.6 MB";
+             ui.sourceLoading = false;
+             ui.sourceError.clear();
+             ui.sources = {
+                 { "Sugar Rush Rescue (PS4) 340 MB v1.01", "" },
+                 { "Sugar Rush Rescue PS4 CUSA59927 v1.01 with extra language pack, soundtrack and bonus art 2026 release group", "" },
+                 { "Sugar Rush Rescue PS4 repack", "" },
+             };
+             ui.sourceSelected = 1;
+             ui.sourcePicker = true;
+         } },
+        { "over-settings-keyboard", [](StoreState& ui) {
+             // Settings open, then this dialog on top (the draw-order check).
+             ui.action(SETTINGS);
+             ui.keyboard = true;
+         } },
+        { "over-settings-install-picker", [](StoreState& ui) {
+             // Settings open, then this dialog on top (the draw-order check).
+             ui.action(SETTINGS);
+             ui.installPicker = true;
+         } },
+        { "over-settings-version-picker", [](StoreState& ui) {
+             // Settings open, then this dialog on top (the draw-order check).
+             ui.action(SETTINGS);
+             ui.versionPicker = true;
+         } },
+        { "over-settings-screenshot", [](StoreState& ui) {
+             // The same setup as details-screenshot (it has artwork), then Settings under the view.
+             ui.action(CONFIRM);
+             ui.screenshotOpen = ui.detail;
+             ui.settings = true;
+         } },
+        { "over-settings-trailer", [](StoreState& ui) {
+             // Settings open, then this dialog on top (the draw-order check).
+             ui.action(SETTINGS);
+             ui.trailerOpen = true;
+         } },
+        { "over-settings-download-options", [](StoreState& ui) {
+             // Not reachable from Settings in normal use: drawn under Settings to check the draw order.
+             showDebridDownload(ui);
+             ui.action(JOB_OPTIONS);
+             ui.settings = true;
+         } },
+        { "over-settings-download-method", [](StoreState& ui) {
+             // Settings open, then this dialog on top (the draw-order check).
+             ui.action(SETTINGS);
+             ui.downloadMethodPrompt = true;
+         } },
+        { "over-settings-location-picker", [](StoreState& ui) {
+             // Settings open, then this dialog on top (the draw-order check).
+             // Opening the picker lists the folders first, as the app does.
+             ui.action(SETTINGS);
+             ui.browseDownloadFolder("/");
+             ui.downloadLocationPicker = true;
+         } },
+        { "over-settings-source-filter", [](StoreState& ui) {
+             // Settings open, then this dialog on top (the draw-order check).
+             ui.action(SETTINGS);
+             ui.sourceFilterPicker = true;
+         } },
+        { "over-settings-sort-picker", [](StoreState& ui) {
+             // Settings open, then this dialog on top (the draw-order check).
+             ui.action(SETTINGS);
+             ui.sortPicker = true;
+         } },
+        { "over-settings-download-policy", [](StoreState& ui) {
+             // Settings open, then this dialog on top (the draw-order check).
+             ui.action(SETTINGS);
+             ui.downloadPolicyPicker = true;
+         } },
+        { "over-settings-debrid-picker", [](StoreState& ui) {
+             // Settings open, then this dialog on top (the draw-order check).
+             ui.action(SETTINGS);
+             ui.debridPicker = true;
+         } },
+        { "over-settings-torrent-settings", [](StoreState& ui) {
+             // Settings open, then this dialog on top (the draw-order check).
+             ui.action(SETTINGS);
+             ui.torrentSettings = true;
+         } },
         { "download", [](StoreState& ui) {
              ui.action(CONFIRM);
              ui.action(CONFIRM);
@@ -148,10 +320,79 @@ const std::vector<Scene>& scenes()
              ui.sources = { { "Base game (v1.00)", "" }, { "Update (v1.05)", "" }, { "DLC pack", "" } };
          } },
         { "downloads", showQueue },
+        { "downloads-seeding", showSeeding },
+        { "downloads-worker-update", [](StoreState& ui) {
+             showQueue(ui);
+             ui.queueState = DownloadQueueState::WorkerUpdate;
+         } },
+        { "downloads-saved", [](StoreState& ui) {
+             showQueue(ui);
+             ui.queueState = DownloadQueueState::Saved;
+             ui.jobs.front() = sampleJob(1, "Generated sample / sample.torrent", DownloadState::Paused, 34000000, 100000000);
+         } },
+        { "downloads-loading", [](StoreState& ui) {
+             ui.tab = TAB_DOWNLOADS;
+             ui.queueState = DownloadQueueState::Loading;
+         } },
+        { "downloads-unavailable", [](StoreState& ui) {
+             ui.tab = TAB_DOWNLOADS;
+             ui.queueState = DownloadQueueState::Unavailable;
+         } },
+        { "download-options", [](StoreState& ui) {
+             showDebridDownload(ui);
+             ui.action(JOB_OPTIONS);
+         } },
+        { "download-options-finished", [](StoreState& ui) {
+             showQueue(ui);
+             ui.jobSelected = 2;
+             ui.action(JOB_OPTIONS);
+         } },
+        { "download-method-retry", [](StoreState& ui) {
+             showDebridDownload(ui);
+             ui.debrid = 0;
+             ui.askDownloadMethod();
+         } },
+        { "install-error", showInstallError },
+        { "install-retry", [](StoreState& ui) {
+             showInstallError(ui);
+             ui.action(SEARCH);
+         } },
         { "background-service", [](StoreState& ui) {
              showQueue(ui);
              ui.action(MANAGE);
              ui.updateWorkerOptions(WorkerInstallState::Current, true);
+         } },
+        { "bg-worker-14-02", [](StoreState& ui) {
+             showQueue(ui);
+             ui.showWorkerWarning = isFirmware1402(0, "14.020.000");
+             ui.action(MANAGE);
+             ui.updateWorkerOptions(WorkerInstallState::Current, true);
+         } },
+        { "bg-worker-install", [](StoreState& ui) {
+             showQueue(ui);
+             ui.action(MANAGE);
+             ui.updateWorkerOptions(WorkerInstallState::ReplacementAvailable, false);
+         } },
+        { "bg-worker-update", [](StoreState& ui) {
+             showQueue(ui);
+             ui.queueState = DownloadQueueState::WorkerUpdate;
+             ui.action(MANAGE);
+             ui.updateWorkerOptions(WorkerInstallState::Different, true);
+         } },
+        { "bg-worker-confirm", [](StoreState& ui) {
+             showQueue(ui);
+             ui.queueState = DownloadQueueState::WorkerUpdate;
+             ui.workerRunning = true;
+             ui.openWorkerInstaller(true);
+             ui.installLoading = false;
+             ui.packages = {InstallPackage{}};
+             ui.packages.front().titleId = "NULL00003";
+             ui.packages.front().bytes = 6619136;
+         } },
+        { "bg-worker-start", [](StoreState& ui) {
+             showQueue(ui);
+             ui.action(MANAGE);
+             ui.updateWorkerOptions(WorkerInstallState::ReplacementReady, false);
          } },
         { "trailer-loading", [](StoreState& ui) {
              ui.action(CONFIRM);
@@ -159,6 +400,7 @@ const std::vector<Scene>& scenes()
          } },
         { "downloads-empty", [](StoreState& ui) {
              ui.tab = TAB_DOWNLOADS;
+             ui.queueState = DownloadQueueState::Ready;
              ui.serviceStatus = "In-app downloads | Keep NULL_store open.";
          } },
         { "install", [](StoreState& ui) {

@@ -17,5 +17,10 @@ constexpr int pending = EINPROGRESS;
 constexpr int interrupted = EINTR;
 inline bool wouldBlock(int error) { return error == EAGAIN || error == EWOULDBLOCK; }
 #endif
-inline bool connecting(int error) { return error == pending || error == interrupted; }
+inline bool connecting(int error) {
+#if defined(DUSK_PLATFORM_PS4)
+    if (error == again || error == (ORBIS_KERNEL_ERROR_EALREADY & 0xffff)) return true;
+#endif
+    return error == pending || error == interrupted;
+}
 }

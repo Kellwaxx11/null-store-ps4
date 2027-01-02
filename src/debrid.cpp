@@ -2,21 +2,21 @@
 
 #include "catalog.h"
 #include "json_lite.h"
+#include "queue_store.h"
 
 #include <sys/stat.h>
 
 #include <algorithm>
 #include <cctype>
-#include <cerrno>
 #include <chrono>
-#include <climits>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
-#include <fcntl.h>
 #include <memory>
+#include <map>
 #include <mutex>
+#include <set>
 #include <vector>
 #ifdef _WIN32
 #include <io.h>
@@ -25,6 +25,9 @@
 #include <pthread.h>
 #include <unistd.h>
 #endif
+#ifndef PORTAL_HOST
+#include <orbis/libkernel.h>
+#endif
 
 namespace {
 
@@ -32,14 +35,21 @@ const char* const kNames[] = { "Off", "Real-Debrid", "AllDebrid", "Premiumize", 
 constexpr int kServices = 6;
 constexpr const char* kAgent = "NULL_store";
 constexpr int kPollMs = 5000;
-constexpr int kAttempts = 6; // per file, before the download fails
+constexpr int kAttempts = 12;
 
 enum Service { REAL_DEBRID = 1, ALL_DEBRID = 2, PREMIUMIZE = 3, TORBOX = 4, DEBRID_LINK = 5 };
 
 double secondsNow()
 {
+#ifdef PORTAL_HOST
     return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+#else
+    return static_cast<double>(sceKernelGetProcessTime()) / 1000000.0;
+#endif
 }
+
+int retryDelay(int attempt) { return std::min(60000, 1000 << std::min(attempt, 6)); }
+bool retryableStatus(int status) { return !status || status == 408 || status == 429 || status >= 500; }
 
 std::string urlEncode(const std::string& text)
 {
@@ -200,12 +210,13 @@ struct Remote {
 
 class Client {
 public:
-    Client(const DebridNet& net, const DebridConfig& config) : net_(net), config_(config) {}
+    Client(const DebridNet& net, const DebridConfig& config, std::function<bool()> stopped)
+        : net_(net), config_(config), stopped_(std::move(stopped)) {}
 
     const char* name() const { return kNames[config_.service]; }
 
     // Hands the torrent to the service; false with `why`.
-    bool add(const std::string& meta, std::string& id, std::string& why);
+    bool add(const std::string& meta, std::string& id, std::string& why, int& status);
     // Where the transfer is.
     bool status(const std::string& id, Remote& remote, std::string& why);
     // The download address of one file.
@@ -214,6 +225,7 @@ public:
 private:
     const DebridNet& net_;
     const DebridConfig& config_;
+    std::function<bool()> stopped_;
 
     std::vector<std::string> auth() const
     {
@@ -226,8 +238,16 @@ private:
     {
         std::string text;
         status = 0;
-        if (!net_.request(method, url, headers, body, text, status)) {
+        const char* operation = method == "PUT" || url.find("createtorrent") != std::string::npos ? "add" :
+            url.find("requestdl") != std::string::npos || url.find("unrestrict") != std::string::npos ? "link" : "provider";
+        if (stopped_() || !net_.request(method, url, headers, body, text, status, stopped_)) {
+            if (!stopped_() && net_.trace) net_.trace(operation,status);
             why = std::string("Could not reach ") + name() + ". Check the internet connection.";
+            return false;
+        }
+        if (status >= 400 && net_.trace) net_.trace(operation,status);
+        if (retryableStatus(status)) {
+            why = std::string(name()) + " is temporarily unavailable (HTTP " + std::to_string(status) + ").";
             return false;
         }
         answer = json::parse(text);
@@ -281,10 +301,9 @@ private:
     bool premiumizeFolder(const std::string& folder, std::vector<RemoteFile>& out, std::string& why, int depth) const;
 };
 
-bool Client::add(const std::string& meta, std::string& id, std::string& why)
+bool Client::add(const std::string& meta, std::string& id, std::string& why, int& status)
 {
     json::Value answer;
-    int status = 0;
     switch (config_.service) {
     case REAL_DEBRID: {
         std::vector<std::string> headers = auth();
@@ -311,8 +330,11 @@ bool Client::add(const std::string& meta, std::string& id, std::string& why)
     }
     case PREMIUMIZE: {
         const std::string b = boundary();
-        if (!call("POST", "https://www.premiumize.me/api/transfer/create?apikey=" + urlEncode(config_.key),
-                  { "Content-Type: multipart/form-data; boundary=" + b }, multipart(b, {}, "file", meta), answer,
+        // The key goes in the Authorization header, not the URL: URLs reach logs and proxies.
+        std::vector<std::string> headers = auth();
+        headers.push_back("Content-Type: multipart/form-data; boundary=" + b);
+        if (!call("POST", "https://www.premiumize.me/api/transfer/create",
+                  headers, multipart(b, {}, "file", meta), answer,
                   status, why))
             return false;
         if (answer["status"].str() != "success") {
@@ -380,8 +402,8 @@ bool Client::premiumizeFolder(const std::string& folder, std::vector<RemoteFile>
     if (depth > 6) return true;
     json::Value answer;
     int status = 0;
-    if (!call("GET", "https://www.premiumize.me/api/folder/list?apikey=" + urlEncode(config_.key) + "&id=" + urlEncode(folder),
-              {}, "", answer, status, why))
+    if (!call("GET", "https://www.premiumize.me/api/folder/list?id=" + urlEncode(folder),
+              auth(), "", answer, status, why))
         return false;
     if (answer["status"].str() != "success") {
         why = serviceError(answer);
@@ -480,7 +502,7 @@ bool Client::status(const std::string& id, Remote& remote, std::string& why)
         return true;
     }
     case PREMIUMIZE: {
-        if (!call("GET", "https://www.premiumize.me/api/transfer/list?apikey=" + urlEncode(config_.key), {}, "", answer,
+        if (!call("GET", "https://www.premiumize.me/api/transfer/list", auth(), "", answer,
                   status, why))
             return false;
         if (answer["status"].str() != "success") {
@@ -506,8 +528,8 @@ bool Client::status(const std::string& id, Remote& remote, std::string& why)
             const std::string file = (*transfer)["file_id"].str();
             if (!file.empty()) {
                 json::Value item;
-                if (!call("GET", "https://www.premiumize.me/api/item/details?apikey=" + urlEncode(config_.key) + "&id=" + urlEncode(file),
-                          {}, "", item, status, why))
+                if (!call("GET", "https://www.premiumize.me/api/item/details?id=" + urlEncode(file),
+                          auth(), "", item, status, why))
                     return false;
                 remote.files.push_back({ item["name"].str(), item["size"].u64(), item["link"].str() });
             } else if (!premiumizeFolder((*transfer)["folder_id"].str(), remote.files, why, 0)) {
@@ -534,7 +556,7 @@ bool Client::status(const std::string& id, Remote& remote, std::string& why)
             found = &data;
         }
         if (!found) {
-            if (status == 404 || answer["success"].truthy() || data.isNull()) {
+            if (status == 404 || (status == 200 && answer["success"].truthy())) {
                 remote.state = Remote::Missing; // not listed (yet)
                 return true;
             }
@@ -663,401 +685,69 @@ struct Run {
     }
 };
 
-uint64_t fileSize(const std::string& path)
+bool outputSize(const std::string& path, uint64_t& size)
 {
-    struct stat st;
-    return stat(path.c_str(), &st) == 0 ? static_cast<uint64_t>(st.st_size) : 0;
+    struct stat info;
+    size = 0;
+    if (portalPathInfo(path.c_str(), &info) != 0) return errno == ENOENT;
+    if (!S_ISREG(info.st_mode) || info.st_size < 0) return false;
+    size = static_cast<uint64_t>(info.st_size);
+    return true;
 }
 
 // ---- Downloading the files ----------------------------------------------------
 
 constexpr uint64_t kPart = 32ull * 1024 * 1024; // a large file comes in parts of this size...
-constexpr int kDefaultStreams = 6;
-constexpr int kMaxStreams = 16;
-constexpr size_t kDiskWriteBuffer = 4 * 1024 * 1024;
-constexpr uint32_t kSslOutOfMemory = 0x809517D5u;
-constexpr uint32_t kHttpOutOfMemory = 0x80431022u;
-
-bool nativeResourceFailure(const std::string& reason, uint32_t& nativeCode)
-{
-    const auto codeAfter = [&reason](const char* marker, uint32_t& value) {
-        const size_t found = reason.find(marker);
-        if (found == std::string::npos) return false;
-        const char* begin = reason.c_str() + found + strlen(marker);
-        char* end = nullptr;
-        errno = 0;
-        const unsigned long parsed = strtoul(begin, &end, 0);
-        if (errno || end == begin) return false;
-        value = static_cast<uint32_t>(parsed);
-        return true;
-    };
-    uint32_t code = 0;
-    if ((codeAfter("ssl=", code) || codeAfter("result=", code)) &&
-        (code == kSslOutOfMemory || code == kHttpOutOfMemory)) {
-        nativeCode = code;
-        return true;
-    }
-    if (codeAfter("errno=", code) && code == static_cast<uint32_t>(ENOMEM)) {
-        nativeCode = code;
-        return true;
-    }
-    if (reason.find("out of memory") != std::string::npos ||
-        reason.find("allocation failure") != std::string::npos) {
-        nativeCode = 0;
-        return true;
-    }
-    return false;
-}
-
-void appendBigEndian(std::string& data, uint64_t value, size_t bytes)
-{
-    for (size_t i = 0; i < bytes; ++i)
-        data.push_back(static_cast<char>(value >> ((bytes - i - 1) * 8)));
-}
-
-uint64_t readBigEndian(const std::string& data, size_t offset, size_t bytes)
-{
-    uint64_t value = 0;
-    for (size_t i = 0; i < bytes; ++i)
-        value = (value << 8) | static_cast<unsigned char>(data[offset + i]);
-    return value;
-}
-
-std::string encodePartProgress(uint64_t total, const std::vector<uint64_t>& offsets)
-{
-    std::string data("NDP1", 4);
-    appendBigEndian(data, total, 8);
-    appendBigEndian(data, offsets.size(), 4);
-    for (uint64_t offset : offsets) appendBigEndian(data, offset, 8);
-    return data;
-}
-
-bool decodePartProgress(const std::string& data, uint64_t total, size_t count,
-                        std::vector<uint64_t>& offsets)
-{
-    if (data.size() != 16 + count * 8 || data.compare(0, 4, "NDP1") != 0 ||
-        readBigEndian(data, 4, 8) != total || readBigEndian(data, 12, 4) != count)
-        return false;
-    offsets.resize(count);
-    for (size_t i = 0; i < count; ++i)
-        offsets[i] = readBigEndian(data, 16 + i * 8, 8);
-    return true;
-}
-
-bool writeAt(int fd, const unsigned char* data, size_t size, uint64_t offset)
-{
-    size_t written = 0;
-    while (written < size) {
-#ifdef _WIN32
-        if (_lseeki64(fd, static_cast<__int64>(offset + written), SEEK_SET) < 0) return false;
-        const unsigned int request = static_cast<unsigned int>(
-            std::min<size_t>(size - written, static_cast<size_t>(INT_MAX)));
-        const int n = _write(fd, data + written, request);
-#else
-        const ssize_t n = pwrite(fd, data + written, size - written, static_cast<off_t>(offset + written));
-#endif
-        if (n < 0 && errno == EINTR) continue;
-        if (n <= 0) return false;
-        written += static_cast<size_t>(n);
-    }
-    return true;
-}
+constexpr int kStreams = 4;                       // ...this many at a time
+constexpr const char* kSequential = "sequential\n";
+constexpr const char* kRanges = "ranges-v1\n";
 
 bool exists(const std::string& path)
 {
-    if (FILE* f = fopen(path.c_str(), "rb")) {
-        fclose(f);
-        return true;
-    }
-    return false;
+    struct stat info;
+    return portalPathInfo(path.c_str(), &info) == 0 && S_ISREG(info.st_mode);
 }
 
-std::string lowerText(std::string text)
+FILE* openOutput(const std::string& path, int flags, const char* mode)
 {
-    for (char& c : text) c = static_cast<char>(tolower(static_cast<unsigned char>(c)));
-    return text;
+    const int fd = open(path.c_str(), flags | O_NOFOLLOW | O_NONBLOCK, 0666);
+    if (fd < 0) return nullptr;
+    struct stat info;
+    FILE* file = portalDescriptorInfo(fd, &info) == 0 && S_ISREG(info.st_mode) ? fdopen(fd, mode) : nullptr;
+    if (!file) close(fd);
+    return file;
 }
 
-void debridLog(const DebridNet& net, const std::string& message)
+bool syncOutput(FILE* file)
 {
-    if (net.log) net.log(message);
+#ifdef _WIN32
+    return fflush(file) == 0 && _commit(_fileno(file)) == 0;
+#else
+    return fflush(file) == 0 && fsync(fileno(file)) == 0;
+#endif
 }
 
-std::string logField(std::string text)
+// Positions a stream for writing at `offset` (the file grows as needed).
+bool seekTo(FILE* file, uint64_t offset)
 {
-    for (char& c : text) {
-        if (static_cast<unsigned char>(c) < 0x20 || c == 0x7f) c = ' ';
-    }
-    return text;
-}
-
-std::string percentDecode(const std::string& text)
-{
-    std::string decoded;
-    for (size_t i = 0; i < text.size(); i++) {
-        if (text[i] == '%' && i + 2 < text.size()) {
-            const auto hex = [](char c) -> int {
-                if (c >= '0' && c <= '9') return c - '0';
-                c = static_cast<char>(tolower(static_cast<unsigned char>(c)));
-                return c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
-            };
-            const int hi = hex(text[i + 1]), lo = hex(text[i + 2]);
-            if (hi >= 0 && lo >= 0) {
-                decoded += static_cast<char>((hi << 4) | lo);
-                i += 2;
-                continue;
-            }
-        }
-        decoded += text[i];
-    }
-    return decoded;
-}
-
-std::string fileNameOnly(std::string name)
-{
-    const size_t query = name.find_first_of("?#");
-    if (query != std::string::npos) name.resize(query);
-    const size_t slash = name.find_last_of("/\\");
-    if (slash != std::string::npos) name.erase(0, slash + 1);
-    return percentDecode(name);
-}
-
-std::string urlFileName(const std::string& url)
-{
-    const size_t scheme = url.find("://");
-    const size_t path = scheme == std::string::npos ? std::string::npos : url.find('/', scheme + 3);
-    return path == std::string::npos ? std::string() : fileNameOnly(url.substr(path + 1));
-}
-
-std::string dispositionFileName(const std::string& disposition)
-{
-    const auto parameter = [&](const std::string& wanted) {
-        size_t at = 0;
-        const std::string lower = lowerText(disposition);
-        while ((at = lower.find(wanted, at)) != std::string::npos) {
-            if (at && lower[at - 1] != ';' && !isspace(static_cast<unsigned char>(lower[at - 1]))) {
-                at += wanted.size();
-                continue;
-            }
-            size_t value = at + wanted.size();
-            while (value < disposition.size() && isspace(static_cast<unsigned char>(disposition[value]))) ++value;
-            if (value >= disposition.size() || disposition[value] != '=') {
-                at += wanted.size();
-                continue;
-            }
-            ++value;
-            while (value < disposition.size() && isspace(static_cast<unsigned char>(disposition[value]))) ++value;
-            if (value < disposition.size() && disposition[value] == '"') {
-                const size_t end = disposition.find('"', value + 1);
-                return end == std::string::npos ? disposition.substr(value + 1) :
-                                                  disposition.substr(value + 1, end - value - 1);
-            }
-            const size_t end = disposition.find(';', value);
-            return disposition.substr(value, end == std::string::npos ? end : end - value);
-        }
-        return std::string();
-    };
-    std::string name = parameter("filename*");
-    if (!name.empty()) {
-        const size_t encoded = name.find("''");
-        if (encoded != std::string::npos) name.erase(0, encoded + 2);
-    } else {
-        name = parameter("filename");
-    }
-    return fileNameOnly(name);
-}
-
-enum class DirectFileType { Unknown, Package, Archive, Other };
-
-DirectFileType directFileType(const std::string& name)
-{
-    const std::string lower = lowerText(fileNameOnly(name));
-    const size_t dot = lower.find_last_of('.');
-    if (dot == std::string::npos) return DirectFileType::Unknown;
-    const std::string extension = lower.substr(dot);
-    if (extension == ".pkg") return DirectFileType::Package;
-    if (extension == ".rar" || extension == ".zip" || extension == ".7z") return DirectFileType::Archive;
-    return DirectFileType::Other;
-}
-
-std::string fileExtension(const std::string& name)
-{
-    const std::string clean = lowerText(fileNameOnly(name));
-    const size_t dot = clean.find_last_of('.');
-    return dot == std::string::npos ? std::string() : clean.substr(dot);
-}
-
-bool validContentId(const std::string& id)
-{
-    if (id.size() != 36 || id[6] != '-' || id[16] != '_' || id[19] != '-') return false;
-    for (unsigned char c : id) {
-        const bool asciiAlphaNumeric = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
-                                       (c >= '0' && c <= '9');
-        if (!(asciiAlphaNumeric || c == '-' || c == '_')) return false;
-    }
-    return true;
-}
-
-std::string packageDisplayName(const std::string& title, const std::string& filename)
-{
-    std::string name = title.empty() ? fileNameOnly(filename) : title;
-    if (title.empty()) {
-        const size_t dot = name.find_last_of('.');
-        if (dot != std::string::npos) name.resize(dot);
-    }
-    for (char& c : name) {
-        if (c == '\t' || c == '\r' || c == '\n') c = ' ';
-    }
-    const size_t first = name.find_first_not_of(" \t\r\n");
-    if (first == std::string::npos) return std::string();
-    name.erase(0, first);
-    while (!name.empty() && isspace(static_cast<unsigned char>(name.back()))) name.pop_back();
-    if (name.size() > 255) name.resize(255);
-    return name;
-}
-
-struct ResolvedHead {
-    bool ok = false;
-    int status = 0;
-    uint64_t packageSize = 0;
-    std::string urlName, headerName, reason;
-};
-
-ResolvedHead probeResolvedHead(const DebridNet& net, const std::string& url)
-{
-    ResolvedHead probe;
-    probe.urlName = urlFileName(url);
-    if (url.compare(0, 8, "https://") != 0) {
-        probe.reason = "resolved link is not HTTPS";
-        return probe;
-    }
-    if (!net.head) {
-        probe.reason = "HEAD probe callback is unavailable";
-        return probe;
-    }
-    std::map<std::string, std::string> headers;
-    std::string why;
-    if (!net.head(url, headers, probe.status, why) ||
-        probe.status < 200 || probe.status >= 300) {
-        if (why.empty()) why = "HTTP status " + std::to_string(probe.status);
-        probe.reason = "HEAD probe failed: " + why;
-    } else {
-        probe.ok = true;
-        const auto length = headers.find("content-length");
-        if (length != headers.end() &&
-            std::all_of(length->second.begin(), length->second.end(), [](unsigned char c) {
-                return c >= '0' && c <= '9';
-            })) {
-            errno = 0;
-            char* end = nullptr;
-            const unsigned long long parsedSize = strtoull(length->second.c_str(), &end, 10);
-            if (!length->second.empty() && errno != ERANGE && end != length->second.c_str() &&
-                !*end && parsedSize > 0) {
-                probe.packageSize = static_cast<uint64_t>(parsedSize);
-            }
-        }
-        const auto disposition = headers.find("content-disposition");
-        if (disposition != headers.end()) probe.headerName = dispositionFileName(disposition->second);
-    }
-    debridLog(net, "Real-Debrid HEAD: status=" + std::to_string(probe.status) +
-                       " content-disposition filename='" + logField(probe.headerName) +
-                       "' URL extension='" + fileExtension(probe.urlName) +
-                       "' Content-Length=" + std::to_string(probe.packageSize) +
-                       (probe.reason.empty() ? std::string() : " reason='" + logField(probe.reason) + "'"));
-    return probe;
-}
-
-bool queueResolvedPackage(const DebridNet& net, const std::string& url, const RemoteFile& file,
-                          const std::string& title, const ResolvedHead& probe, uint64_t& packageSize,
-                          std::string& fallbackReason, const std::function<bool()>& stopped)
-{
-    const auto reject = [&fallbackReason](const std::string& reason) {
-        fallbackReason = reason;
-        return false;
-    };
-    packageSize = probe.packageSize;
-    debridLog(net, "Real-Debrid filename candidate: listing='" + logField(file.name) + "'");
-    if (url.compare(0, 8, "https://") != 0)
-        return reject("resolved link is not HTTPS");
-    if (!net.head || !net.queuePackage || !net.download)
-        return reject("PS4 direct-package probe or BGFT callback is unavailable");
-
-    const DirectFileType headerType = directFileType(probe.headerName);
-    const DirectFileType urlType = directFileType(probe.urlName);
-    const DirectFileType listingType = directFileType(file.name);
-    DirectFileType type = DirectFileType::Unknown;
-    std::string packageFileName;
-    if (headerType == DirectFileType::Package || headerType == DirectFileType::Archive) {
-        type = headerType;
-        packageFileName = probe.headerName;
-    } else if (urlType == DirectFileType::Package || urlType == DirectFileType::Archive) {
-        type = urlType;
-        packageFileName = probe.urlName;
-    } else if (listingType == DirectFileType::Package || listingType == DirectFileType::Archive) {
-        type = listingType;
-        packageFileName = file.name;
-    } else {
-        packageFileName = !probe.headerName.empty() ? probe.headerName :
-                          !probe.urlName.empty() ? probe.urlName : fileNameOnly(file.name);
-    }
-    if (type == DirectFileType::Archive)
-        return reject("resolved file is an archive; retaining NULL_store downloader/extractor");
-    if (!probe.ok) return reject(probe.reason.empty() ? "HEAD probe failed" : probe.reason);
-    if (packageSize < 512)
-        return reject("HEAD Content-Length is invalid or smaller than the 512-byte PKG header");
-
-    std::string header;
-    const auto begin = [&stopped](uint64_t offset, uint64_t) { return offset == 0 && !stopped(); };
-    const auto write = [&header, &stopped](const unsigned char* data, size_t size) {
-        const size_t keep = std::min<size_t>(512 - header.size(), size);
-        header.append(reinterpret_cast<const char*>(data), keep);
-        return keep == size && !stopped();
-    };
-    std::string why;
-    const bool rangeComplete = net.download(url, 0, 512, begin, write, stopped, why);
-    debridLog(net, "Real-Debrid PKG range probe: bytes=" + std::to_string(header.size()) +
-                       " transport-ok=" + std::to_string(rangeComplete ? 1 : 0) +
-                       " reason='" + logField(why) + "'");
-    if (header.size() < 4 || stopped()) {
-        return reject("range probe did not provide PKG magic" +
-                      (why.empty() ? std::string() : ": " + why));
-    }
-    const bool pkgMagic = header.compare(0, 4, std::string("\x7f" "CNT", 4)) == 0;
-    debridLog(net, std::string("Real-Debrid PKG magic: ") + (pkgMagic ? "matched" : "not matched"));
-    if (!pkgMagic) {
-        return reject(type == DirectFileType::Package ? "PKG filename has no PS4 PKG magic" :
-                   "resolved file is not a PS4 PKG");
-    }
-    if (header.size() < 0x40 + 36 || stopped())
-        return reject("range probe did not provide the complete PKG Content-ID");
-    const std::string contentId = header.substr(0x40, 36);
-    if (!validContentId(contentId))
-        return reject("PKG header Content-ID at offset 0x40 is invalid");
-
-    const std::string contentName = packageDisplayName(title, packageFileName);
-    if (contentName.empty()) return reject("could not derive a display name for the package");
-    debridLog(net, "Real-Debrid PKG ready for SceBgft: filename='" + logField(packageFileName) +
-                       "' extension=.pkg packageSize=" + std::to_string(packageSize) +
-                       " Content-ID=" + contentId + " contentName='" + logField(contentName) + "'");
-    why.clear();
-    if (!net.queuePackage(url, contentId, contentName, packageSize, why))
-        return reject("SceBgft direct-task registration/start failed" +
-                      (why.empty() ? std::string() : ": " + why));
-    debridLog(net, "Real-Debrid package handed to SceBgft; queued in Notifications -> Downloads");
-    return true;
+#ifdef _WIN32
+    return _fseeki64(file, static_cast<long long>(offset), SEEK_SET) == 0;
+#else
+    return fseeko(file, static_cast<off_t>(offset), SEEK_SET) == 0;
+#endif
 }
 
 bool truncateTo(const std::string& path, uint64_t size)
 {
-    FILE* file = fopen(path.c_str(), "r+b");
+    FILE* file = openOutput(path, O_RDWR, "r+b");
     if (!file) return false;
 #ifdef _WIN32
     const bool ok = _chsize_s(_fileno(file), static_cast<long long>(size)) == 0;
 #else
     const bool ok = ftruncate(fileno(file), static_cast<off_t>(size)) == 0;
 #endif
-    fclose(file);
-    return ok;
+    const bool synced = ok && syncOutput(file);
+    return fclose(file) == 0 && synced;
 }
 
 // A lock and a thread: pthreads on the console (with a stack roomy enough for
@@ -1129,52 +819,40 @@ struct Transfer {
     const std::string& id;
     const std::string& service;
     const torrent_callbacks* cb;
-    int directStreams;
     uint64_t received = 0; // bytes this run, for the speed shown
 
     // One connection after the other, resumed from the file's end.
     // 0 done, 1 stopped, -1 failed.
-    int sequential(const RemoteFile& file, std::string& path, const std::string& destination, const std::string& phase,
-                   uint64_t done, uint64_t& total)
+    int sequential(const RemoteFile& file, const std::string& path, const std::string& phase,
+                   uint64_t done, uint64_t total, uint64_t have)
     {
-        uint64_t have = path.empty() ? 0 : fileSize(path);
-        if (!path.empty() && file.size && have == file.size && !exists(path + ".parts")) return 0;
-        if (file.size && have > file.size) {
-            remove(path.c_str());
-            have = 0;
-        }
+        if (have == file.size) return 0;
+        uint64_t syncedThrough = have;
         std::string why;
-        int ignoredRanges = 0;
+        std::string url;
         for (int attempt = 0; attempt < kAttempts; attempt++) {
             const uint64_t before = have;
             if (run.stopped()) return 1;
-            std::string url;
-            if (!client.link(id, file, url, why)) {
+            if (url.empty() && !client.link(id, file, url, why)) {
                 if (attempt + 1 >= kAttempts) break;
                 run.report(why, 0, 0, true);
-                if (!run.wait(kPollMs)) return 1;
+                if (!run.wait(retryDelay(attempt))) return 1;
                 continue;
-            }
-            if (path.empty()) {
-                // A link without a known name: the last part of its address.
-                path = destination + "/" + safeName(url.substr(0, url.find('?')));
-                have = fileSize(path);
             }
             FILE* out = nullptr;
             uint64_t written = have, skip = 0;
-            bool oversized = false;
+            bool diskError = false;
             const auto begin = [&](uint64_t start, uint64_t size) {
                 if (start != 0 && start != have) return false;
-                if (start == 0 && have > 0) {
-                    // The server sends the whole file again: first ask another
-                    // server; then keep what is here and skip the file's start.
-                    if (++ignoredRanges <= 2) return false;
-                    skip = have;
+                if (size && file.size && size != file.size) return false;
+                if (start == 0 && have > 0) skip = have;
+                out = openOutput(path, O_WRONLY | O_CREAT, "wb");
+                if (!out || !seekTo(out, have)) {
+                    diskError = true;
+                    return false;
                 }
-                out = fopen(path.c_str(), have > 0 ? "ab" : "wb");
-                if (out) setvbuf(out, nullptr, _IOFBF, kDiskWriteBuffer);
+                if (out) setvbuf(out, nullptr, _IOFBF, 1 << 20);
                 written = have;
-                if (size && !file.size && start == 0) total += size; // a size learnt only now
                 return out != nullptr;
             };
             const auto write = [&](const unsigned char* data, size_t size) {
@@ -1185,11 +863,8 @@ struct Transfer {
                     size -= dropped;
                     if (!size) return !run.stopped();
                 }
-                if (file.size && written + size > file.size) {
-                    oversized = true; // not the file the service listed
-                    return false;
-                }
-                if (!out || fwrite(data, 1, size, out) != size) return false;
+                if (file.size && written + size > file.size) return false;
+                if (!out || fwrite(data, 1, size, out) != size) { diskError = true; return false; }
                 written += size;
                 received += size;
                 if (cb->traffic) cb->traffic(cb->user, received);
@@ -1199,25 +874,36 @@ struct Transfer {
             const auto stopped = [this] { return run.stopped(); };
             std::string failure;
             const bool ok = net.download(url, have, 0, begin, write, stopped, failure);
-            const bool closed = out ? fclose(out) == 0 : true;
+            if (out) {
+                // A server can split a sequential transfer into many short responses.
+                // Close each stream, but only force a disk flush at part boundaries or on exit.
+                const bool checkpoint = written == file.size || written - syncedThrough >= kPart ||
+                                        !ok || run.stopped();
+                const bool synced = !checkpoint || syncOutput(out);
+                if (checkpoint && synced) syncedThrough = written;
+                if (fclose(out) != 0 || !synced) diskError = true;
+            }
+            if (diskError) {
+                run.fail("Could not write the download to disk. Check free space and retry.");
+                return -1;
+            }
             if (run.stopped()) return 1;
-            have = fileSize(path);
-            if (ok && closed && (!file.size || have >= file.size)) {
+            if (!outputSize(path, have) || have != written) {
+                run.fail("The saved download size changed unexpectedly. Check the download drive and retry.");
+                return -1;
+            }
+            if (ok && have == file.size) {
                 run.report(phase, done + have, std::max(total, done + have), true);
                 return 0;
-            }
-            if (oversized) {
-                remove(path.c_str());
-                run.fail(service + " sent a file larger than it listed: " + safeName(path) + ".");
-                return -1;
             }
             if (have > before) {
                 attempt = -1; // it moved on: ask for the rest at once
                 continue;
             }
+            url.clear();
             why = "The download from " + service + " was interrupted (" + failure + "); retrying.";
             run.report(why, 0, 0, true);
-            if (!run.wait(3000 * (attempt + 1))) return 1;
+            if (!run.wait(retryDelay(attempt))) return 1;
         }
         run.fail(why.empty() ? "Could not download " + safeName(file.name) + " from " + service + "." : why);
         return -1;
@@ -1228,97 +914,72 @@ struct Transfer {
     // for the rest. 0 done, 1 stopped, -1 failed, 2 the server does not send
     // parts (the caller downloads the file in one piece).
     int parallel(const RemoteFile& file, const std::string& path, const std::string& phase, uint64_t done,
-                 uint64_t total)
+                 uint64_t total, uint64_t have)
     {
         const size_t count = static_cast<size_t>((file.size + kPart - 1) / kPart);
         const std::string partsPath = path + ".parts";
-        const std::string progressPath = partsPath + ".resume";
         std::string parts = readFile(partsPath);
-        uint64_t have = fileSize(path);
-        const bool validParts = parts.size() == count &&
-            std::all_of(parts.begin(), parts.end(), [](char value) { return value == '0' || value == '1'; });
-        if (!validParts) {
-            if (have == file.size && !exists(partsPath) && !exists(progressPath)) return 0;
-            if (have > file.size) {
-                remove(path.c_str());
-                have = 0;
-            }
+        if (parts == kSequential) return 2;
+        const bool current = parts.compare(0,strlen(kRanges),kRanges)==0;
+        if (current) parts.erase(0,strlen(kRanges));
+        const bool usable = parts.size() == count && parts.find_first_not_of("01") == std::string::npos;
+        if (!usable || (!current && parts.find('1') == std::string::npos)) {
+            if (have == file.size && !exists(partsPath)) return 0; // checked after all files arrive
+            // v1.1 could keep an empty bitmap while appending sequentially.
+            // Reuse its possible prefix. The final hash scan will flag any holes.
             parts.assign(count, '0');
+            for (size_t i = 0; i < count && std::min<uint64_t>((i + 1) * kPart, file.size) <= have; i++)
+                parts[i] = '1';
         }
-
-        std::vector<uint64_t> offsets(count, 0);
-        if (validParts) {
-            for (size_t i = 0; i < count; ++i) {
-                if (parts[i] == '1')
-                    offsets[i] = std::min<uint64_t>(kPart, file.size - i * kPart);
-            }
-        } else if (!exists(partsPath) && !exists(progressPath)) {
-            for (size_t i = 0; i < count && have > i * kPart; ++i)
-                offsets[i] = std::min<uint64_t>(kPart, std::min<uint64_t>(file.size, have) - i * kPart);
-        }
-        std::vector<uint64_t> savedOffsets;
-        if (decodePartProgress(readFile(progressPath), file.size, count, savedOffsets)) {
-            bool validProgress = true;
-            for (size_t i = 0; i < count; ++i) {
-                const uint64_t partSize = std::min<uint64_t>(kPart, file.size - i * kPart);
-                if (savedOffsets[i] > partSize) {
-                    validProgress = false;
-                    break;
-                }
-            }
-            if (validProgress) {
-                for (size_t i = 0; i < count; ++i) {
-                    offsets[i] = std::max(offsets[i], savedOffsets[i]);
-                }
-            }
-        }
-        for (size_t i = 0; i < count; ++i) {
-            const uint64_t partSize = std::min<uint64_t>(kPart, file.size - i * kPart);
-            if (offsets[i] == partSize) parts[i] = '1';
+        for (size_t i = 0; i < count; ++i)
+            if (std::min<uint64_t>(file.size, (i + 1) * kPart) > have) parts[i] = '0';
+        if (parts.find('0') == std::string::npos) {
+            if (remove(partsPath.c_str()) == 0 || errno == ENOENT) return 0;
+            run.fail("Could not finish the download checkpoint.");
+            return -1;
         }
         if (!exists(path)) {
-            if (FILE* create = fopen(path.c_str(), "wb")) fclose(create);
+            if (FILE* create = openOutput(path, O_WRONLY | O_CREAT, "wb")) fclose(create);
         }
-        if (!writeFile(partsPath, parts)) return 2;
+        if (!durableReplace(partsPath, kRanges + parts, 0644)) {
+            run.fail("Could not save download progress. Check the download location.");
+            return -1;
+        }
 
         std::string url, why;
-        if (!client.link(id, file, url, why)) {
+        for (int attempt = 0; !client.link(id, file, url, why); ++attempt) {
+            if (run.stopped()) return 1;
+            if (attempt + 1 >= kAttempts) { run.fail(why); return -1; }
             run.report(why, 0, 0, true);
-            return 2; // the one-piece path asks again, and waits
+            if (!run.wait(retryDelay(attempt))) return 1;
         }
 
         Lock lock;
-        Lock fileWriteLock;
         std::vector<char> taken(count, 0);
         std::vector<int> failures(count, 0);
-        int streamLimit = std::max(1, std::min(kMaxStreams, directStreams));
-        std::vector<uint64_t> inFlight(static_cast<size_t>(streamLimit), 0);
-        bool stop = false, refused = false, failed = false;
+        std::vector<uint64_t> inFlight(kStreams, 0);
+        bool stop = false, refused = false, failed = false, refreshing = false, saving = false;
+        unsigned unsaved = 0;
+        double lastSave = secondsNow();
         int running = 0, linkGeneration = 0;
 
         const auto stream = [&](int slot) {
-#ifdef _WIN32
-            const int out = _open(path.c_str(), _O_RDWR | _O_BINARY);
-#else
-            const int out = open(path.c_str(), O_RDWR);
-#endif
-            std::vector<unsigned char> diskBuffer;
-            diskBuffer.reserve(kDiskWriteBuffer);
-            uint64_t diskOffset = 0;
+            std::unique_ptr<FILE, decltype(&fclose)> output(openOutput(path, O_RDWR, "r+b"), fclose);
+            FILE* out = output.get();
+            if (out) setvbuf(out, nullptr, _IOFBF, 1 << 20);
             for (;;) {
                 size_t part = count;
                 std::string address;
                 int generation = 0;
                 {
                     std::lock_guard<Lock> guard(lock);
-                    if (out < 0) {
+                    if (!out) {
                         failed = true;
                         why = "Cannot open " + safeName(path) + " for writing.";
                     }
-                    if (stop || failed || refused || slot >= streamLimit) break;
+                    if (stop || failed || refused) break;
                     for (size_t i = 0; i < count && part == count; i++) {
-                        if (offsets[i] < std::min<uint64_t>(kPart, file.size - i * kPart) && !taken[i])
-                            part = i;
+                        if (parts[i] != '1' && !taken[i]) part = i;
                     }
                     if (part == count) break; // the rest is with the other connections
                     taken[part] = 1;
@@ -1327,38 +988,18 @@ struct Transfer {
                 }
                 const uint64_t from = part * kPart;
                 const uint64_t to = std::min<uint64_t>(file.size, from + kPart);
-                uint64_t at = from + offsets[part];
-                const uint64_t startingOffset = offsets[part];
-                const double partStarted = secondsNow();
-                {
-                    std::lock_guard<Lock> guard(lock);
-                    inFlight[slot] = 0;
-                }
-                const auto flush = [&]() {
-                    if (diskBuffer.empty()) return true;
-                    const size_t buffered = diskBuffer.size();
-                    const uint64_t flushedThrough = diskOffset + buffered;
-                    {
-                        std::lock_guard<Lock> writeGuard(fileWriteLock);
-                        if (!writeAt(out, diskBuffer.data(), buffered, diskOffset)) return false;
-                    }
-                    diskOffset = flushedThrough;
-                    diskBuffer.clear();
-                    std::lock_guard<Lock> guard(lock);
-                    offsets[part] = std::max(offsets[part], flushedThrough - from);
-                    inFlight[slot] = at > from + offsets[part] ? at - from - offsets[part] : 0;
-                    return true;
-                };
+                uint64_t at = from;
                 bool diskError = false;
                 while (at < to) {
                     const uint64_t before = at;
-                    const auto begin = [&](uint64_t start, uint64_t) {
+                    const auto begin = [&](uint64_t start, uint64_t totalSize) {
+                        if (totalSize && totalSize != file.size) return false;
                         if (start != at) {
                             std::lock_guard<Lock> guard(lock);
                             refused = true; // the whole file instead of the part
                             return false;
                         }
-                        return true;
+                        return seekTo(out, at);
                     };
                     const auto write = [&](const unsigned char* data, size_t size) {
                         if (at + size > to) {
@@ -1367,64 +1008,42 @@ struct Transfer {
                             refused = true;
                             return false;
                         }
-                        size_t copied = 0;
-                        while (copied < size) {
-                            if (diskBuffer.empty()) diskOffset = at + copied;
-                            const size_t amount = std::min(kDiskWriteBuffer - diskBuffer.size(), size - copied);
-                            diskBuffer.insert(diskBuffer.end(), data + copied, data + copied + amount);
-                            copied += amount;
-                            if (diskBuffer.size() == kDiskWriteBuffer && !flush()) {
-                                diskError = true;
-                                return false;
-                            }
+                        if (fwrite(data, 1, size, out) != size) {
+                            diskError = true;
+                            return false;
                         }
                         at += size;
                         std::lock_guard<Lock> guard(lock);
-                        inFlight[slot] = at > from + offsets[part] ? at - from - offsets[part] : 0;
+                        inFlight[slot] = at - from;
                         received += size;
-                        return !stop && slot < streamLimit;
+                        return !stop;
                     };
                     const auto stopped = [&] {
                         std::lock_guard<Lock> guard(lock);
-                        return stop || slot >= streamLimit;
+                        return stop || failed || refused;
                     };
                     std::string failure;
-                    const bool downloaded = net.download(address, at, to, begin, write, stopped, failure);
-                    if (!flush()) diskError = true;
+                    net.download(address, at, to, begin, write, stopped, failure);
+                    if (fflush(out) != 0) diskError = true;
                     std::unique_lock<Lock> guard(lock);
-                    if (stop || refused || diskError || slot >= streamLimit) break;
-                    uint32_t resourceCode = 0;
-                    if (!downloaded && nativeResourceFailure(failure, resourceCode)) {
-                        const int previousLimit = streamLimit;
-                        if (streamLimit > 1) --streamLimit;
-                        const int reducedLimit = streamLimit;
-                        guard.unlock();
-                        char message[160];
-                        if (resourceCode) {
-                            snprintf(message, sizeof message,
-                                     "native resource error code=0x%08X; stream limit %d -> %d",
-                                     resourceCode, previousLimit, reducedLimit);
-                        } else {
-                            snprintf(message, sizeof message,
-                                     "native resource allocation failure; stream limit %d -> %d",
-                                     previousLimit, reducedLimit);
-                        }
-                        debridLog(net, message);
-                        guard.lock();
-                        break;
-                    }
-                    if (at > before) continue; // the server sends parts of parts: ask for the rest
+                    if (failure == "range_ignored") refused = true;
+                    if (stop || failed || refused || diskError) break;
+                    if (at > before) { failures[part] = 0; continue; }
                     // Nothing came: maybe the address expired. Ask for a new one.
                     if (++failures[part] >= kAttempts) {
                         failed = true;
                         why = "The download from " + service + " keeps failing (" + failure + ").";
                         break;
                     }
-                    if (generation == linkGeneration) {
+                    const bool expiredLink = failure=="http 401" || failure=="http 403" ||
+                        failure=="http 404" || failure=="http 410";
+                    if (!refreshing && generation == linkGeneration && (expiredLink || failures[part]%3==0)) {
+                        refreshing = true;
                         guard.unlock();
                         std::string fresh, error;
                         const bool got = client.link(id, file, fresh, error);
                         guard.lock();
+                        refreshing = false;
                         if (got && generation == linkGeneration) {
                             url = fresh;
                             ++linkGeneration;
@@ -1433,62 +1052,72 @@ struct Transfer {
                     address = url;
                     generation = linkGeneration;
                     guard.unlock();
-                    if (net.sleep) net.sleep(1000);
+                    if (!run.wait(retryDelay(failures[part]-1))) {
+                        // The coordinator may still be asleep. Don't claim this range again
+                        // and exhaust the retries before it can record the pause.
+                        guard.lock();
+                        stop = true;
+                        break;
+                    }
                 }
-                {
-                    std::lock_guard<Lock> guard(lock);
-                    inFlight[slot] = 0;
-                    taken[part] = 0;
-                    if (diskError) {
+                std::unique_lock<Lock> guard(lock);
+                inFlight[slot] = 0;
+                taken[part] = 0;
+                if (diskError) {
+                    failed = true;
+                    why = "Disk write failed. Check free space.";
+                }
+                if (at == to && !diskError) {
+                    parts[part] = '1';
+                    ++unsaved;
+                }
+                // All streams flush their stdio buffers before marking a part. One file sync
+                // covers the whole snapshot. Other streams can receive the next parts meanwhile.
+                if (unsaved && !saving && !failed && (unsaved >= kStreams || secondsNow() - lastSave >= 5)) {
+                    const std::string content = kRanges + parts;
+                    saving = true;
+                    unsaved = 0;
+                    guard.unlock();
+                    const bool saved = syncOutput(out) && durableReplace(partsPath, content, 0644);
+                    guard.lock();
+                    saving = false;
+                    lastSave = secondsNow();
+                    if (!saved) {
                         failed = true;
-                        why = "Disk write failed. Check free space.";
-                    }
-                    if (at == to) {
-                        parts[part] = '1';
-                        offsets[part] = to - from;
-                        if (!writeFile(partsPath, parts)) {
-                            failed = true;
-                            why = "Could not save download resume state.";
-                        }
+                        why = "Could not save the download checkpoint.";
                     }
                 }
-                if (at == to) {
-                    const double elapsed = std::max(0.001, secondsNow() - partStarted);
-                    const double megabytesPerSecond =
-                        static_cast<double>(to - from - startingOffset) / (1024.0 * 1024.0) / elapsed;
-                    char message[128];
-                    snprintf(message, sizeof message, "Debrid: stream %d part %zu %.2f MB/s",
-                             slot + 1, part + 1, megabytesPerSecond);
-                    debridLog(net, message);
-                }
             }
-            if (out >= 0) {
-#ifdef _WIN32
-                _close(out);
-#else
-                close(out);
-#endif
+            if (out && fclose(output.release()) != 0) {
+                std::lock_guard<Lock> guard(lock);
+                failed = true;
+                why = "Disk write failed. Check free space.";
             }
-            std::lock_guard<Lock> guard(lock);
-            --running;
         };
 
         std::vector<std::unique_ptr<Worker>> workers;
-        const int workerCount = streamLimit;
+        workers.reserve(kStreams);
         {
             std::lock_guard<Lock> guard(lock);
-            running = workerCount;
+            running = kStreams;
         }
-        for (int slot = 0; slot < workerCount; slot++) {
-            workers.emplace_back(new Worker([&stream, slot] { stream(slot); }));
+        for (int slot = 0; slot < kStreams; slot++) {
+            workers.emplace_back(new Worker([&, slot] {
+                try {
+                    stream(slot);
+                } catch (...) {
+                    std::lock_guard<Lock> guard(lock);
+                    failed = true;
+                }
+                std::lock_guard<Lock> guard(lock);
+                --running;
+            }));
             if (!workers.back()->started()) {
                 std::lock_guard<Lock> guard(lock);
                 --running;
             }
         }
         uint64_t lastReceived = 0;
-        uint64_t lastTotalBytes = received;
-        double lastTotalAt = secondsNow();
         bool complete = false;
         for (;;) {
             uint64_t arrived = 0, moved = 0;
@@ -1497,9 +1126,10 @@ struct Transfer {
                 std::lock_guard<Lock> guard(lock);
                 size_t whole = 0;
                 for (size_t i = 0; i < count; i++) {
-                    arrived += offsets[i];
-                    if (parts[i] == '1')
+                    if (parts[i] == '1') {
+                        arrived += std::min<uint64_t>(kPart, file.size - i * kPart);
                         whole++;
+                    }
                 }
                 for (uint64_t bytes : inFlight) arrived += bytes;
                 moved = received;
@@ -1508,17 +1138,6 @@ struct Transfer {
             }
             if (moved != lastReceived && cb->traffic) cb->traffic(cb->user, moved);
             lastReceived = moved;
-            const double now = secondsNow();
-            if (now - lastTotalAt >= 5.0) {
-                const double elapsed = now - lastTotalAt;
-                const double megabytesPerSecond =
-                    static_cast<double>(moved - lastTotalBytes) / (1024.0 * 1024.0) / elapsed;
-                char message[96];
-                snprintf(message, sizeof message, "Debrid: total %.2f MB/s", megabytesPerSecond);
-                debridLog(net, message);
-                lastTotalBytes = moved;
-                lastTotalAt = now;
-            }
             run.report(phase, done + arrived, std::max(total, done + file.size));
             if (over) break;
             if (run.stopped()) {
@@ -1528,48 +1147,106 @@ struct Transfer {
             if (net.sleep) net.sleep(250);
         }
         workers.clear(); // joins
-        const auto saveProgress = [&]() {
-            return writeFile(progressPath, encodePartProgress(file.size, offsets)) &&
-                   writeFile(partsPath, parts);
-        };
-        if (run.stopped()) {
-            if (!saveProgress()) {
-                run.fail("Could not save download resume state.");
+        // Include the last short batch on pause too. Never publish bits ahead of the data.
+        if (unsaved && !failed) {
+            FILE* out = openOutput(path, O_RDWR, "r+b");
+            const bool synced = out && syncOutput(out);
+            if (!out || fclose(out) != 0 || !synced ||
+                (!complete && !durableReplace(partsPath, kRanges + parts, 0644))) {
+                run.fail("Could not save the download checkpoint.");
                 return -1;
             }
-            return 1;
         }
-        if (complete) {
-            remove(partsPath.c_str());
-            remove(progressPath.c_str());
-            return 0;
-        }
-        if (refused) {
-            uint64_t keep = 0;
-            for (size_t i = 0; i < count; ++i) {
-                const uint64_t partSize = std::min<uint64_t>(kPart, file.size - i * kPart);
-                keep += offsets[i];
-                if (offsets[i] != partSize) break;
-            }
-            if (keep == 0) {
-                remove(path.c_str());
-            } else if (!truncateTo(path, keep)) {
-                run.fail("Could not truncate an unsupported range response for resume.");
+        if (complete && !failed) {
+            if (remove(partsPath.c_str()) != 0) {
+                run.fail("Could not finish the download checkpoint.");
                 return -1;
             }
-            remove(partsPath.c_str());
-            remove(progressPath.c_str());
+            return run.stopped() ? 1 : 0;
+        }
+        if (run.stopped()) return 1;
+        if (refused && !failed) {
+            // Keep the parts that arrived in a row from the start and go on in one piece.
+            size_t prefix = 0;
+            while (prefix < count && parts[prefix] == '1') prefix++;
+            const uint64_t keep = std::min<uint64_t>(file.size, prefix * kPart);
+            if (!truncateTo(path, keep) || !durableReplace(partsPath, kSequential, 0644)) {
+                run.fail("Could not safely switch to a single download connection.");
+                return -1;
+            }
             return 2;
-        }
-        if (!saveProgress()) {
-            run.fail("Could not save download resume state.");
-            return -1;
         }
         run.fail(why.empty() ? "Could not download " + safeName(path) + " from " + service + "." : why);
         return -1;
     }
 };
 
+struct FileCheck {
+    std::string directory;
+    std::map<std::string, uint64_t> sizes;
+    std::map<std::string, std::string> repair;
+};
+
+int recordFile(void* opaque, const char* relative, uint64_t size)
+{
+    auto& check = *static_cast<FileCheck*>(opaque);
+    return check.sizes.emplace(safeName(relative), size).second ? 0 : -1;
+}
+
+int openCheckedFile(void* opaque, const char* relative)
+{
+    const auto& check = *static_cast<FileCheck*>(opaque);
+    return open((check.directory + "/" + safeName(relative)).c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+}
+
+void markBadRange(void* opaque, const char* relative, uint64_t offset, uint64_t length)
+{
+    auto& check = *static_cast<FileCheck*>(opaque);
+    const std::string name = safeName(relative);
+    const uint64_t size = check.sizes.at(name);
+    auto& parts = check.repair[name];
+    if (parts.empty()) parts.assign(static_cast<size_t>((size + kPart - 1) / kPart), '1');
+    for (uint64_t part = offset / kPart; part <= (offset + length - 1) / kPart; ++part) parts[part] = '0';
+}
+
+// How much is left once applyRepair() dropped the damaged parts.
+uint64_t undamagedBytes(const FileCheck& check, uint64_t total)
+{
+    for (const auto& item : check.repair) {
+        const uint64_t size = check.sizes.at(item.first);
+        for (size_t part = 0; part < item.second.size(); ++part)
+            if (item.second[part] == '0') total -= std::min(kPart, size - part * kPart);
+    }
+    return total;
+}
+
+// The record that lets a download be installed: the torrent's hash and its files.
+bool saveReceipt(const std::string& metainfo, const FileCheck& check, const std::string& receiptPath, const Run& run)
+{
+    char hash[41];
+    if (torrent_identity(reinterpret_cast<const unsigned char*>(metainfo.data()), metainfo.size(), hash) != 0) {
+        run.fail("Could not identify the verified torrent.");
+        return false;
+    }
+    std::string receipt = std::string(hash) + "\n";
+    for (const auto& file : check.sizes) receipt += file.first + "\t" + std::to_string(file.second) + "\n";
+    if (receiptPath.empty() || readFile(receiptPath) == receipt || durableReplace(receiptPath, receipt, 0644)) return true;
+    run.fail("Could not save the download verification record. Press X to retry.");
+    return false;
+}
+
+bool applyRepair(const FileCheck& check)
+{
+    for (const auto& item : check.repair) {
+        const auto path = check.directory + "/" + item.first;
+        if (item.second.size() > 1) {
+            if (!durableReplace(path + ".parts", kRanges + item.second, 0644)) return false;
+        } else if (!truncateTo(path, 0)) {
+            return false;
+        }
+    }
+    return true;
+}
 
 } // namespace
 
@@ -1578,13 +1255,15 @@ const char* debridServiceName(int service)
     return kNames[service >= 0 && service < kServices ? service : 0];
 }
 
-DebridConfig debridConfig(const std::string& dataRoot)
+DebridConfig debridConfig(const std::string& dataRoot, int service)
 {
     DebridConfig config;
-    const std::string settings = readFile(dataRoot + "/settings.txt");
-    const size_t at = settings.find("debrid=");
-    if (at != std::string::npos && (at == 0 || settings[at - 1] == '\n')) {
-        config.service = atoi(settings.c_str() + at + 7);
+    config.service = service;
+    if (service < 0) {
+        const std::string settings = readFile(dataRoot + "/settings.txt");
+        const size_t at = settings.find("debrid=");
+        if (at != std::string::npos && (at == 0 || settings[at - 1] == '\n'))
+            config.service = atoi(settings.c_str() + at + 7);
     }
     if (config.service <= 0 || config.service >= kServices) {
         config.service = 0;
@@ -1617,18 +1296,122 @@ std::string debridMagnet(const std::string& metainfo)
     return magnet;
 }
 
+int debridVerify(const std::string& metainfo, const std::string& destination, const torrent_callbacks* callbacks,
+                 const std::string& receiptPath)
+{
+    const DebridNet offline;
+    const Run run{ offline, callbacks };
+    FileCheck check{destination, {}, {}};
+    const auto* metadata = reinterpret_cast<const unsigned char*>(metainfo.data());
+    if (torrent_list_files(metadata, metainfo.size(), recordFile, &check) != 0) {
+        run.fail("Cannot verify this torrent's file list. Check for invalid paths or duplicate file names.");
+        return -1;
+    }
+    // A missing or short file is damage; only a failing drive stops the check.
+    bool damaged = false;
+    uint64_t total = 0;
+    for (const auto& file : check.sizes) {
+        uint64_t have = 0;
+        if (!outputSize(destination + "/" + file.first, have)) {
+            run.fail("Could not read the downloaded files. Check the download drive and try again.");
+            return -1;
+        }
+        damaged = damaged || have != file.second;
+        total += file.second;
+    }
+    if (!damaged) {
+        const int verified = torrent_verify_files(metadata, metainfo.size(), openCheckedFile, markBadRange, &check, callbacks);
+        if (verified == 0) return saveReceipt(metainfo, check, receiptPath, run) ? 0 : -1;
+        if (verified == 1) return 1;
+        if (verified < 0) {
+            run.fail("Could not read the downloaded files. Check the download drive and try again.");
+            return -1;
+        }
+    }
+    if (callbacks->checked) callbacks->checked(callbacks->user, damaged ? 0 : undamagedBytes(check, total), total);
+    if ((unlink(receiptPath.c_str()) && errno != ENOENT) || !applyRepair(check)) {
+        run.fail("Could not prepare the damaged files for repair. Check the download drive and retry.");
+        return -1;
+    }
+    return DEBRID_DAMAGED;
+}
+
+bool debridFilesPresent(const std::string& metainfo, const std::string& destination)
+{
+    FileCheck check{destination, {}, {}};
+    if (torrent_list_files(reinterpret_cast<const unsigned char*>(metainfo.data()), metainfo.size(), recordFile, &check) != 0)
+        return false;
+    for (const auto& file : check.sizes) {
+        const std::string path = destination + "/" + file.first;
+        uint64_t have = 0;
+        if (!outputSize(path, have) || have != file.second || exists(path + ".parts")) return false;
+    }
+    return true;
+}
+
+bool changeDownloadLayout(const std::string& metainfo, const std::string& destination, bool debrid)
+{
+    struct Files {
+        std::vector<std::string> paths;
+        std::set<std::string> names;
+    } files;
+    const auto record = [](void* opaque, const char* relative, uint64_t) -> int {
+        auto& list = *static_cast<Files*>(opaque);
+        list.paths.push_back(relative);
+        return list.names.insert(safeName(relative)).second ? 0 : 1;
+    };
+    // Without a name of its own for every file a service cannot be used, so there is nothing to move either.
+    const int listed = torrent_list_files(reinterpret_cast<const unsigned char*>(metainfo.data()), metainfo.size(), record, &files);
+    if (listed) return listed > 0;
+    const auto present = [](const std::string& path) {
+        struct stat info{};
+        return portalPathInfo(path.c_str(), &info) == 0 && S_ISREG(info.st_mode);
+    };
+    // A file can have the name of the torrent's folder, so everything moves aside first.
+    const auto aside = [&](size_t index) { return destination + "/.moving-" + std::to_string(index); };
+    for (size_t i = 0; i < files.paths.size(); ++i) {
+        const std::string nested = destination + "/" + files.paths[i], flat = destination + "/" + safeName(files.paths[i]);
+        if (unlink((flat + ".parts").c_str()) && errno != ENOENT) return false;
+        const std::string& from = debrid ? nested : flat;
+        if (nested != flat && present(from) && !present(aside(i)) && rename(from.c_str(), aside(i).c_str())) return false;
+    }
+    if (debrid) {
+        for (const auto& path : files.paths)
+            for (size_t slash = path.rfind('/'); slash != std::string::npos && slash; slash = path.rfind('/', slash - 1))
+                if (rmdir((destination + "/" + path.substr(0, slash)).c_str())) break; // still in use
+    }
+    for (size_t i = 0; i < files.paths.size(); ++i) {
+        if (!present(aside(i))) continue;
+        const std::string path = debrid ? safeName(files.paths[i]) : files.paths[i], to = destination + "/" + path;
+        for (size_t slash = path.find('/'); slash != std::string::npos; slash = path.find('/', slash + 1))
+            if (mkdir((destination + "/" + path.substr(0, slash)).c_str(), 0777) && errno != EEXIST) return false;
+        if (unlink(to.c_str()) && errno != ENOENT) return false;
+        if (rename(aside(i).c_str(), to.c_str())) return false;
+    }
+    return true;
+}
+
 int debridRun(const DebridNet& net, const DebridConfig& config, const std::string& metainfo,
               const std::string& statePath, const std::string& destination, const torrent_callbacks* callbacks,
-              const std::string& contentName)
+              const std::string& receiptPath)
 {
     Run run{ net, callbacks };
-    Client client(net, config);
+    Client client(net, config, [&run] { return run.stopped(); });
     const std::string service = client.name();
     if (!config.enabled() || !net.request || !net.download) {
         run.fail("Debrid is not set up. Choose a service and its API key in Settings.");
         return -1;
     }
-    mkdir(destination.c_str(), 0777);
+    if (mkdir(destination.c_str(), 0777) && errno != EEXIST) {
+        run.fail("Cannot create the download folder.");
+        return -1;
+    }
+    FileCheck check{destination, {}, {}};
+    const auto* metadata = reinterpret_cast<const unsigned char*>(metainfo.data());
+    if (torrent_list_files(metadata, metainfo.size(), recordFile, &check) != 0) {
+        run.fail("Cannot verify this torrent's file list. Check for invalid paths or duplicate file names.");
+        return -1;
+    }
 
     // The transfer at the service: the one added before, or a new one.
     std::string id;
@@ -1647,11 +1430,18 @@ int debridRun(const DebridNet& net, const DebridConfig& config, const std::strin
         if (run.stopped()) return 1;
         if (id.empty()) {
             run.report("Sending the torrent to " + service, 0, 0, true);
-            if (!client.add(metainfo, id, why)) {
-                run.fail(why);
+            int status = 0;
+            if (!client.add(metainfo, id, why, status)) {
+                if (run.stopped()) return 1;
+                if (!retryableStatus(status) || attempt >= kAttempts - 1) { run.fail(why); return -1; }
+                run.report(why, 0, 0, true);
+                if (!run.wait(retryDelay(attempt))) return 1;
+                continue;
+            }
+            if (!durableReplace(statePath, std::to_string(config.service) + "\n" + id + "\n", 0644)) {
+                run.fail("Could not save the Debrid transfer ID. Check the download location.");
                 return -1;
             }
-            writeFile(statePath, std::to_string(config.service) + "\n" + id + "\n");
         }
         if (!client.status(id, remote, why)) {
             // A passing network problem: wait and ask again.
@@ -1681,7 +1471,7 @@ int debridRun(const DebridNet& net, const DebridConfig& config, const std::strin
         }
         misses = 0;
         if (remote.state == Remote::Failed) {
-            remove(statePath.c_str());
+            unlink(statePath.c_str()); // a fresh provider job can reuse the local files
             run.fail(remote.message);
             return -1;
         }
@@ -1698,100 +1488,87 @@ int debridRun(const DebridNet& net, const DebridConfig& config, const std::strin
         if (!run.wait(kPollMs)) return 1;
     }
 
-    // The files, one after the other. A large file comes in parts over
-    // several connections at once; any file resumes where it stopped.
-    uint64_t total = 0, done = 0;
-    for (const RemoteFile& file : remote.files) total += file.size;
-    const uint32_t directStreams =
-        callbacks && callbacks->options ? callbacks->options->direct_streams : 0;
-    const int requestedStreams = directStreams > 0
-                                     ? static_cast<int>(std::min<uint32_t>(directStreams, kMaxStreams))
-                                     : kDefaultStreams;
-    const uint32_t packageSource =
-        callbacks && callbacks->options ? callbacks->options->package_source : 0;
-    Transfer transfer{ net, client, run, id, service, callbacks, requestedStreams };
-    bool queuedPackage = false;
-    for (size_t index = 0; index < remote.files.size(); index++) {
-        const RemoteFile& file = remote.files[index];
-        RemoteFile downloadFile = file;
-        uint64_t packageSize = 0;
-        std::string url;
-        bool inferredNameFromResolvedUrl = false;
-        if (config.service == REAL_DEBRID) {
-            std::string linkError;
-            std::string fallbackReason;
-            const auto stopped = [&run] { return run.stopped(); };
-            const bool resolved = client.link(id, file, url, linkError);
-            if (resolved) {
-                const ResolvedHead head = probeResolvedHead(net, url);
-                packageSize = head.packageSize;
-                if (!downloadFile.size && packageSize) {
-                    downloadFile.size = packageSize;
-                    total += packageSize;
-                }
-                if (downloadFile.name.empty()) {
-                    if (!head.urlName.empty()) {
-                        downloadFile.name = head.urlName;
-                        inferredNameFromResolvedUrl = true;
-                    } else if (!head.headerName.empty()) {
-                        downloadFile.name = head.headerName;
-                    }
-                }
-                if (packageSource == 1 &&
-                    queueResolvedPackage(net, url, file, contentName, head, packageSize,
-                                         fallbackReason, stopped)) {
-                    queuedPackage = true;
-                    done += packageSize;
-                    total = std::max(total, done);
-                    run.report("Queued in PS4 Notifications -> Downloads", done, total, true);
-                    continue;
-                }
-                if (packageSource == 0) {
-                    debridLog(net, "Debrid: downloading with the NULL_store downloader");
-                } else {
-                    if (fallbackReason.empty())
-                        fallbackReason = "direct package handoff was not selected";
-                    debridLog(net, "Real-Debrid fallback to NULL_store internal HTTPS downloader: " +
-                                       fallbackReason);
-                }
-            } else {
-                fallbackReason = "Real-Debrid link resolution failed: " + linkError;
-                debridLog(net, "Real-Debrid fallback to NULL_store internal HTTPS downloader: " +
-                                   fallbackReason);
+    // Match the provider's files to the manifest before writing any payload.
+    // Keep the existing on-disk names so v1.1 downloads can resume.
+    auto missing = check.sizes;
+    uint64_t total = 0;
+    for (auto& file : remote.files) {
+        const std::string name = safeName(file.name);
+        const auto expected = missing.find(name);
+        if (expected == missing.end() || (file.size && file.size != expected->second) ||
+            check.sizes.count(name + ".parts")) {
+            run.fail("The Debrid file list does not match the torrent. The files could not be verified.");
+            return -1;
+        }
+        file.name = name;
+        file.size = expected->second;
+        total += file.size;
+        missing.erase(expected);
+    }
+    for (const auto& entry : missing) {
+        if (!entry.second) continue;
+        run.fail("The Debrid provider is missing files from the torrent. The download could not be verified.");
+        return -1;
+    }
+
+    Transfer transfer{ net, client, run, id, service, callbacks };
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        uint64_t done = 0;
+        for (size_t index = 0; index < remote.files.size(); index++) {
+            if (run.stopped()) return 1;
+            const RemoteFile& file = remote.files[index];
+            if (file.size == 0) continue;
+            std::string path = destination + "/" + file.name;
+            const std::string phase = "Downloading from " + service + " (file " + std::to_string(index + 1) + "/" +
+                                      std::to_string(remote.files.size()) + "): " + file.name;
+            uint64_t have = 0;
+            if (!outputSize(path, have)) {
+                run.fail("Could not read the size of the saved download. Check the download drive and retry.");
+                return -1;
             }
+            if (have > file.size) {
+                // The old PS4 append path could write past the torrent's end.
+                // Keep the candidate prefix for the normal torrent hash check.
+                if (!truncateTo(path, file.size)) {
+                    run.fail("Could not trim the oversized download. Check the download drive and retry.");
+                    return -1;
+                }
+                if (net.recoveredSize) net.recoveredSize(index + 1, have, file.size);
+                have = file.size;
+            }
+            int result = file.size > kPart ? transfer.parallel(file, path, phase, done, total, have) : 2;
+            if (result == 2) {
+                // Parallel mode can discard an incomplete suffix when the CDN ignores ranges.
+                if (!outputSize(path, have) || have > file.size) {
+                    run.fail("Could not resume the saved download at its expected size.");
+                    return -1;
+                }
+                result = transfer.sequential(file, path, phase, done, total, have);
+                if (!result && exists(path + ".parts") && remove((path + ".parts").c_str()) != 0) {
+                    run.fail("Could not finish the download checkpoint.");
+                    return -1;
+                }
+            }
+            if (result != 0) return result;
+            done += file.size;
         }
-        std::string path = downloadFile.name.empty() ? std::string() :
-                           destination + "/" + safeName(downloadFile.name);
-        if (inferredNameFromResolvedUrl) {
-            const std::string legacyPath =
-                destination + "/" + safeName(url.substr(0, url.find('?')));
-            if (legacyPath != path && fileSize(legacyPath) > 0 && fileSize(path) == 0)
-                path = legacyPath;
+        run.report("Verifying download: 0%", done, total, true);
+        check.repair.clear();
+        const int verified = torrent_verify_files(metadata, metainfo.size(), openCheckedFile, markBadRange, &check, callbacks);
+        if (verified == 0) {
+            if (!saveReceipt(metainfo, check, receiptPath, run)) return -1;
+            run.report("Downloaded and verified from " + service, done, total, true);
+            return 0;
         }
-        const std::string phase = "Downloading from " + service + " (" + std::to_string(index + 1) + "/" +
-                                  std::to_string(remote.files.size()) + "): " +
-                                  safeName(path.empty() ? downloadFile.ref : path);
-        const bool parallel = !path.empty() && downloadFile.size >= 2 * kPart;
-        const size_t parts = parallel ?
-            static_cast<size_t>((downloadFile.size + kPart - 1) / kPart) : 1;
-        debridLog(net, "Debrid: download mode=" + std::string(parallel ? "parallel" : "sequential") +
-                           " size=" + std::to_string(downloadFile.size) +
-                           " parts=" + std::to_string(parts));
-        int result = 2;
-        if (parallel) {
-            result = transfer.parallel(downloadFile, path, phase, done, total);
+        if (verified == 1) return 1;
+        // From here on the download is not complete any more, whatever stops the repair.
+        if (verified > 0 && callbacks->checked) callbacks->checked(callbacks->user, undamagedBytes(check, total), total);
+        if (verified < 0 || !applyRepair(check)) {
+            run.fail("Could not verify the saved download. Check the download drive and retry.");
+            return -1;
         }
-        if (result == 2) { // small, of unknown size, or the server does not send parts
-            result = transfer.sequential(downloadFile, path, destination, phase, done, total);
-        }
-        if (result != 0) return result;
-        done += downloadFile.size ? downloadFile.size : fileSize(path);
-        total = std::max(total, done);
+        run.report("Checksum mismatch. Retrying the affected download chunks.", 0, 0, true);
     }
-    if (queuedPackage) {
-        run.report("Queued in PS4 Notifications -> Downloads", done, std::max(total, done), true);
-        return 3;
-    }
-    run.report("Downloaded from " + service, done, std::max(total, done), true);
-    return 0;
+    run.fail("The same download data failed verification after retrying. The files cannot be installed.");
+    return -1;
 }

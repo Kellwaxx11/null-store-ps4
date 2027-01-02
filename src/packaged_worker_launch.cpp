@@ -4,6 +4,8 @@
 #include "installer.h"
 #include "worker_entry.h"
 #include "worker_launch_attempt.h"
+#include "worker_heartbeat.h"
+#include "worker_package.h"
 #include <orbis/SystemService.h>
 #include <orbis/UserService.h>
 #include <orbis/libkernel.h>
@@ -41,69 +43,109 @@ static std::string runningBuild() {
 }
 
 bool portalWorkerBuildCompatible(const std::string& build){
-    static const std::string bundled=readFile("/app0/assets/worker/build-id.txt");
+    static const std::string bundled=bundledWorkerBuildId();
     return build.size()==64 && build==bundled;
 }
 
-bool portalStartPackagedWorker(std::string& error) {
-    const auto expected = readFile("/app0/assets/worker/build-id.txt");
+bool portalWorkerProbeMode() {
+    static const bool probe = readFile("/app0/assets/worker/mode.txt") == "probe\n";
+    return probe;
+}
+
+bool portalStartPackagedWorker(std::string& error, bool replacement) {
     error.clear();
-    if (expected.size() != 64 || expected.find_first_not_of("0123456789abcdef") != std::string::npos) {
-        error = "Missing worker build ID. Reinstall the store package.";
+    const auto expected = bundledWorkerBuildId();
+    if (expected.empty()) {
+        error = "Missing BG worker version. Reinstall NULL_store.";
         return false;
     }
-    serviceSetupLog(false, "Packaged worker startup: NULL00003 build=%s", expected.c_str());
-    std::string attempt;
-    if (!portalWorkerRunning()) {
-        int32_t user = -1;
-        const int userResult = sceUserServiceGetForegroundUser(&user);
-        if (userResult != 0 || user <= 0) {
-            error = "Sign in to a PS4 user before starting the worker.";
-            serviceSetupLog(false, "Worker launch blocked: foreground user result=0x%08X", static_cast<unsigned>(userResult));
-            return false;
-        }
-        const std::string root = nullStoreDataRoot();
-        attempt = root + "/worker-launch-" + expected + ".pending";
-        if (access(attempt.c_str(), F_OK) == 0) {
-            error = "This worker's previous start failed or was interrupted. Keep NULL_store open to download.";
-            serviceSetupLog(false, "Worker launch blocked by previous start record");
-            return false;
-        }
-        if (!ps4WorkerInstallVerified()) {
-            error = "The installed worker could not be verified. Keep NULL_store open to download.";
-            serviceSetupLog(false, "Worker launch skipped: %s", error.c_str());
-            return false;
-        }
-        if (!recordWorkerLaunch(root, attempt, error)) {
-            serviceSetupLog(false, "Worker launch skipped: %s", error.c_str());
-            return false;
-        }
-        LncAppParam params = {};
-        params.size = sizeof params;
-        params.user_id = static_cast<uint32_t>(user);
-        params.LaunchAppCheck_flag = LaunchApp_None;
-        const char* arguments[] = { kWorkerStartArgument, nullptr };
-        serviceSetupLog(false, "Calling PS4 launcher for the foreground user");
-        const int result = sceLncUtilLaunchApp("NULL00003", arguments, &params);
-        serviceSetupLog(false, "Packaged worker launch => 0x%08X", static_cast<unsigned>(result));
-        if (result < 0 && !portalWorkerRunning()) {
-            char code[16];
-            snprintf(code, sizeof code, "0x%08X", static_cast<unsigned>(result));
-            error = std::string("PS4 could not launch Download Worker (") + code +
-                    "). Keep NULL_store open to download.";
-            return false;
-        }
-        const uint64_t deadline = sceKernelGetProcessTime() + 15000000;
-        while (sceKernelGetProcessTime() < deadline) {
-            if (portalWorkerRunning()) break;
-            sceKernelUsleep(250000);
-        }
+    serviceSetupLog(false, "Packaged worker startup: NULL00003 build=%s replacement=%d", expected.c_str(), replacement);
+
+    if (portalWorkerRunning()) {
+        if (portalWorkerBuildCompatible(runningBuild())) return true;
+        error = "Stop the BG worker before updating it.";
+        return false;
     }
-    if (!portalWorkerRunning()) error = "Download Worker did not answer. Check service.log for startup details.";
-    else if (!portalWorkerBuildCompatible(runningBuild()))
-        error = "A different worker is running. Finish its downloads before switching builds.";
-    else if (!attempt.empty() && unlink(attempt.c_str()) != 0)
-        serviceSetupLog(false, "Could not clear the completed worker start record: errno=%d", errno);
-    serviceSetupLog(false, "Packaged worker result: %s", error.empty() ? "ready" : error.c_str());
+    const std::string root = nullStoreDataRoot();
+    const bool probe = portalWorkerProbeMode();
+    const auto previousBeat = probe ? currentProbeHeartbeat(root, expected) : std::string();
+    const WorkerLaunchLock lock(root, error);
+    if (!lock) return false;
+
+    const auto history = workerLaunchHistory(root, expected);
+    if (!canLaunchWorker(history.guard, replacement, error)) {
+        serviceSetupLog(false, "Worker launch blocked by startup guard: %s", error.c_str());
+        return false;
+    }
+    if (workerLaunchNeedsRepair(root, expected)) {
+        error = "The PS4 could not find the BG worker. Reinstall it from Downloads.";
+        return false;
+    }
+    if (!ps4WorkerInstallVerified(replacement)) {
+        error = "Could not verify the BG worker. Reinstall it from Downloads.";
+        serviceSetupLog(false, "Worker launch skipped: %s", error.c_str());
+        return false;
+    }
+    int32_t user = -1;
+    const int userResult = sceUserServiceGetForegroundUser(&user);
+    if (userResult != 0 || user <= 0) {
+        error = "Sign in on the PS4 before starting the BG worker.";
+        serviceSetupLog(false, "Worker launch blocked: foreground user result=0x%08X", static_cast<unsigned>(userResult));
+        return false;
+    }
+    if (!ps4WaitForWorkerExit(error) ||
+        !beginWorkerLaunch(root, expected, history, error)) {
+        serviceSetupLog(false, "Worker launch skipped: %s", error.c_str());
+        return false;
+    }
+
+    LncAppParam params = {};
+    params.size = sizeof params;
+    params.user_id = static_cast<uint32_t>(user);
+    params.LaunchAppCheck_flag = LaunchApp_None;
+    const char* arguments[] = { kWorkerStartArgument, nullptr };
+    serviceSetupLog(false, "Calling PS4 launcher for the foreground user");
+    const int result = sceLncUtilLaunchApp("NULL00003", arguments, &params);
+    serviceSetupLog(false, "Packaged worker launch => 0x%08X", static_cast<unsigned>(result));
+    // PING and BUILD_ID use separate connections. A single slow or interrupted
+    // second request must not permanently mark a healthy worker as failed.
+    // Even when the launcher reports ESRCH, wait briefly for a late reply.
+    // Never submit a second launch.
+    const uint64_t wait = result >= 0 ? 15000000 : static_cast<uint32_t>(result) == 0x80020003u ? 3000000 : 0;
+    const uint64_t deadline = sceKernelGetProcessTime() + wait;
+    bool ready = false;
+    bool different = false;
+    for (;;) {
+        if (probe) {
+            const auto beat = currentProbeHeartbeat(root, expected);
+            ready = !beat.empty() && beat != previousBeat;
+        } else if (portalWorkerRunning()) {
+            const auto build = runningBuild();
+            ready = portalWorkerBuildCompatible(build);
+            different = !build.empty() && !ready;
+        }
+        if (ready || different || sceKernelGetProcessTime() >= deadline) break;
+        sceKernelUsleep(250000);
+    }
+    if (different) {
+        error = "Stop the BG worker before updating it.";
+    } else if (result < 0 && !ready) {
+        if (recordWorkerLaunchRejection(root, expected, static_cast<uint32_t>(result))) {
+            serviceSetupLog(false, "Worker launch rejected before startup. Managed reinstall required.");
+            error = "The PS4 could not find the BG worker. Reinstall it from Downloads.";
+            return false;
+        }
+        char code[16];
+        snprintf(code, sizeof code, "0x%08X", static_cast<unsigned>(result));
+        error = std::string("Could not start the BG worker (") + code +
+                "). Restart the PS4 before trying again.";
+        return false;
+    } else if (!ready) {
+        error = probe ? "The heartbeat probe did not report readiness. See service.log."
+                      : "The BG worker did not respond. Check service.log for details.";
+    } else if (!finishWorkerLaunch(root, probe ? WorkerLaunchHistory{} : history))
+        serviceSetupLog(false, "Could not archive the completed worker launch history: errno=%d", errno);
+    serviceSetupLog(false, "Packaged worker result (%s): %s", probe ? "heartbeat probe" : "download worker",
+                    error.empty() ? "ready" : error.c_str());
     return error.empty();
 }

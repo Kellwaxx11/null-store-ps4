@@ -389,7 +389,8 @@ void *tr_portmap_thread(void *arg) {
             LOG("Port mapping: renewal failed; retrying in %ds", PORTMAP_RETRY_S);
             next = tr_now_ms() + PORTMAP_RETRY_S * 1000LL;
         } else {
-            next = tr_now_ms() + (int64_t)m.lease * 500;
+            /* Lease 0 is a permanent mapping, not one that has to be renewed on every pass. */
+            next = tr_now_ms() + (int64_t)(m.lease ? m.lease : PORTMAP_LEASE_S) * 500;
         }
     }
     close_mapping(&m);

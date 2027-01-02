@@ -1,6 +1,7 @@
 #define PORTAL_HOST
 #include "../src/sources_server.h"
 #include "../src/sources.h"
+#include "../src/debrid_keys.h"
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
@@ -121,6 +122,38 @@ int main() {
     Reply missing = call(port, "GET", "/api/nothing?c=" + code);
     assert(missing.status == 404);
 
+    // Debrid keys from the phone: the status never shows a key, bad input is refused,
+    // and a good key is queued for the UI thread instead of written here.
+    writeFile(root + "/debrid-keys.txt", "3=old-premiumize-key\n");
+    Reply debridPage = call(port, "GET", "/" + code);
+    assert(debridPage.body.find("id=\"dsave\"") != std::string::npos);
+    Reply statusNoCode = call(port, "GET", "/api/debrid");
+    assert(statusNoCode.status == 403);
+    Reply status = call(port, "GET", "/api/debrid?c=" + code);
+    assert(status.status == 200 && status.body.find("\"name\":\"Premiumize\",\"set\":true") != std::string::npos);
+    assert(status.body.find("\"name\":\"Real-Debrid\",\"set\":false") != std::string::npos);
+    assert(status.body.find("old-premiumize-key") == std::string::npos);
+
+    assert(call(port, "POST", "/api/debrid?c=" + code, "{\"service\":9,\"key\":\"k\"}").body.find("\"ok\":false") != std::string::npos);
+    assert(call(port, "POST", "/api/debrid?c=" + code, "{\"service\":0,\"key\":\"k\"}").body.find("\"ok\":false") != std::string::npos);
+    assert(call(port, "POST", "/api/debrid?c=" + code, "{\"service\":1,\"key\":\"has space\"}").body.find("\"ok\":false") != std::string::npos);
+    assert(call(port, "POST", "/api/debrid?c=" + code, "{\"service\":1,\"key\":\"\"}").body.find("\"ok\":false") != std::string::npos);
+    assert(call(port, "POST", "/api/debrid?c=" + code, "{\"service\":1,\"key\":\"" + std::string(513, 'a') + "\"}").body.find("\"ok\":false") != std::string::npos);
+    assert(call(port, "POST", "/api/debrid?c=" + code, "[]").body.find("\"ok\":false") != std::string::npos);
+    assert(call(port, "POST", "/api/debrid?c=000000", "{\"service\":1,\"key\":\"x\"}").status == 403);
+    assert(debridKeyInbox().pending.empty());
+
+    Reply sent = call(port, "POST", "/api/debrid?c=" + code, "{\"service\":3,\"key\":\"  pm-phone-key \\n\"}");
+    assert(sent.status == 200 && sent.body == "{\"ok\":true}");
+    assert(sent.body.find("pm-phone-key") == std::string::npos);
+    assert(readFile(root + "/debrid-keys.txt") == "3=old-premiumize-key\n"); // the UI writes the file, not the server
+    std::vector<std::pair<int, std::string>> queued;
+    drainDebridKeys([&](int service, const std::string& key) { queued.emplace_back(service, key); });
+    assert(queued.size() == 1 && queued[0].first == 3 && queued[0].second == "pm-phone-key");
+
+    assert(parseDebridKeys("1=rd\nbad\n9=x\n4=\n5=dl-key\n").size() == 2);
+    assert(trimDebridKey(" \tk\n") == "k" && validDebridKey("abc-123_x.y") && !validDebridKey("a\nb") && !validDebridKey(""));
+
     server.stop();
-    std::cout << "Setup page: code auth, add, test, save, removal of bad input and unknown routes passed.\n";
+    std::cout << "Setup page: code auth, add, test, save, removal of bad input and unknown routes passed. Debrid key entry from the phone passed.\n";
 }
