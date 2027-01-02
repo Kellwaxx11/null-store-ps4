@@ -126,4 +126,15 @@ jobs:
           make test-debrid test-i18n test-sony-art
 
       - name: Full host suite
-        run: make test
+        # Full output goes to build/host-suite.log; failing targets and first errors are
+        # reported as annotations and in the job summary. The script exits with make's status.
+        run: bash tools/ci/host-suite.sh
+
+      - name: Upload the host suite log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: host-suite-log
+          path: build/host-suite.log
+          if-no-files-found: warn
+          retention-days: 14
