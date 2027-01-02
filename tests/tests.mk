@@ -210,3 +210,12 @@ build/test_update: tests/test_update.cpp src/update_model.h src/json_min.h
 test: test-update
 test-update: build/test_update
 	./build/test_update
+
+# Store-to-worker compatibility: only protocol VERSION peers may receive commands 14-20.
+build/test_protocol_handshake: tests/test_protocol_handshake.cpp src/service_protocol.h src/download_model.h
+	@mkdir -p build
+	$(HOST_CXX) -DPORTAL_HOST -std=c++17 -O1 -g -fsanitize=address,undefined $< -lpthread -o $@
+test: test-protocol-handshake
+.PHONY: test-protocol-handshake
+test-protocol-handshake: build/test_protocol_handshake
+	./build/test_protocol_handshake

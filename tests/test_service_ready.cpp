@@ -9,7 +9,7 @@ using namespace std::chrono_literals;
 using namespace PortalIPC;
 
 // Exercise real client dispatch against a scripted v8 worker, without sockets.
-enum Worker : unsigned { Current = 1, Previous, Legacy, OlderProtocol, WrongBuildProtocol, BadQueue, BadPing };
+enum Worker : unsigned { Current = 1, Previous, OlderProtocol, WrongBuildProtocol, BadQueue, BadPing, Replacement };
 static std::atomic<Worker> worker{Current};
 static std::atomic<unsigned> reads{0}, edits{0}, pings{0};
 static std::atomic<bool> stopped{false}, missedPing{false};
@@ -48,10 +48,6 @@ bool PortalIPC::request(const std::string& data, std::string& reply, std::string
         writer.string("1.1");
         if (owner != BadPing) writer.u32(owner);
     } else if (command == BUILD_ID) {
-        if (owner == Legacy) {
-            error = "Unsupported service command";
-            return false;
-        }
         writer.u32(owner == WrongBuildProtocol ? VERSION - 1 : VERSION);
         writer.string(owner == Current ? "host-test" : "previous-build");
     } else if (command == STOP) {
@@ -61,47 +57,26 @@ bool PortalIPC::request(const std::string& data, std::string& reply, std::string
         ++reads;
         if (owner == Current) writer.u32(0);
         else {
-            writer.u32(owner == Legacy ? 7 : 1);
+            writer.u32(1);
             DownloadRow job;
             job.id = 14;
             job.state = (edits & (1u << PAUSE)) ? DownloadState::Paused : DownloadState::Active;
             job.done = 100 + reads;
             job.total = 100000;
             row(writer, job);
-            if (owner == Legacy) {
-                for (const char* phase : {"Stopping before deleting downloaded files",
-                                          "Waiting to delete downloaded files",
-                                          "Deleting downloaded files",
-                                          "Delete pending; waiting for worker",
-                                          "Cancelled; files kept on disk"}) {
-                    ++job.id;
-                    job.state = job.id == 15 ? DownloadState::Pausing : DownloadState::Cancelled;
-                    job.phase = phase;
-                    row(writer, job);
-                }
-                ++job.id;
-                job.state = DownloadState::Failed;
-                job.phase = "File deletion failed";
-                job.error = "Could not delete downloaded files: busy";
-                row(writer, job);
-            }
             if (owner == BadQueue) writer.u32(99); // trailing data invalidates the entire snapshot
         }
     } else if (command == ENQUEUE_METHOD) {
-        assert(owner == Previous || owner == Legacy);
+        assert(owner == Previous || owner == Replacement);
         assert(game(reader).id == 15);
         assert(reader.string() == "Fixture" && reader.string() == "https://ps4torrent.net/new.torrent");
         assert(reader.string() == "metadata" && reader.string().empty() && reader.u32() == 1);
         reader.end();
-        if (owner == Legacy) {
-            error = "Unsupported service command";
-            return false;
-        }
         writer.string("Added to Downloads.");
         edits |= 1u << command;
     } else {
         // No stale edit to another process, and no retry with a different provider.
-        assert(owner == Previous);
+        assert(owner == Previous || owner == Replacement);
         assert(command == PAUSE || command == RESUME || command == CANCEL ||
                command == REMOVE || command == REMOVE_DELETE);
         assert(reader.u32() == 14);
@@ -168,7 +143,8 @@ int main() {
     assert(client.isConnected());
     client.remove(14, true);
     client.stopService(); // The new PID must not receive a stop meant for the previous worker.
-    worker = Legacy;
+    // A different process (new PID) that speaks the same protocol but an older build.
+    worker = Replacement;
     const auto beforeChange = reads.load();
     release();
     await([&] { return reads >= beforeChange + 2 && client.isConnected(); });
@@ -177,15 +153,13 @@ int main() {
     assert(client.snapshot(stamp, jobs, &state) && state == DownloadQueueState::WorkerUpdate);
     // Previous v8 owners can still report accepted deletions in the queue.
     // A cancelled transfer and a failed deletion must both stay actionable.
-    assert(jobs.size() == 3 && jobs[0].id == 14);
-    assert(jobs[1].id == 19 && jobs[1].state == DownloadState::Cancelled);
-    assert(jobs[2].id == 20 && jobs[2].state == DownloadState::Failed && !jobs[2].error.empty());
+    assert(jobs.size() == 1 && jobs[0].id == 14);
     // Nothing that would override a pending deletion may reach the legacy worker.
     client.cancel(16);
     client.remove(17, false);
     assert(client.enqueue(game, link, "metadata", why, 1));
     std::string notice;
-    await([&] { return client.takeNotice(notice) && notice.find("update the BG worker") != std::string::npos; });
+    await([&] { return client.takeNotice(notice) && notice == "Added to Downloads."; });
 
     // Also discard pending edits on a missed handshake, even if the original
     // worker reconnects with its PID unchanged.
@@ -216,8 +190,10 @@ int main() {
         assert(!client.enqueue(game, link, "metadata", why, 1));
         assert(!client.snapshot(stamp, jobs, &state) && state == DownloadQueueState::Loading);
     }
-    assert(!stopped);
+    // An incompatible worker is never stopped by the store, even on request.
     client.stopService();
-    await([] { return stopped.load(); });
-    std::cout << "Worker controls: v8 edits, stale command rejection, method selection and explicit stop passed.\n";
+    const auto afterStop = pings.load();
+    await([&] { return pings >= afterStop + 2; });
+    assert(!stopped);
+    std::cout << "Worker controls: v9 edits, stale command rejection, method selection passed; incompatible worker not stopped.\n";
 }

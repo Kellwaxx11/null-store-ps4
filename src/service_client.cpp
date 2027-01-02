@@ -227,54 +227,32 @@ void ServiceClient::loop() {
 #ifdef PORTAL_HOST
         if(setup){pthread_mutex_lock(&mutex);setupBusy=false;notice="Native service installation is unavailable in the host test.";pthread_mutex_unlock(&mutex);}
 #endif
-        // PING and QUEUE define the v8 control interface. The bundled build
-        // identity is checked separately for startup and installation status.
-        Writer ping;
-        ping.u32(PING);
-        bool ok = call(ping, reply, error);
-        bool compatible = false, current = false;
-        std::string runningBuild;
-        unsigned pid = 0;
-        if (ok) {
-            try {
-                Reader r(reply);
-                compatible = r.u32() == VERSION;
-                runningBuild = r.string();
-                pid = r.u32();
-                r.end();
-                if (!pid || runningBuild.empty()) ok = false;
-            } catch (const std::exception&) {
-                ok = false;
-            }
-        }
-        compatible = ok && compatible;
-        const bool sameOwner = ok && previousPid == pid;
+        // Only PING and BUILD_ID are sent until the peer proves protocol VERSION.
+        // Both keep their meaning in every protocol version (see service_protocol.h).
+        const Exchange exchange = [](const std::string& bytes, std::string& answer, std::string& failure) {
+            return request(bytes, answer, failure);
+        };
+        PeerIdentity who;
+        std::string probeError;
+        bool sameOwner = false;
+        const Handshake state = checkPeer(exchange, [&](unsigned pid) {
+            sameOwner = previousPid == pid;
+            return !(sameOwner && hadQueue);
+        }, who, probeError);
+        const bool ok = who.answered;
+        const bool compatible = state == Handshake::Compatible;
+        const unsigned pid = who.pid;
+        const std::string runningBuild = who.runningBuild;
+        bool current = false;
+        if (!compatible) error = probeError;
         if (compatible) {
             if (sameOwner && hadQueue) current = wasCurrent;
             else {
-                Writer id;
-                id.u32(BUILD_ID);
-                std::string details;
-                if (call(id, details, error)) {
-                    try {
-                        Reader info(details);
-                        const auto protocol = info.u32();
-                        const auto build = info.string();
-                        info.end();
-                        compatible = protocol == VERSION && !build.empty();
 #ifdef PORTAL_HOST
-                        current = compatible && build == "host-test";
+                current = who.build == "host-test";
 #else
-                        current = compatible && portalWorkerBuildCompatible(build);
+                current = portalWorkerBuildCompatible(who.build);
 #endif
-                    } catch (const std::exception&) {
-                        compatible = false;
-                    }
-                } else {
-                    // The original v8 service predates BUILD_ID. A broken or
-                    // interrupted response is not evidence of this legacy case.
-                    compatible = error == "Unsupported service command";
-                }
             }
         }
         pthread_mutex_lock(&mutex);
@@ -297,7 +275,7 @@ void ServiceClient::loop() {
         }
         if (compatible) {
             if (!queueReady) status = "Connecting to BG worker…";
-        } else if (ok) status = "Stop the BG worker before updating it. | L3 BG worker";
+        } else if (ok) status = "BG worker is from another version. Reboot the PS4, then reinstall it from L3 BG worker.";
         else if (!lastSetupError.empty()) status = "BG worker setup failed. " + lastSetupError + " | L3 to retry";
         else status = "BG worker stopped | L3 to start";
         pthread_mutex_unlock(&mutex);
